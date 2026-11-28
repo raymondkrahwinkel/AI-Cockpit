@@ -10824,13 +10824,11 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
     public async Task<Cockpit.Plugins.Abstractions.Workspaces.PluginWorktreeInfo?> CreateRunWorktreeAsync(string repositoryDirectory, string? label, string? baseRef, CancellationToken cancellationToken)
     {
         if (_worktreeManager is null
-            || string.IsNullOrWhiteSpace(repositoryDirectory)
-            || await _worktreeManager.DetectRepositoryAsync(repositoryDirectory, cancellationToken) is null)
+            || await _worktreeManager.CreateForRunAsync(repositoryDirectory, label, baseRef, cancellationToken) is not { } worktree)
         {
             return null;
         }
 
-        var worktree = await _worktreeManager.CreateForSessionAsync(Guid.NewGuid().ToString("N"), label, repositoryDirectory, baseRef: baseRef, cancellationToken: cancellationToken);
         return new Cockpit.Plugins.Abstractions.Workspaces.PluginWorktreeInfo(worktree.Path, worktree.Branch);
     }
 

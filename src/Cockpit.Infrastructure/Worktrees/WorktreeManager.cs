@@ -147,6 +147,25 @@ internal sealed class WorktreeManager : IWorktreeManager, ISingletonService, IDi
             ?? throw new InvalidOperationException(
                 $"'{directory}' is not inside a git repository with a commit, so it cannot be isolated in a worktree.");
 
+        return await _CreateAsync(repository, sessionId, branch, handling, isAgentCreated, isRunWorktree: false, baseRef, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<WorktreeRecord?> CreateForRunAsync(string directory, string? label, string? baseRef, CancellationToken cancellationToken = default)
+    {
+        if (await DetectRepositoryAsync(directory, cancellationToken).ConfigureAwait(false) is not { } repository)
+        {
+            return null;
+        }
+
+        var runId = Guid.NewGuid().ToString("N");
+        return await _CreateAsync(repository, runId, _BuildBranchName(label, runId), WorktreeSourceHandling.BringUpToDate,
+            isAgentCreated: false, isRunWorktree: true, baseRef, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<WorktreeRecord> _CreateAsync(
+        GitRepositoryInfo repository, string worktreeId, string branch, WorktreeSourceHandling handling,
+        bool isAgentCreated, bool isRunWorktree, string? baseRef, CancellationToken cancellationToken)
+    {
         // AC-1337: an explicit base ref forks from that named branch's remote tip — a different question than
         // "is the checkout's own branch current" below, and answered without touching the checkout at all.
         var sourceRefresh = string.IsNullOrWhiteSpace(baseRef)
@@ -170,7 +189,7 @@ internal sealed class WorktreeManager : IWorktreeManager, ISingletonService, IDi
         }
 
         var worktreesRoot = await _resolveRoot(cancellationToken).ConfigureAwait(false);
-        var worktreePath = _ResolveWorktreePath(worktreesRoot, repository.Root, sessionId, branch);
+        var worktreePath = _ResolveWorktreePath(worktreesRoot, repository.Root, worktreeId, branch);
 
         // The worktree must never live inside the repository it checks out — that pollutes the working tree it is
         // meant to keep clean and risks git tracking its own worktree. The state root is always elsewhere, so this
@@ -187,15 +206,16 @@ internal sealed class WorktreeManager : IWorktreeManager, ISingletonService, IDi
             Directory.CreateDirectory(Path.GetDirectoryName(worktreePath)!);
 
             // -b, never -B: an already-existing branch is a hard failure, not a silent reset of its history onto a new
-            // base. --lock holds the worktree against a prune sweep for as long as the session owns it. Submodules are
+            // base. --lock protects the worktree from Git pruning. Submodules are
             // not auto-populated: `git worktree add` has no --recurse-submodules option (verified against git 2.55).
+            var lockReason = isRunWorktree ? $"cockpit run {worktreeId}" : $"cockpit session {worktreeId}";
             await GitCli.RunCheckedAsync(
                 repository.Root,
-                ["worktree", "add", "--lock", "--reason", $"cockpit session {sessionId}", "-b", branch, worktreePath, repository.HeadCommit],
+                ["worktree", "add", "--lock", "--reason", lockReason, "-b", branch, worktreePath, repository.HeadCommit],
                 cancellationToken).ConfigureAwait(false);
 
             var record = new WorktreeRecord(
-                sessionId,
+                isRunWorktree ? string.Empty : worktreeId,
                 repository.Root,
                 Path.GetFullPath(worktreePath),
                 branch,
@@ -206,8 +226,14 @@ internal sealed class WorktreeManager : IWorktreeManager, ISingletonService, IDi
                 // Null when HEAD was detached at creation; the status check falls back to the repository's default branch.
                 BaseBranch = repository.CurrentBranch,
                 IsAgentCreated = isAgentCreated,
+                IsRunWorktree = isRunWorktree,
             };
             await _registry.AddAsync(record, cancellationToken).ConfigureAwait(false);
+            if (isRunWorktree)
+            {
+                _ReleaseLease(leasePath);
+            }
+
             _RaiseWorktreesChanged();
 
             // Carried on the returned record, not persisted: the caller that started this session is the one that tells
@@ -989,7 +1015,14 @@ internal sealed class WorktreeManager : IWorktreeManager, ISingletonService, IDi
             try
             {
                 await _CleanupNetworksAsync(record, cancellationToken).ConfigureAwait(false);
-                await _ReleaseOneAsync(record, cancellationToken, liveSessionIds: records.Where(other => other.SessionId != sessionId).Select(other => other.SessionId).ToArray()).ConfigureAwait(false);
+                if (record.IsRunWorktree)
+                {
+                    await _registry.TransferAsync(record.Path, sessionId, string.Empty, cancellationToken).ConfigureAwait(false);
+                }
+                else
+                {
+                    await _ReleaseOneAsync(record, cancellationToken, liveSessionIds: records.Where(other => other.SessionId != sessionId).Select(other => other.SessionId).ToArray()).ConfigureAwait(false);
+                }
             }
             finally
             {
@@ -1037,7 +1070,8 @@ internal sealed class WorktreeManager : IWorktreeManager, ISingletonService, IDi
             }
         }
 
-        var orphans = records.Where(record => liveSessionIds.Contains(record.SessionId) == false || Directory.Exists(record.Path) == false).ToList();
+        var orphans = records.Where(record => !Directory.Exists(record.Path)
+            || (!record.IsRunWorktree && !liveSessionIds.Contains(record.SessionId))).ToList();
         _logger?.LogInformation(
             "Reconcile sweep: {OrphanCount} of {TotalCount} registered worktrees belong to no live session.",
             orphans.Count, records.Count);

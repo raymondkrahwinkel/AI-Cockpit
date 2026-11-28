@@ -69,6 +69,9 @@ public interface IWorktreeManager
         string? baseRef = null,
         CancellationToken cancellationToken = default);
 
+    /// <summary>Creates a worktree that successive run steps can lease, or returns null outside a Git repository.</summary>
+    Task<WorktreeRecord?> CreateForRunAsync(string directory, string? label, string? baseRef, CancellationToken cancellationToken = default);
+
     Task<IReadOnlyList<WorktreeRecord>> ListAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
