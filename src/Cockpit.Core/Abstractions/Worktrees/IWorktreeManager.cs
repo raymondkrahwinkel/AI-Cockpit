@@ -72,6 +72,9 @@ public interface IWorktreeManager
     /// <summary>Creates a worktree that successive run steps can lease, or returns null outside a Git repository.</summary>
     Task<WorktreeRecord?> CreateForRunAsync(string directory, string? label, string? baseRef, CancellationToken cancellationToken = default);
 
+    /// <summary>Shares the run worktree lease with another embedded pane; other directories are unaffected.</summary>
+    Task HoldRunWorktreeAsync(string directory, string paneId, CancellationToken cancellationToken = default);
+
     Task<IReadOnlyList<WorktreeRecord>> ListAsync(CancellationToken cancellationToken = default);
 
     /// <summary>

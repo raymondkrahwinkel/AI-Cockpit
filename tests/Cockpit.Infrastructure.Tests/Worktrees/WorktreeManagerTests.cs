@@ -282,6 +282,17 @@ public sealed class WorktreeManagerTests : IDisposable
 
         using var firstCockpit = new WorktreeManager(new WorktreeRegistryStore(_configPath), _worktreesRoot);
         using var secondCockpit = new WorktreeManager(new WorktreeRegistryStore(_configPath), _worktreesRoot);
+
+        await Task.WhenAll(
+            _manager.HoldRunWorktreeAsync(worktree.Path, "embedded-ceo"),
+            _manager.HoldRunWorktreeAsync(worktree.Path, "embedded-step"));
+        await Assert.ThrowsAsync<WorktreeAdmissionException>(() => _manager.ReattachAsync(worktree.Path, "ordinary"));
+        var runRecord = Assert.Single(await _manager.ListAsync());
+        await Assert.ThrowsAsync<WorktreeAdmissionException>(() => firstCockpit.RemoveAsync(runRecord));
+        await _manager.ReleaseAsync("embedded-ceo");
+        await Assert.ThrowsAsync<WorktreeAdmissionException>(() => firstCockpit.ReattachAsync(worktree.Path, "ordinary"));
+        await _manager.ReleaseAsync("embedded-step");
+
         var refusals = await Task.WhenAll(
             _TryAdmitAsync(firstCockpit, worktree.Path, "pane-first", isolate: false),
             _TryAdmitAsync(secondCockpit, worktree.Path, "pane-second", isolate: true));
@@ -289,6 +300,7 @@ public sealed class WorktreeManagerTests : IDisposable
         Assert.IsType<WorktreeAdmissionException>(Assert.Single(refusals, refusal => refusal is not null));
         var owned = Assert.Single(await _manager.ListAsync());
         var owner = owned.SessionId == "pane-first" ? firstCockpit : secondCockpit;
+        await Assert.ThrowsAsync<WorktreeAdmissionException>(() => owner.HoldRunWorktreeAsync(worktree.Path, "embedded-late"));
         await owner.ReleaseAsync(owned.SessionId);
 
         var next = await WorktreeAdmission.AdmitAsync(_manager, "pane-next", null, worktree.Path, isolate: false);
