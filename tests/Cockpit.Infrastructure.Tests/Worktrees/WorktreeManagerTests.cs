@@ -1,7 +1,14 @@
 using System.Diagnostics;
+using Microsoft.Extensions.DependencyInjection;
+using NSubstitute;
+using Cockpit.Core.Abstractions.Delegation;
+using Cockpit.Core.Abstractions.Profiles;
+using Cockpit.Core.Abstractions.Worktrees;
 using Cockpit.Core.Configuration;
 using Cockpit.Core.Sessions;
 using Cockpit.Core.Worktrees;
+using Cockpit.Infrastructure.Plugins;
+using Cockpit.Infrastructure.Sessions;
 using Cockpit.Infrastructure.Worktrees;
 using Cockpit.TestSupport;
 
@@ -17,7 +24,9 @@ public sealed class WorktreeManagerTests : IDisposable
 {
     public const string Alone = "worktree-manager-state-root";
 
-    private readonly string _tempRoot = Path.Combine(OperatingSystem.IsWindows() ? @"C:\t\AC-1818" : Path.GetTempPath(), $"cockpit-worktree-{Guid.NewGuid():n}");
+    private readonly string _tempRoot = Path.Combine(
+        Environment.GetEnvironmentVariable("COCKPIT_SCRATCH") ?? (OperatingSystem.IsWindows() ? @"C:\t\AC-1818" : Path.GetTempPath()),
+        $"cockpit-worktree-{Guid.NewGuid():n}");
     private readonly string _repo;
     private readonly string _worktreesRoot;
     private readonly string _configPath;
@@ -259,18 +268,43 @@ public sealed class WorktreeManagerTests : IDisposable
     }
 
     [Fact]
-    public async Task ReattachAsync_ConcurrentCockpits_AdmitExactlyOneWriter()
+    public async Task RunWorktree_ConcurrentStartsAdmitOneWriter_AndTheNextStepReusesIt()
     {
-        var record = await _manager.CreateAsync(_sessionId, "cockpit/race", _repo);
-        await _manager.ReleaseOwnershipAsync(record.Path);
+        using var services = new ServiceCollection().AddSingleton<IWorktreeManager>(_manager).BuildServiceProvider();
+        var host = new PluginBackendHost(
+            "test", "Test", services,
+            new PluginStorage(new Dictionary<string, string>(), _ => { }),
+            new PluginBackendSessionObserver(new SessionRegistry()),
+            new PluginBackendActions(Substitute.For<ISessionProfileStore>(), Substitute.For<IDelegationService>()),
+            new PluginDiagnostics());
+        var worktree = await host.CreateRunWorktreeAsync(_repo, "run", CancellationToken.None);
+        Assert.NotNull(worktree);
+
         using var firstCockpit = new WorktreeManager(new WorktreeRegistryStore(_configPath), _worktreesRoot);
         using var secondCockpit = new WorktreeManager(new WorktreeRegistryStore(_configPath), _worktreesRoot);
 
-        var reattachments = await Task.WhenAll(
-            _TryReattachAsync(firstCockpit, record.Path, "pane-first"),
-            _TryReattachAsync(secondCockpit, record.Path, "pane-second"));
+        await Task.WhenAll(
+            _manager.HoldRunWorktreeAsync(worktree.Path, "embedded-ceo"),
+            _manager.HoldRunWorktreeAsync(worktree.Path, "embedded-step"));
+        await Assert.ThrowsAsync<WorktreeAdmissionException>(() => _manager.ReattachAsync(worktree.Path, "ordinary"));
+        var runRecord = Assert.Single(await _manager.ListAsync());
+        await Assert.ThrowsAsync<WorktreeAdmissionException>(() => firstCockpit.RemoveAsync(runRecord));
+        await _manager.ReleaseAsync("embedded-ceo");
+        await Assert.ThrowsAsync<WorktreeAdmissionException>(() => firstCockpit.ReattachAsync(worktree.Path, "ordinary"));
+        await _manager.ReleaseAsync("embedded-step");
 
-        Assert.Single(reattachments, record => record is not null);
+        var refusals = await Task.WhenAll(
+            _TryAdmitAsync(firstCockpit, worktree.Path, "pane-first", isolate: false),
+            _TryAdmitAsync(secondCockpit, worktree.Path, "pane-second", isolate: true));
+
+        Assert.IsType<WorktreeAdmissionException>(Assert.Single(refusals, refusal => refusal is not null));
+        var owned = Assert.Single(await _manager.ListAsync());
+        var owner = owned.SessionId == "pane-first" ? firstCockpit : secondCockpit;
+        await Assert.ThrowsAsync<WorktreeAdmissionException>(() => owner.HoldRunWorktreeAsync(worktree.Path, "embedded-late"));
+        await owner.ReleaseAsync(owned.SessionId);
+
+        var next = await WorktreeAdmission.AdmitAsync(_manager, "pane-next", null, worktree.Path, isolate: false);
+        Assert.Equal((worktree.Path, worktree.Branch), (next.WorkingDirectory, next.WorktreeBranch));
     }
 
     [Fact]
@@ -404,16 +438,14 @@ public sealed class WorktreeManagerTests : IDisposable
         Assert.DoesNotContain("someone", refresh.Notice);
     }
 
-    private static async Task<WorktreeRecord?> _TryReattachAsync(WorktreeManager manager, string path, string paneId)
+    private static async Task<Exception?> _TryAdmitAsync(WorktreeManager manager, string path, string paneId, bool isolate)
     {
-        try
+        return await Record.ExceptionAsync(async () =>
         {
-            return await manager.ReattachAsync(path, paneId);
-        }
-        catch (InvalidOperationException)
-        {
-            return null;
-        }
+            var admitted = await WorktreeAdmission.AdmitAsync(manager, paneId, null, path, isolate);
+            Assert.Equal(path, admitted.WorkingDirectory);
+            Assert.NotNull(admitted.WorktreeBranch);
+        });
     }
 
     public void Dispose()
