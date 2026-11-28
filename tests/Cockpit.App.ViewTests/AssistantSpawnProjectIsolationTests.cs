@@ -129,6 +129,10 @@ public class AssistantSpawnProjectIsolationTests
         brainSources.Register(new("depot", "Depot", "Read it through the Depot MCP.")
         {
             BrainMcpServerName = value => value.EndsWith("@depot.acme.example", StringComparison.Ordinal) ? "depot-acme" : null,
+            ListBrainsAsync = _ => Task.FromResult(Cockpit.Plugins.Abstractions.Projects.ProjectMemorySourceLocationsResult.Success([
+                new("acme/zyra@depot.acme.example", "Zyra"),
+                new("acme/aura@depot.acme.example", "Aura"),
+            ])),
         });
         var (management, managedCockpit, changes, deskId) = Dispatcher.UIThread.Invoke(() => _Gateway(
             managedProfile, managedProject, _WorktreeManagerThatIsolatesCleanly(), mcpMounts: mounts, pluginServices: services, memorySources: brainSources));
@@ -190,6 +194,21 @@ public class AssistantSpawnProjectIsolationTests
         Assert.True(brainStart.Ok, brainStart.Error);
         Assert.Equal("depot:acme/zyra@depot.acme.example", Dispatcher.UIThread.Invoke(() =>
             managedCockpit.Sessions.Single(session => session.PaneId == brainStart.PaneId).LaunchResult)?.Profile.Assistant);
+
+        var namedProject = managedProject with { Assistant = "Zyra" };
+        var namedServices = new ServiceCollection();
+        var (_, namedCockpit, _, namedDeskId) = Dispatcher.UIThread.Invoke(() => _Gateway(managedProfile, namedProject,
+            _WorktreeManagerThatIsolatesCleanly(), pluginServices: namedServices, memorySources: brainSources));
+        using var namedProvider = namedServices.BuildServiceProvider();
+        var namedPlugin = new PluginScopedActions("owner", "Owner", shared, namedProvider);
+        var matching = projectless with { ProjectId = namedProject.Id, DeskId = namedDeskId, Brain = "acme/zyra@depot.acme.example" };
+        var namedStart = await namedPlugin.StartSessionAsync(matching);
+        Assert.True(namedStart.Ok, namedStart.Error);
+        var namedLaunch = Assert.IsType<NewSessionResult>(Dispatcher.UIThread.Invoke(() => namedCockpit.Sessions.Single().LaunchResult));
+        Assert.Equal("depot:acme/zyra@depot.acme.example", namedLaunch.Profile.Assistant);
+        Assert.DoesNotContain("This session runs as Zyra", namedLaunch.SystemPrompt ?? string.Empty);
+        var namedCheck = Assert.Single(await namedPlugin.CheckSessionMcpServersAsync("work", namedProject.Id, ["depot-acme"], "Zyra"));
+        Assert.True(namedCheck.Ok, namedCheck.Error);
 
         // AC-2394 (Raymond, 27-11): a profile without a preselection allows every offered server, internal ones still not.
         var openServices = new ServiceCollection();

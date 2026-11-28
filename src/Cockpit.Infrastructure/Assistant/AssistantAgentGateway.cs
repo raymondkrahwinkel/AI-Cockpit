@@ -152,11 +152,12 @@ internal sealed partial class AssistantAgentGateway(
             project = await launcher.FindProjectByIdAsync(inferredProjectId).ConfigureAwait(false);
         }
 
-        var (brainProfile, brainRefusal) = _WithPluginBrain(project, profile, request.Brain);
+        var (brainProject, brainProfile, resolvedBrain, brainRefusal) = await _WithPluginBrainAsync(project, profile, request.Brain, cancellationToken).ConfigureAwait(false);
         if (brainRefusal is not null)
         {
             return await _RefuseSpawnAsync(request, workspace.Name, brainRefusal, cancellationToken).ConfigureAwait(false);
         }
+        project = brainProject;
         profile = brainProfile;
 
         var (requestedKind, kindRefusal) = _ParseKind(request.Kind);
@@ -266,6 +267,7 @@ internal sealed partial class AssistantAgentGateway(
             StartedByTheAssistant: request.Target.Caller == SpawnCaller.Assistant)
         {
             Role = knownRole?.Name,
+            ResolvedPluginBrain = resolvedBrain,
             StartingPluginId = pluginId,
             PluginOwnedMcpNames = pluginOwnedMcpNames,
             EnabledMcpServerNames = mcpServerNames is null ? null : new ExactMcpServerSelection(mcpServerNames) { AssistantManaged = request.Target.Caller == SpawnCaller.Assistant },
