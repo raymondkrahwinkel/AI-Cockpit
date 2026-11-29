@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- AC-2428: Plugin session starts and MCP preflight match a configured brain name such as `Zyra` to its registered address.
+
 - AC-2427: A plugin can start successive sessions in its run worktree. Embedded Autopilot panes share the writer lease until the last pane closes, and ordinary sessions need exclusive access.
 
 - AC-2424: Apply & Close in Options no longer fails now and then with "Could not read the cockpit configuration while the lock was held for 10s". A settings read inside the Apply batch waited on the write lock that the same batch held while its first write was still loading; it now waits for that load instead.

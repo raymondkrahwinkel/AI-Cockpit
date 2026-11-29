@@ -8,6 +8,7 @@ using Cockpit.Infrastructure.Plugins;
 using Cockpit.Core.Sessions;
 using Cockpit.Infrastructure.Mcp;
 using Microsoft.Extensions.Logging;
+using Cockpit.Plugins.Abstractions.Projects;
 using Cockpit.Plugins.Abstractions.Sessions;
 
 namespace Cockpit.Infrastructure.Assistant;
@@ -79,12 +80,12 @@ internal sealed partial class AssistantAgentGateway
         {
             project = await launcher.FindProjectByIdAsync(inferredId).ConfigureAwait(false);
         }
-        var (brainProfile, brainRefusal) = _WithPluginBrain(project, profile, brain);
+        var (brainProject, brainProfile, _, brainRefusal) = await _WithPluginBrainAsync(project, profile, brain, CancellationToken.None).ConfigureAwait(false);
         if (brainRefusal is not null)
         {
             return [.. serverNames.Select(name => new PluginSessionMcpServerCheck(name, false, brainRefusal))];
         }
-        var checks = await _PluginMcpChecksAsync(pluginId, project, brainProfile, serverNames, CancellationToken.None).ConfigureAwait(false);
+        var checks = await _PluginMcpChecksAsync(pluginId, brainProject, brainProfile, serverNames, CancellationToken.None).ConfigureAwait(false);
         return [.. checks.Select(check => check.Result)];
     }
 
@@ -143,22 +144,84 @@ internal sealed partial class AssistantAgentGateway
     private string? _BrainServer(Project? project, SessionProfile? profile) =>
         SessionStartDefaults.ResolveBrainMcpServer(project, profile, memorySources?.Sources.ToMemorySources());
 
-    // AC-2394: a plugin's brain becomes the session's whole brain, only as a registered source serves it and only
-    // where the project and profile name no other. The allowance then follows that brain, never a server name.
-    private (SessionProfile Profile, string? Refusal) _WithPluginBrain(Project? project, SessionProfile profile, string? brain)
+    private async Task<(Project? Project, SessionProfile Profile, string? Brain, string? Refusal)> _WithPluginBrainAsync(
+        Project? project, SessionProfile profile, string? brain, CancellationToken cancellationToken)
     {
         if (brain is null)
         {
-            return (profile, null);
+            return (project, profile, null, null);
         }
-        var sources = memorySources?.Sources.ToMemorySources();
-        var registered = SessionStartDefaults.ResolveRegisteredBrain(brain, sources);
-        var current = SessionStartDefaults.ResolveAssistant(project, profile);
-        var refusal = registered is null ? $"The brain '{brain}' is not served by exactly one registered memory source."
-            : current is not null && !string.Equals(SessionStartDefaults.ResolveRegisteredBrain(current, sources), registered, StringComparison.OrdinalIgnoreCase)
-                ? $"The brain '{brain}' differs from the brain '{current}' that the project or profile names."
-            : null;
-        return (refusal is null ? profile with { Assistant = registered } : profile, refusal);
+
+        var registrations = memorySources?.Sources ?? [];
+        var sources = registrations.ToMemorySources();
+        IReadOnlyList<ProjectMemorySourceLocation>? listed = null;
+
+        async Task<string?> ResolveAsync(string? reference)
+        {
+            var resolved = SessionStartDefaults.ResolveRegisteredBrain(reference, sources);
+            if (resolved is not null || string.IsNullOrWhiteSpace(reference) || reference.Contains('@'))
+            {
+                return resolved;
+            }
+
+            listed ??= await _ListPluginBrainsAsync(registrations, cancellationToken).ConfigureAwait(false);
+            var name = reference.Trim();
+            var matches = listed.Where(location => string.Equals(location.Name, name, StringComparison.OrdinalIgnoreCase))
+                .Select(location => SessionStartDefaults.ResolveRegisteredBrain(location.Value, sources))
+                .Distinct(StringComparer.OrdinalIgnoreCase).Take(2).ToList();
+            return matches.Count == 1 ? matches[0] : null;
+        }
+
+        var registered = await ResolveAsync(brain).ConfigureAwait(false);
+        if (registered is null)
+        {
+            return (project, profile, null, $"The brain '{brain}' is not served by exactly one registered memory source.");
+        }
+
+        if (SessionStartDefaults.ResolveAssistant(project, profile) is { } current)
+        {
+            var configured = await ResolveAsync(current).ConfigureAwait(false);
+            if (configured is null)
+            {
+                return (project, profile, null, $"The brain '{current}' named by the project or profile could not be resolved to a registered address.");
+            }
+            if (!string.Equals(configured, registered, StringComparison.OrdinalIgnoreCase))
+            {
+                return (project, profile, null, $"The brain '{brain}' differs from the brain '{current}' that the project or profile names.");
+            }
+        }
+
+        return (project is null ? null : project with { Assistant = registered }, profile with { Assistant = registered }, registered, null);
+    }
+
+    private static async Task<IReadOnlyList<ProjectMemorySourceLocation>> _ListPluginBrainsAsync(
+        IReadOnlyList<ProjectMemorySourceRegistration> registrations, CancellationToken cancellationToken)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(5));
+        List<ProjectMemorySourceLocation> brains = [];
+        try
+        {
+            foreach (var source in registrations)
+            {
+                if (source.BrainMcpServerName is null || source.ListBrainsAsync is not { } list)
+                {
+                    continue;
+                }
+                var result = await list(timeout.Token).WaitAsync(timeout.Token).ConfigureAwait(false);
+                if (result.Outcome != ProjectMemorySourceLocationsOutcome.Success)
+                {
+                    // A partial list cannot establish that a name is unique.
+                    return [];
+                }
+                brains.AddRange(result.Locations);
+            }
+        }
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            return [];
+        }
+        return brains;
     }
 
     private async Task<string?> _BrainServerOfAsync(string paneId, Project? project, CancellationToken cancellationToken)
