@@ -358,6 +358,17 @@ public class CodexAppServerSessionDriverTests
 
         var events = await _CollectUntilTurnCompletedAsync(driver);
         Assert.Null(Assert.Single(events.OfType<PluginTurnCompleted>()).Usage);
+
+        // The app-server dies mid-turn: the usage it already reported still reaches the host, as a failed turn.
+        await driver.SendUserMessageAsync("three");
+        await _WaitForRequestIdAsync(fake, "turn/start");
+        await fake.PushStdoutAsync("""{"method":"turn/started","params":{"threadId":"thread-1","turn":{"id":"turn-3"}}}""");
+        await fake.PushStdoutAsync("""{"method":"thread/tokenUsage/updated","params":{"tokenUsage":{"last":{"inputTokens":1000,"cachedInputTokens":800,"cacheWriteInputTokens":0,"outputTokens":50,"totalTokens":1050},"total":{"totalTokens":33750572},"modelContextWindow":950000}}}""");
+        fake.CompleteStdout(exitCode: 1);
+
+        var died = Assert.Single((await _CollectUntilTurnCompletedAsync(driver)).OfType<PluginTurnCompleted>());
+        Assert.True(died.IsError);
+        Assert.Equal(new PluginTokenUsage(200, 50, 800, 0) { CacheReported = true }, died.Usage);
     }
 
     // AC-1101: a Codex build too old to report `supportedReasoningEfforts`, or a listing the driver could not read

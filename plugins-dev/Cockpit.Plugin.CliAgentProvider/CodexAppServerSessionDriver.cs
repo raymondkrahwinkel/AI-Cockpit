@@ -418,6 +418,12 @@ internal sealed class CodexAppServerSessionDriver : IPluginSessionDriver
         }
         finally
         {
+            // AC-2429: an app-server that dies mid-turn sends no turn/completed, so close the turn here to keep its usage.
+            if (_currentTurnId is not null && _turnUsage is not null)
+            {
+                _HandleTurnCompleted(JsonSerializer.SerializeToElement(new { turn = new { status = "failed" } }));
+            }
+
             _events.TryComplete();
         }
     }
