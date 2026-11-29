@@ -48,6 +48,9 @@ public sealed record SessionUsageTotals(
 
     public TokenUsage? LastTurn { get; init; }
 
+    public int? CacheCreation5mInputTokens { get; init; }
+    public int? CacheCreation1hInputTokens { get; init; }
+
     public int TotalTokens => InputTokens + OutputTokens + CacheReadInputTokens + CacheCreationInputTokens;
 
     // A pure-error session with no usage has nothing worth showing.
@@ -63,6 +66,10 @@ public sealed record SessionUsageTotals(
         Turns + 1)
     {
         CacheCountedPromptTokens = CacheCountedPromptTokens + (usage?.CacheCountedPromptTokens ?? 0),
+        CacheCreation5mInputTokens = usage?.CacheCreation5mInputTokens is { } fiveMinutes
+            ? (CacheCreation5mInputTokens ?? 0) + fiveMinutes : CacheCreation5mInputTokens,
+        CacheCreation1hInputTokens = usage?.CacheCreation1hInputTokens is { } oneHour
+            ? (CacheCreation1hInputTokens ?? 0) + oneHour : CacheCreation1hInputTokens,
         LastTurn = usage,
     };
 }

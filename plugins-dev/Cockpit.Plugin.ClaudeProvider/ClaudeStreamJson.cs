@@ -482,16 +482,9 @@ internal sealed class ClaudeStreamJson
             return null;
         }
 
-        return new PluginTokenUsage(
-            _Int(usage, "input_tokens"),
-            _Int(usage, "output_tokens"),
-            _Int(usage, "cache_read_input_tokens"),
-            _Int(usage, "cache_creation_input_tokens"));
+        return ClaudeUsageJson.Parse(usage);
     }
 
     private static string _String(JsonElement parent, string name) =>
         parent.TryGetProperty(name, out var prop) && prop.ValueKind == JsonValueKind.String ? prop.GetString() ?? string.Empty : string.Empty;
-
-    private static int _Int(JsonElement parent, string name) =>
-        parent.TryGetProperty(name, out var prop) && prop.ValueKind == JsonValueKind.Number ? prop.GetInt32() : 0;
 }

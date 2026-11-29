@@ -30,4 +30,10 @@ public sealed record PluginTokenUsage(
     /// counts at zero reads as unknown rather than as a 0% hit rate.
     /// </summary>
     public bool CacheReported { get; init; }
+
+    /// <summary>Tokens written with a five-minute lifetime, or null if unreported.</summary>
+    public int? CacheCreation5mInputTokens { get; init; }
+
+    /// <summary>Tokens written with a one-hour lifetime, or null if unreported.</summary>
+    public int? CacheCreation1hInputTokens { get; init; }
 }
