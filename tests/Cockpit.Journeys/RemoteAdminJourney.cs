@@ -57,51 +57,95 @@ public sealed class RemoteAdminJourney
 
     private const string SharedName = "journey-shared";
 
-    // Admin → Connect keys → issue; the new key connects; revoke; the revoked key is refused; a locked-out address is
-    // lifted. AC-1472: Projects clones a bare repository; it is in GET /projects and "+ Start on", and a session runs in
-    // it. Each step is in the Audit log with the key that called as its actor, never the node tools' identity.
     [Fact]
-    public async Task AnAdminKey_IssuesAKeyThatConnects_RevokesIt_AndLiftsALockout_EachInTheAuditUnderItsOwnLabel()
+    public Task ARemotePlugin_SurvivesRestart_ThenUpdatesAfterItsSessionsClose() =>
+        _RunAsync(Scenario.PluginLifecycle);
+
+    [Fact]
+    public Task RemoteProfilesAndPlugins_ReopenWithSettingsAndSecretsOnTheServer() =>
+        _RunAsync(Scenario.Settings);
+
+    [Fact]
+    public Task RemoteDepot_SignsInAndRelaysFiles_AndSuppliesTheServerAssistantBrain() =>
+        _RunAsync(Scenario.Depot);
+
+    [Fact]
+    public Task AnAdminKey_IssuesAKeyThatConnects_RevokesIt_AndLiftsALockout_EachInTheAuditUnderItsOwnLabel() =>
+        _RunAsync(Scenario.KeysAndProjects);
+
+    private enum Scenario
+    {
+        PluginLifecycle,
+        Settings,
+        Depot,
+        KeysAndProjects,
+    }
+
+    private static async Task _RunAsync(Scenario scenario)
     {
         var root = Directory.CreateTempSubdirectory("journey-admin-").FullName;
         var stateRoot = Path.Combine(root, "state");
-        var store = _CreateFixtureStore(root);
+        var lifecycle = scenario == Scenario.PluginLifecycle;
+        var settings = scenario == Scenario.Settings;
+        var store = lifecycle || settings ? _CreateFixtureStore(root) : null;
         var bootstrap = _NewKey();
         var origin = Path.Combine(root, "origin.git");
-        var work = Path.Combine(root, "origin-work");
-        await _GitAsync(root, "init", "--bare", "-b", "main", origin);
-        await _GitAsync(root, "init", "-b", "main", work);
-        await File.WriteAllTextAsync(Path.Combine(work, "README.md"), "journey");
-        await _GitAsync(work, "add", "README.md");
-        await _GitAsync(work, "-c", "user.name=journey", "-c", "user.email=journey@example.invalid", "commit", "-m", "first");
-        await _GitAsync(work, "push", origin, "main");
-        // AC-1514: the repository the echo fixture's shared definition names, its own so the clone above does not claim it.
         var shared = Path.Combine(root, "shared.git");
-        await _GitAsync(root, "clone", "--bare", origin, shared);
+        if (scenario == Scenario.KeysAndProjects)
+        {
+            var work = Path.Combine(root, "origin-work");
+            await _GitAsync(root, "init", "--bare", "-b", "main", origin);
+            await _GitAsync(root, "init", "-b", "main", work);
+            await File.WriteAllTextAsync(Path.Combine(work, "README.md"), "journey");
+            await _GitAsync(work, "add", "README.md");
+            await _GitAsync(work, "-c", "user.name=journey", "-c", "user.email=journey@example.invalid", "commit", "-m", "first");
+            await _GitAsync(work, "push", origin, "main");
+            // AC-1514: the repository the echo fixture's shared definition names, its own so the clone above does not claim it.
+            await _GitAsync(root, "clone", "--bare", origin, shared);
+        }
+
         // AC-1525: one door port across the restart, as a container keeps its own. The door listens on every address one
         // above the pairing port, so that is the port found free.
         var checksumFile = Path.Combine(root, "echo-checksum.txt");
+        var clockFile = Path.Combine(root, "schedules-clock");
         var port = _FreeDoorPort();
         var (fingerprint, _, _) = await ServerJourney._PrepareStateRootAsync(
             stateRoot, port - NodeEndpointSettings.McpPortOffset, root, "http://127.0.0.1:9/webhook",
-            pluginStore: store, withEchoPlugin: false, withGitStatus: true, withBrowserPlugin: true);
+            pluginStore: store, withEchoPlugin: store is null,
+            withGitStatus: settings, withBrowserPlugin: settings);
         var keyFile = ServerJourney._Secret(root, "connect-key", bootstrap);
+        var serverEnvironment = new Dictionary<string, string>();
+        if (scenario == Scenario.KeysAndProjects)
+        {
+            serverEnvironment["COCKPIT_ALLOW_FILE_CLONES"] = "1";
+            serverEnvironment["COCKPIT_ECHO_SHARED_REPOSITORY"] = new Uri(shared).AbsoluteUri;
+            serverEnvironment["COCKPIT_ECHO_SHARED_CHECKSUM_FILE"] = checksumFile;
+        }
+
+        if (lifecycle)
+        {
+            serverEnvironment["COCKPIT_SCHEDULES_TICK_SECONDS"] = "1";
+            serverEnvironment["COCKPIT_SCHEDULES_JOURNEY_CLOCK"] = clockFile;
+        }
+
         ServerJourney.ServerRun startServer() => ServerJourney._RunServer(
-            ServerJourney._Metadata("CockpitServerDirectory"), stateRoot, keyFile,
-            new Dictionary<string, string>
-            {
-                ["COCKPIT_ALLOW_FILE_CLONES"] = "1",
-                ["COCKPIT_ECHO_SHARED_REPOSITORY"] = new Uri(shared).AbsoluteUri,
-                ["COCKPIT_ECHO_SHARED_CHECKSUM_FILE"] = checksumFile,
-                ["COCKPIT_SCHEDULES_TICK_SECONDS"] = "5",
-            });
+            ServerJourney._Metadata("CockpitServerDirectory"), stateRoot, keyFile, serverEnvironment);
         var run = startServer();
         Action? closeRemote = null;
         try
         {
-            await run.Running.WaitAsync(Until.Ceiling);
+            await run.WaitForRunningAsync();
             var baseAddress = new Uri($"https://127.0.0.1:{port}/");
             using var setup = new BackendApiClient(baseAddress, bootstrap, fingerprint, TimeProvider.System);
+            if (settings && store is not null)
+            {
+                var installed = await setup.SendAsync<JsonObject>(HttpMethod.Post, "api/v1/plugins",
+                    new { storeId = PluginStoreEndpoints.Id(store), pluginId = StorePlugin, version = "1.0.0" });
+                var sha256 = Assert.IsType<string>(installed["sha256"]?.GetValue<string>());
+                await setup.SendAsync<JsonObject>(HttpMethod.Put, $"api/v1/plugins/{StorePlugin}/enabled", new { enabled = true, sha256 });
+                await setup.SendAsync<JsonObject>(HttpMethod.Post, "api/v1/profiles", new { label = "Echo from the store", provider = "echo-provider.echo" });
+            }
+
             var laptop = await setup.SendAsync<JsonObject>(HttpMethod.Post, "api/v1/keys", new { label = Laptop, capability = "admin", issuedToOwner = true });
             var laptopKey = laptop["secret"]?.GetValue<string>() ?? throw new InvalidOperationException("The server issued no key.");
 
@@ -110,8 +154,15 @@ public sealed class RemoteAdminJourney
             await _InstallLocallyAsync(desktopState, Path.Combine(root, "desktop-bundled"), StorePlugin, "EchoProviderDirectory");
             var remoteUiState = Path.Combine(root, "remote-ui-state");
             await _InstallLocallyAsync(remoteUiState, Path.Combine(root, "remote-ui-echo"), StorePlugin, "EchoProviderDirectory");
-            await _InstallLocallyAsync(remoteUiState, Path.Combine(root, "remote-ui-workflows"), "workflows", "WorkflowsDirectory");
-            await _InstallLocallyAsync(remoteUiState, Path.Combine(root, "remote-ui-schedules"), "schedules", "SchedulesDirectory");
+            if (settings)
+            {
+                await _InstallLocallyAsync(remoteUiState, Path.Combine(root, "remote-ui-workflows"), "workflows", "WorkflowsDirectory");
+            }
+
+            if (lifecycle || settings)
+            {
+                await _InstallLocallyAsync(remoteUiState, Path.Combine(root, "remote-ui-schedules"), "schedules", "SchedulesDirectory");
+            }
             var legacyConfig = Path.Combine(root, "legacy-test-cockpit.json");
             File.Copy(CockpitConfigPath.For(desktopState), legacyConfig);
             await new McpServerStore(legacyConfig).SaveAsync(
@@ -141,6 +192,8 @@ public sealed class RemoteAdminJourney
             await HeadlessAvalonia.RunAsync(async () =>
             {
                 await Until.CollectionHolds(view.ServerGroups, () => view.ServerGroups.Count == 1);
+                var group = view.ServerGroups[0];
+                await Until.Holds(group, () => group.IsConnected && group.IsAdminKey);
                 view.OpenRemoteWindow = (server, category) => requested = (server, category);
                 await view.OpenServerAdminByNameCommand.ExecuteAsync(Server);
             });
@@ -178,774 +231,805 @@ public sealed class RemoteAdminJourney
                 await remoteUi.InitializeAsync(remote, servers, requested.Server, remoteUiState);
                 await remote.OpenOptionsCategoryAsync(requested.Category ?? throw new InvalidOperationException("The legacy Admin entry supplied no category."));
             });
-            var dialog = currentOptions ?? throw new InvalidOperationException("The remote window opened no Options.");
+            var adminDialog = currentOptions ?? throw new InvalidOperationException("The remote window opened no Options.");
             var admin = remote.RemoteServerKeys ?? throw new InvalidOperationException("Options loaded no server keys.");
             await HeadlessAvalonia.RunAsync(async () =>
             {
-                dialog.SelectCategory("servers");
+                adminDialog.SelectCategory("servers");
                 await Until.CollectionHolds(admin.Keys, () => admin.Keys.Any(key => key.Label == Laptop));
                 await remote.CancelOptionsCommand.ExecuteAsync(null);
-                dialog.Close();
+                adminDialog.Close();
             });
-            // The Schedules task and reminders are armed now and checked at the end: their moment is a real minute of the
-            // server's clock, and the steps in between take about as long.
-            var scheduledTaskId = await RemoteSchedulesSteps.ArmAsync(setup, servers, loggers, remoteUiState);
-            var localPluginIds = view.Plugins.Plugins.Select(plugin => plugin.FolderId).ToArray();
-            var storeOpened = new TaskCompletionSource<PluginStoreDialog>(TaskCreationOptions.RunContinuationsAsynchronously);
-            using var watchStore = Window.WindowOpenedEvent.AddClassHandler<PluginStoreDialog>((dialog, _) => storeOpened.TrySetResult(dialog));
-            Task openStore = Task.CompletedTask;
-            await HeadlessAvalonia.RunAsync(async () =>
+            await (scenario switch
             {
-                await view.OpenServerPluginsAsync(Server, StorePlugin);
-                openStore = remote.OpenOptionsCategoryAsync(requested.Category ?? throw new InvalidOperationException("The legacy Plugins entry supplied no category."));
-            });
-            var storeDialog = await storeOpened.Task.WaitAsync(Until.Ceiling);
-            PluginStoreDialogViewModel? storeViewModel = null;
-            await HeadlessAvalonia.RunAsync(() =>
-            {
-                storeViewModel = storeDialog.DataContext as PluginStoreDialogViewModel;
-                return Task.CompletedTask;
-            });
-            if (storeViewModel is null)
-            {
-                throw new InvalidOperationException("Server store did not open its view model.");
-            }
-
-            Assert.True(storeViewModel.CanManageStores);
-
-            await HeadlessAvalonia.RunAsync(async () =>
-            {
-                await Until.CollectionHolds(storeViewModel.Manager.AvailablePlugins, () => storeViewModel.Manager.AvailablePlugins.Any(plugin => plugin.Id == StorePlugin));
-            });
-            var beforeChoice = await setup.GetAsync<JsonArray>("api/v1/plugins");
-            Assert.DoesNotContain(beforeChoice, plugin => plugin?["id"]?.GetValue<string>() == StorePlugin);
-
-            // AC-1525: the install walks into the consent for the bytes the server hashed; Allow pins them there.
-            var consented = new TaskCompletionSource<PluginConsentInfo>(TaskCreationOptions.RunContinuationsAsynchronously);
-            using var watchConsent = Window.WindowOpenedEvent.AddClassHandler<PluginConsentDialog>((consentDialog, _) =>
-            {
-                if (consentDialog.DataContext is PluginConsentInfo info)
-                {
-                    consented.TrySetResult(info);
-                }
-                else
-                {
-                    consented.TrySetException(new InvalidOperationException("The consent dialog opened without its plugin."));
-                }
-
-                Dispatcher.UIThread.Post(() => consentDialog.Close(true));
-            });
-            var installStatus = "";
-            await HeadlessAvalonia.RunAsync(async () =>
-            {
-                var selected = storeViewModel.Manager.AvailablePlugins.Single(plugin => plugin.Id == StorePlugin);
-                await storeViewModel.Manager.InstallFromStoreCommand.ExecuteAsync(selected);
-                installStatus = storeViewModel.Manager.StatusMessage;
-                storeDialog.Close();
-            });
-            await openStore;
-            var consent = await consented.Task.WaitAsync(Until.Ceiling);
-            Assert.True(remote.Plugins.Plugins.Any(plugin => plugin.FolderId == StorePlugin), remote.Plugins.StatusMessage);
-            var installed = await setup.GetAsync<JsonArray>("api/v1/plugins");
-            var serverEntry = installed.Single(plugin => plugin?["id"]?.GetValue<string>() == StorePlugin);
-            Assert.Equal($"'Echo provider' is active on {Server}. Running sessions get its new MCP tools when they next start.", installStatus);
-            Assert.Equal(serverEntry?["sha256"]?.GetValue<string>(), consent.Sha256);
-            Assert.Equal((false, false), (serverEntry?["takesEffectAfterServerRestarts"]?.GetValue<bool>(), HeadlessAvalonia.Run(() => remote.Plugins.NeedsRestart)));
-            Assert.Equal(localPluginIds, view.Plugins.Plugins.Select(plugin => plugin.FolderId));
-
-            var keyBeforeRestart = (await setup.GetAsync<JsonObject>("api/v1/keys"))["keys"]?.AsArray()
-                .Single(key => key?["label"]?.GetValue<string>() == Laptop)?.DeepClone().AsObject() ?? throw new InvalidOperationException("The fixture lost its admin key.");
-            keyBeforeRestart.Remove("lastUsedAt");
-            keyBeforeRestart.Remove("lastUsedFrom");
-            // Only the fixture server restarts; its key and scope and the copied desktop registry survive it.
-            HeadlessAvalonia.Run(() => remote.Plugins.RestartNowCommand.Execute(null));
-            await run.Process.WaitForExitAsync().WaitAsync(Until.Ceiling);
-            var restartExit = run.Process.ExitCode;
-            run.Process.Dispose();
-            run = startServer();
-            await run.Running.WaitAsync(Until.Ceiling);
-            var keyAfterRestart = (await setup.GetAsync<JsonObject>("api/v1/keys"))["keys"]?.AsArray()
-                .Single(key => key?["label"]?.GetValue<string>() == Laptop)?.DeepClone().AsObject() ?? throw new InvalidOperationException("The restarted fixture lost its admin key.");
-            keyAfterRestart.Remove("lastUsedAt");
-            keyAfterRestart.Remove("lastUsedFrom");
-            Assert.True(JsonNode.DeepEquals(keyBeforeRestart, keyAfterRestart));
-            Assert.True(JsonNode.DeepEquals(localRegistry,
-                JsonNode.Parse(await File.ReadAllTextAsync(CockpitConfigPath.For(desktopState)))?["McpServers"]),
-                "The local registry, including connect keys and certificate pins, changed across the fixture restart.");
-            var loaded = (await setup.GetAsync<JsonArray>("api/v1/plugins")).Single(plugin => plugin?["id"]?.GetValue<string>() == StorePlugin);
-            var created = await setup.SendAsync<JsonObject>(HttpMethod.Post, "api/v1/profiles", new { label = "Echo from the store", provider = "echo-provider.echo" });
-            var storePane = "";
-            using (var storeSession = new CancellationTokenSource(Until.Ceiling))
-            {
-                var storeStarted = await setup.SendAsync<JsonObject>(HttpMethod.Post, "api/v1/sessions", new { profile = "Echo from the store", prompt = "from the store" });
-                storePane = storeStarted["paneId"]?.GetValue<string>() ?? "";
-                await setup.StreamEventsAsync(0, storeSession.Token)
-                    .FirstAsync(evt => evt.Kind == "row" && evt.Data.GetRawText().Contains(storePane, StringComparison.Ordinal) && evt.Data.GetRawText().Contains("echo: from the store", StringComparison.Ordinal), storeSession.Token);
-            }
-
-            await HeadlessAvalonia.RunAsync(async () =>
-            {
-                var group = view.ServerGroups[0];
-                await Until.Holds(group, () => group.IsConnected && group.IsAdminKey);
-                await admin.LoadCommand.ExecuteAsync(null);
-            });
-            Assert.Equal((0, "load", false, "Echo from the store"), (restartExit, loaded?["decision"]?.GetValue<string>(), loaded?["takesEffectAfterServerRestarts"]?.GetValue<bool>(), created["label"]?.GetValue<string>()));
-
-            await _ExerciseRemotePluginUiAsync(cockpit, setup, remoteUiState);
-
-            // AC-1534/AC-1585: the ordinary Options › Profiles editor writes to the server. Every field it has, key and secret
-            // variable included, is saved there and reopens as saved, each secret only as set; a masked save keeps them, and
-            // one that moves the base URL with the key masked is refused.
-            var providerKey = $"journey-provider-{Guid.NewGuid():N}";
-            var variableSecret = $"journey-variable-{Guid.NewGuid():N}";
-            var workFolder = Directory.CreateDirectory(Path.Combine(root, "profile-work")).FullName;
-            var (madeStatus, keptStatus, movedStatus, editorKind) = ("", "", "", "");
-            string[] reopenedProfile = [];
-            await HeadlessAvalonia.RunAsync(async () =>
-            {
-                await remote.ManageProfilesCommand.ExecuteAsync(null);
-                dialog = currentOptions ?? throw new InvalidOperationException("The remote window opened no Options.");
-                var page = remote.Profiles ?? throw new InvalidOperationException("Options has no Profiles editor.");
-                await page.LoadAsync();
-                await Until.LayoutHolds(dialog, () => dialog.GetVisualDescendants().OfType<ProfilesEditor>().Count() == 1);
-                editorKind = dialog.GetVisualDescendants().OfType<ProfilesEditor>().Single().DataContext?.GetType().Name ?? "";
-                var editor = page;
-                editor.AddProfileCommand.Execute(null);
-                var made = editor.SelectedProfile ?? throw new InvalidOperationException("Add profile selected nothing.");
-                made.SelectedProvider = made.Providers.Single(provider => provider.PluginProviderId == "echo-provider.echo");
-                made.Label = "Echo keyed";
-                (_EchoField(made, "BaseUrl").Text, _EchoField(made, "ApiKey").Text) = ("https://inference.example/v1", providerKey);
-                made.Purpose = "journey purpose";
-                made.DefaultWorkingDirectory = workFolder;
-                made.Assistant = "Journey";
-                made.ProfileSystemPrompt = "journey standing instructions";
-                made.MemoryCapMegabytes = 4096;
-                made.AutoApproveTools = true;
-                made.SelectedReadingLevel = made.ReadingLevels.Last();
-                made.SelectDefaultKindSdkCommand.Execute(null);
-                made.PluginOptionDefaults.Single(option => option.Key == "model").Value = "echo-large";
-                made.PluginOptionDefaults.Single(option => option.Key == "effort").Value = "high";
-                made.AllowedAsTarget = true;
-                made.DelegationPurpose = "journey delegation";
-                made.AllowedTaskTypes = "summarize, refactor";
-                made.AllowedWorkingDirs = workFolder;
-                made.PermissionCeiling = "acceptEdits";
-                made.AllowedTools = "journey_tool";
-                made.MaxConcurrentTasks = 3;
-                made.DelegationTimeoutMinutes = 7;
-                made.MayDelegateFurther = true;
-                made.RestrictMcpServers = true;
-                made.EnvironmentVariables.Add(new ProfileEnvironmentVariableViewModel("JOURNEY_REGION", "eu-west", false));
-                made.EnvironmentVariables.Add(new ProfileEnvironmentVariableViewModel("JOURNEY_VARIABLE", variableSecret, true));
-                await _SaveProfilesAsync(page);
-                madeStatus = page.StatusMessage;
-
-                var again = page.Profiles.Single(profile => profile.Label == "Echo keyed") ?? throw new InvalidOperationException("The saved profile did not come back.");
-                reopenedProfile =
-                [
-                    again.Label, again.Purpose, again.DefaultWorkingDirectory, again.Assistant, again.ProfileSystemPrompt, $"{again.MemoryCapMegabytes}",
-                    $"{again.AutoApproveTools}", again.SelectedReadingLevel.Label, $"{again.SelectedDefaultKind}",
-                    string.Join(",", again.PluginOptionDefaults.Select(option => $"{option.Key}={option.Value}")),
-                    $"{again.AllowedAsTarget}", again.DelegationPurpose, again.AllowedTaskTypes, again.AllowedWorkingDirs, again.PermissionCeiling,
-                    again.AllowedTools, $"{again.MaxConcurrentTasks}", $"{again.DelegationTimeoutMinutes}", $"{again.MayDelegateFurther}", $"{again.RestrictMcpServers}",
-                    _EchoField(again, "BaseUrl").Text ?? "", _EchoField(again, "ApiKey").Text ?? "",
-                    string.Join(",", again.EnvironmentVariables.Select(variable => $"{variable.Key}={variable.Value}:{variable.IsSecret}")),
-                ];
-
-                await _SaveProfilesAsync(page);
-                keptStatus = page.StatusMessage;
-
-                var moved = page.Profiles.Single(profile => profile.Label == "Echo keyed") ?? throw new InvalidOperationException("The saved profile did not come back.");
-                _EchoField(moved, "BaseUrl").Text = "https://elsewhere.example/v1";
-                await _SaveProfilesAsync(page);
-                movedStatus = page.StatusMessage;
-                await page.LoadAsync();
-            });
-            var listedProfiles = (await setup.GetAsync<JsonObject>("api/v1/profiles")).ToJsonString();
-            var (keyedAnswer, keyedPane) = ("", "");
-            using (var keyedSession = new CancellationTokenSource(Until.Ceiling))
-            {
-                var keyedStarted = await setup.SendAsync<JsonObject>(HttpMethod.Post, "api/v1/sessions", new { profile = "Echo keyed", prompt = "config" });
-                keyedPane = keyedStarted["paneId"]?.GetValue<string>() ?? "";
-                var answered = await setup.StreamEventsAsync(0, keyedSession.Token)
-                    .FirstAsync(evt => evt.Kind == "row" && evt.Data.GetRawText().Contains(keyedPane, StringComparison.Ordinal) && evt.Data.GetRawText().Contains("echo: base", StringComparison.Ordinal), keyedSession.Token);
-                keyedAnswer = answered.Data.GetRawText();
-            }
-
-            Assert.Equal(("ManageProfilesDialogViewModel", "", "", "Enter the key again: this change sends it to a different address."), (editorKind, madeStatus, keptStatus, movedStatus));
-            Assert.Equal(
-            [
-                "Echo keyed", "journey purpose", workFolder, "Journey", "journey standing instructions", "4096", "True", SessionOptionCatalog.ReadingLevels[^1].Label, "Sdk",
-                "model=echo-large,effort=high", "True", "journey delegation", "summarize, refactor", workFolder, "acceptEdits", "journey_tool", "3", "7", "True", "True",
-                "https://inference.example/v1", "(set on the server)", "JOURNEY_REGION=eu-west:False,JOURNEY_VARIABLE=(set on the server):True",
-            ], reopenedProfile);
-            Assert.Contains("echo: base https://inference.example/v1", keyedAnswer, StringComparison.Ordinal);
-            Assert.Contains("key set", keyedAnswer, StringComparison.Ordinal);
-            Assert.Contains("\"hasApiKey\":true", listedProfiles, StringComparison.Ordinal);
-            Assert.False(listedProfiles.Contains(providerKey, StringComparison.Ordinal), "GET /profiles returned the provider key.");
-            Assert.False(listedProfiles.Contains(variableSecret, StringComparison.Ordinal), "GET /profiles returned the secret variable.");
-            Assert.False((await setup.GetAsync<JsonArray>("api/v1/audit")).ToJsonString().Contains(variableSecret, StringComparison.Ordinal), "The audit holds the secret variable.");
-            Assert.False(run.Output.Contains(variableSecret, StringComparison.Ordinal), "The server log holds the secret variable.");
-            Assert.False((await setup.GetAsync<JsonArray>("api/v1/audit")).ToJsonString().Contains(providerKey, StringComparison.Ordinal), "The audit holds the provider key.");
-            Assert.False(run.Output.Contains(providerKey, StringComparison.Ordinal), "The server log holds the provider key.");
-
-            // AC-1571: a plugin's own settings view, unchanged, over the server's storage. Git status (nobody adapted it) saves
-            // there, not here. The echo fixture's credential reads as set on the server, reopens as only that, survives an
-            // untouched Save and clears when emptied; no answer, audit line or log holds it.
-            await HeadlessAvalonia.RunAsync(async () =>
-            {
-                await remote.CancelOptionsCommand.ExecuteAsync(null);
-                currentOptions?.Close();
+                Scenario.PluginLifecycle => _PluginLifecycleAsync(),
+                Scenario.Settings => _SettingsAsync(),
+                Scenario.Depot => _DepotAsync(),
+                Scenario.KeysAndProjects => _KeysAndProjectsAsync(),
+                _ => throw new ArgumentOutOfRangeException(nameof(scenario)),
             });
 
-            await _SaveServerSettingsAsync(remote, "git-status", window => window.GetLogicalDescendants().OfType<CheckBox>().Any(), window =>
-            {
-                (remote.PluginOptionsRows.Single(row => row.PluginId == "git-status").RawView ?? throw new InvalidOperationException("Git settings did not open."))
-                    .GetLogicalDescendants().OfType<CheckBox>().Single().IsChecked = false;
-                return Task.CompletedTask;
-            });
-            var gitStatusOnServer = await setup.GetAsync<JsonObject>("api/v1/plugins/git-status/storage");
-            var gitStatusHere = cockpit.Services.GetRequiredService<PluginUiManager>().UiPartOf("git-status")?.Host.Storage.Get<bool?>("showBranchName");
-
-            var echoKey = $"journey-plugin-key-{Guid.NewGuid():N}";
-            await _SaveServerSettingsAsync(remote, StorePlugin, _HoldsApiToken, window =>
-            {
-                _Box(window, "Greeting").Text = "hello from the desktop";
-                _Box(window, "API token").Text = echoKey;
-                return Task.CompletedTask;
-            });
-            var afterSave = await _ReadEchoSettingsAsync(setup);
-            var reopened = "";
-            await _SaveServerSettingsAsync(remote, StorePlugin, _HoldsApiToken, window =>
-            {
-                reopened = _Box(window, "API token").Text ?? "";
-                return Task.CompletedTask;
-            });
-            var afterKeep = await _ReadEchoSettingsAsync(setup);
-            var echoOnServer = (await setup.GetAsync<JsonObject>($"api/v1/plugins/{StorePlugin}/storage")).ToJsonString();
-            await _SaveServerSettingsAsync(remote, StorePlugin, _HoldsApiToken, window =>
-            {
-                _Box(window, "API token").Text = "";
-                return Task.CompletedTask;
-            });
-            var afterClear = await _ReadEchoSettingsAsync(setup);
-
-            Assert.Equal((false, (bool?)null), (gitStatusOnServer["showBranchName"]?.GetValue<bool>(), gitStatusHere));
-            Assert.Equal(
-                (("hello from the desktop", true), true, ("hello from the desktop", true), ("hello from the desktop", false)),
-                (afterSave, reopened == "(set on the server)", afterKeep, afterClear));
-            Assert.False(echoOnServer.Contains(echoKey, StringComparison.Ordinal), "GET /storage returned the plugin's key.");
-            Assert.False((await setup.GetAsync<JsonArray>("api/v1/audit")).ToJsonString().Contains(echoKey, StringComparison.Ordinal), "The audit holds the plugin's key.");
-            Assert.False(run.Output.Contains(echoKey, StringComparison.Ordinal), "The server log holds the plugin's key.");
-
-            // AC-1572 through AC-1571: Depot's own local view over the server. B2: the browser sign-in runs on the server, this
-            // desktop's "browser" only follows the link to its loopback; a token signs Work in at a fake Depot, the same token on
-            // Spare is refused, Remove takes Spare off the server, and the view reopened lists Work alone, signed in.
-            var installToken = $"journey-install-{Guid.NewGuid():N}";
-            var depotDocuments = new System.Collections.Concurrent.ConcurrentDictionary<string, string>();
-            var depotArtifacts = new System.Collections.Concurrent.ConcurrentDictionary<string, byte[]>();
-            var depotShares = new System.Collections.Concurrent.ConcurrentDictionary<Guid, string>();
-            var depotCalls = new System.Collections.Concurrent.ConcurrentQueue<(string Tool, string Path, string? BaseChecksum, string? Kind, bool? Hard)>();
-            var depotBranding = new FakeDepotBranding(
-                "White-label Depot", "brand-v1", Convert.FromBase64String(
-                    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="),
-                customLogo: true);
-            await using var depot = await LoopbackHttpServer.StartAsync(_FakeDepot(
-                installToken, depotDocuments, depotArtifacts, depotShares, depotCalls, depotBranding));
-            using var depotBrowser = new HttpClient();
-            var browserVisits = new List<Task<HttpResponseMessage>>();
-            foreach (var target in cockpit.Services.GetRequiredService<IRemoteServers>().Servers)
-            {
-                ((RemotePluginAdministration)target.Plugins).BrowserOpener = link =>
-                {
-                    browserVisits.Add(depotBrowser.GetAsync(link));
-                    return true;
-                };
-            }
-
-            var depotUrl = depot.BaseUrl.TrimEnd('/');
-            var depotHasSettings = HeadlessAvalonia.Run(() => remote.PluginSettings.ContainsKey("depot"));
-            var (browser, signedIn, reused, reopenedDepot) = ("", "", "", "");
-            byte[] customLogo = [];
-            await _SaveServerSettingsAsync(remote, "depot", _IsDepotView, async window =>
-            {
-                var work = _DepotRows(window)[0];
-                _FillDepotRow(work, "Work", depotUrl, "");
-                browser = await _PressDepotAsync(work, "Sign in");
-                // The token route answers the same sentence; cleared, so the press below waits for its own answer.
-                _DepotStatus(work).Text = "";
-                _Box(work, DepotTokenBox).Text = installToken;
-                signedIn = await _PressDepotAsync(work, "Sign in with token");
-                await Until.Holds(_DepotBrandName(work), () => _DepotBrandName(work).Text == "White-label Depot");
-                customLogo = _DepotLogoHash(work);
-                _Click(window, "+ Add connection");
-                var spare = _DepotRows(window)[1];
-                _FillDepotRow(spare, "Spare", depotUrl.Replace("127.0.0.1", "localhost", StringComparison.Ordinal), installToken);
-                reused = await _PressDepotAsync(spare, "Sign in with token");
-                _Click(spare, "Remove connection");
-            });
-            depotBranding.Name = "White-label Depot";
-            depotBranding.Fingerprint = "brand-v2";
-            depotBranding.Logo = Convert.FromBase64String(
-                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=");
-            byte[] changedLogo = [];
-            await _SaveServerSettingsAsync(remote, "depot", _IsDepotView, async window =>
-            {
-                var rows = _DepotRows(window);
-                var status = _DepotStatus(rows[0]);
-                await Until.Holds(status, () => status.Text == "Signed in.");
-                var logo = _DepotBrandLogo(rows[0]);
-                await Until.Holds(logo, () => logo.Source is Avalonia.Media.Imaging.Bitmap);
-                await Until.Holds(logo, () => !_DepotLogoHash(rows[0]).SequenceEqual(customLogo));
-                changedLogo = _DepotLogoHash(rows[0]);
-                reopenedDepot = $"{rows.Count} {_Box(rows[0], "Name (e.g. Work, Personal)").Text}: {status.Text}";
-            });
-            depotBranding.Name = "Depot";
-            depotBranding.Fingerprint = "default";
-            depotBranding.Logo = Convert.FromBase64String(
-                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==");
-            depotBranding.CustomLogo = false;
-            byte[] defaultLogo = [];
-            await _SaveServerSettingsAsync(remote, "depot", _IsDepotView, async window =>
-            {
-                var work = _DepotRows(window)[0];
-                await Until.Holds(_DepotBrandName(work), () => _DepotBrandName(work).Text == "Depot");
-                var logo = _DepotBrandLogo(work);
-                await Until.Holds(logo, () => logo.Source is Avalonia.Media.Imaging.Bitmap);
-                await Until.Holds(logo, () => !_DepotLogoHash(work).SequenceEqual(changedLogo));
-                defaultLogo = _DepotLogoHash(work);
-            });
-            var serverState = "";
-            await Until.ReloadHolds(
-                async () => serverState = await _ReadSharedAsync(Path.Combine(stateRoot, "cockpit.json")),
-                () => serverState.Contains("Depot: Work", StringComparison.Ordinal) && serverState.Contains(depotUrl, StringComparison.Ordinal)
-                    && !serverState.Contains("localhost", StringComparison.Ordinal) && !serverState.Contains("Depot: Spare", StringComparison.Ordinal));
-
-            // AC-1573: the file browser's upload reaches the server's Depot connection through the channel relay, and the file
-            // is in the browser's tree afterwards.
-            // The plugin's storage holds the connection list as an escaped JSON string; its id is a fresh guid.
-            var depotId = System.Text.RegularExpressions.Regex.Match(serverState, @"Id\\u0022:\\u0022(?<id>[0-9a-f]{32})\\u0022,\\u0022Name\\u0022:\\u0022Work").Groups["id"].Value;
-            var uploaded = await setup.SendAsync<JsonObject>(
-                HttpMethod.Post, "api/v1/plugins/depot/channel/browser-upload", new { connectionId = depotId, project = "acme/cockpit", path = "notes/journey.md", content = "# from the journey" });
-            var depotTree = await setup.SendAsync<JsonObject>(
-                HttpMethod.Post, "api/v1/plugins/depot/channel/browser-tree", new { connectionId = depotId, project = "acme/cockpit" });
-            var openedDocument = await setup.SendAsync<JsonObject>(
-                HttpMethod.Post, "api/v1/plugins/depot/channel/browser-read", new { connectionId = depotId, project = "acme/cockpit", path = "notes/journey.md" });
-            Assert.True(uploaded["status"]?.GetValue<string>() == "ok", uploaded.ToJsonString());
-            Assert.Equal("# from the journey", depotDocuments["notes/journey.md"]);
-            Assert.Contains(depotTree["data"]?["nodes"]?.AsArray() ?? [], node => node?["path"]?.GetValue<string>() == "notes/journey.md");
-            Assert.Equal("# from the journey", openedDocument["data"]?.GetValue<string>());
-
-            var fileHost = cockpit.Cockpit.LocalPluginUiPart("depot")?.Host as CockpitUiHost
-                ?? throw new InvalidOperationException("The local Depot UI host is missing.");
-            await FileWorkspaceSteps.CreateSaveAndFloatAsync(cockpit, () => fileHost.OpenRemoteFileWorkspaceAsync("depot.markdown", Server,
-                new FileWorkspaceOpenOptions(new FileRef(depotId, System.Text.Json.JsonSerializer.Serialize(new[] { "acme/cockpit", "notes/editor.md" }), "notes/editor.md"),
-                    $"depot:{depotId}:acme/cockpit:notes/editor.md", "editor.md", "Depot / Work / acme/cockpit",
-                    Edit: true, CreateNew: true, InitialText: "# Journey\n\n")));
-            Assert.Equal("# Journey\n\nWritten in Cockpit.", depotDocuments["notes/editor.md"]);
-
-            // AC-1574: publishing a folder of this machine to the Depot project, through the same relay. A first run puts both
-            // files there, a changed document goes with exactly one write guarded by the checksum it replaces, and a file
-            // removed locally is moved to Depot's trash (a soft delete, guarded by its checksum) rather than unlinked.
-            var publishSource = Path.Combine(root, "publish-source");
-            Directory.CreateDirectory(publishSource);
-            await File.WriteAllTextAsync(Path.Combine(publishSource, "a.md"), "# first\r\n");
-            await File.WriteAllBytesAsync(Path.Combine(publishSource, "b.png"), [1, 2, 3, 4]);
-            await Task.WhenAll(Enumerable.Range(0, 33).Select(index =>
-                File.WriteAllTextAsync(Path.Combine(publishSource, $"bulk-{index:00}.md"), $"# bulk {index}\r\n")));
-            var linked = await setup.SendAsync<JsonObject>(
-                HttpMethod.Post, "api/v1/plugins/depot/channel/publish-add", new { connectionId = depotId, project = "acme/cockpit", source = publishSource, targetFolder = "pub" });
-            var linkId = linked["data"]?["id"]?.GetValue<string>() ?? "";
-            async Task<string?> publishFingerprint() =>
-                (await setup.SendAsync<JsonObject>(HttpMethod.Post, "api/v1/plugins/depot/channel/publish-plan", new { connectionId = depotId, id = linkId }))["data"]?["fingerprint"]?.GetValue<string>();
-            var firstRun = await setup.SendAsync<JsonObject>(HttpMethod.Post, "api/v1/plugins/depot/channel/publish-run", new { connectionId = depotId, id = linkId, confirmed = true, planFingerprint = await publishFingerprint() });
-            Assert.True(firstRun["status"]?.GetValue<string>() == "ok", firstRun.ToJsonString());
-            Assert.Equal("# first\r\n", depotDocuments["pub/a.md"]);
-            Assert.Equal(new byte[] { 1, 2, 3, 4 }, depotArtifacts["pub/b.png"]);
-            Assert.Equal(34, depotDocuments.Keys.Count(path => path.StartsWith("pub/", StringComparison.Ordinal)));
-            Assert.Contains(depotCalls, call => call.Tool == "write-batch" && call.Path == "34");
-
-            // AC-1638: the file browser creates and revokes the public link over /sync. The copied URL works anonymously
-            // until that real DELETE reaches Depot; removing only the browser row would leave this request alive.
-            var sharedArtifact = await setup.SendAsync<JsonObject>(
-                HttpMethod.Post, "api/v1/plugins/depot/channel/browser-share",
-                new { connectionId = depotId, project = "acme/cockpit", path = "pub/b.png", mode = "public" });
-            var shareId = sharedArtifact["data"]?["shareId"]?.GetValue<string>()
-                ?? throw new InvalidOperationException($"Depot did not return a share id: {sharedArtifact}");
-            var copiedShareUrl = sharedArtifact["data"]?["url"]?.GetValue<string>()
-                ?? throw new InvalidOperationException($"Depot did not return a share link: {sharedArtifact}");
-            using var liveShare = await depotBrowser.GetAsync(copiedShareUrl);
-            var unsharedArtifact = await setup.SendAsync<JsonObject>(
-                HttpMethod.Post, "api/v1/plugins/depot/channel/browser-unshare",
-                new { connectionId = depotId, project = "acme/cockpit", path = "pub/b.png", shareId });
-            using var deadShare = await depotBrowser.GetAsync(copiedShareUrl);
-            Assert.Equal((HttpStatusCode.OK, "ok", HttpStatusCode.NotFound),
-                (liveShare.StatusCode, unsharedArtifact["status"]?.GetValue<string>(), deadShare.StatusCode));
-
-            var truncated = await setup.SendAsync<JsonObject>(
-                HttpMethod.Post, "api/v1/plugins/depot/channel/browser-read", new { connectionId = depotId, project = "acme/cockpit", path = "pub/bulk-32.md" });
-            Assert.Equal("error", truncated["status"]?.GetValue<string>());
-
-            var firstChecksum = Convert.ToHexStringLower(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes("# first\r\n")));
-            var writesBefore = depotCalls.Count(call => call.Tool == "write" && call.Path == "pub/a.md");
-            await File.WriteAllTextAsync(Path.Combine(publishSource, "a.md"), "# second\r\n");
-            await setup.SendAsync<JsonObject>(HttpMethod.Post, "api/v1/plugins/depot/channel/publish-run", new { connectionId = depotId, id = linkId, confirmed = true, planFingerprint = await publishFingerprint() });
-            var rewrites = depotCalls.Where(call => call.Tool == "write" && call.Path == "pub/a.md").Skip(writesBefore).ToList();
-            Assert.Equal(("# second\r\n", 1, firstChecksum), (depotDocuments["pub/a.md"], rewrites.Count, rewrites.SingleOrDefault().BaseChecksum));
-
-            File.Delete(Path.Combine(publishSource, "b.png"));
-            await setup.SendAsync<JsonObject>(HttpMethod.Post, "api/v1/plugins/depot/channel/publish-run", new { connectionId = depotId, id = linkId, confirmed = true, planFingerprint = await publishFingerprint() });
-            var removal = depotCalls.Single(call => call.Tool == "delete");
-            Assert.Equal(("pub/b.png", "artifact", false), (removal.Path, removal.Kind, removal.Hard));
-            Assert.False(depotArtifacts.ContainsKey("pub/b.png"));
-
-            string? issued = null;
-            await HeadlessAvalonia.RunAsync(async () =>
-            {
-                await Until.CollectionHolds(admin.Keys, () => admin.Keys.Any(key => key.Label == Laptop));
-                admin.StartIssueCommand.Execute(null);
-                admin.EditorLabel = Phone;
-                await admin.SaveEditorCommand.ExecuteAsync(null);
-                issued = admin.IssuedSecret;
-                admin.DismissIssuedCommand.Execute(null);
-            });
-            var phoneKey = issued ?? throw new InvalidOperationException($"Issuing a key did not show it: {admin.Status}");
-
-            // The new key connects: who it is, polled as a desktop does, and the event stream it holds open.
-            using var phone = new BackendApiClient(baseAddress, phoneKey, fingerprint, TimeProvider.System);
-            var who = await phone.WhoAmIAsync();
-            await phone.WhoAmIAsync();
-
-            // AC-2003: the phone is not the owner's own device, so neither the owner's subscription nor the assistant is its.
-            // Another admin key cannot make itself the owner's; the bootstrap key, the upgrade's way in, can mark it.
-            var personal = await Assert.ThrowsAsync<BackendApiException>(() => phone.SendAsync<JsonObject>(HttpMethod.Post, "api/v1/sessions", new { profile = "Echo", prompt = "hello" }));
-            var borrowed = await Assert.ThrowsAsync<BackendApiException>(() => setup.SendAsync<JsonObject>(HttpMethod.Post, "api/v1/keys", new { label = "journey-borrowed", capability = "operate", holdsAssistant = true }));
-            var otherAdmin = await setup.SendAsync<JsonObject>(HttpMethod.Post, "api/v1/keys", new { label = "journey-other-admin", capability = "admin" });
-            using var other = new BackendApiClient(baseAddress, otherAdmin["secret"]?.GetValue<string>() ?? "", fingerprint, TimeProvider.System);
-            var otherPrefix = otherAdmin["key"]?["prefix"]?.GetValue<string>() ?? "";
-            var selfPromoted = await Assert.ThrowsAsync<BackendApiException>(() => other.SendAsync<JsonObject>(HttpMethod.Put, $"api/v1/keys/{otherPrefix}/own-device", null));
-            var markedByBootstrap = await setup.SendAsync<JsonObject>(HttpMethod.Put, $"api/v1/keys/{otherPrefix}/own-device", null);
-            Assert.Equal((HttpStatusCode.Forbidden, NodeCallerSessionPolicy.PersonalLoginRefusal), (personal.Status, personal.Description));
-            Assert.Equal((HttpStatusCode.BadRequest, ConnectKeyVerifier.AssistantNeedsOwnerRefusal), (borrowed.Status, borrowed.Description));
-            Assert.Equal((HttpStatusCode.BadRequest, ConnectKeyVerifier.OwnerKeyNeedsOwnerRefusal), (selfPromoted.Status, selfPromoted.Description));
-            Assert.True(markedByBootstrap["issuedToOwner"]?.GetValue<bool>());
-
-            // The way back for a key that is the owner's after all: its scope editor marks it, saved once.
-            await HeadlessAvalonia.RunAsync(async () =>
-            {
-                admin.StartScopeCommand.Execute(admin.Keys.Single(key => key.Label == Phone));
-                admin.EditorIssuedToOwner = true;
-                await admin.SaveEditorCommand.ExecuteAsync(null);
-            });
-            Assert.True(admin.Keys.Single(key => key.Label == Phone).Info.IssuedToOwner, admin.Status);
-            using (var streaming = new CancellationTokenSource(Until.Ceiling))
-            {
-                var connected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                var stream = Task.Run(async () =>
-                {
-                    try
-                    {
-                        await foreach (var _ in phone.StreamEventsAsync(null, streaming.Token, up => { if (up) { connected.TrySetResult(); } }))
-                        {
-                        }
-                    }
-                    catch (OperationCanceledException) when (streaming.IsCancellationRequested)
-                    {
-                    }
-                });
-                await connected.Task.WaitAsync(Until.Ceiling);
-                await streaming.CancelAsync();
-                await stream;
-            }
-
-            await HeadlessAvalonia.RunAsync(() => admin.RevokeCommand.ExecuteAsync(admin.Keys.Single(key => key.Label == Phone)));
-            var refused = await Assert.ThrowsAsync<BackendApiException>(() => phone.WhoAmIAsync());
-
-            // Ten unknown keys from this address lock it out; the keys that work pass a lockout, so the admin can lift it.
-            for (var attempt = 0; attempt < ConnectKeyPolicy.Default.FailuresBeforeLockout; attempt++)
-            {
-                using var stranger = new BackendApiClient(baseAddress, _NewKey(), fingerprint, TimeProvider.System);
-                await Assert.ThrowsAsync<BackendApiException>(() => stranger.WhoAmIAsync());
-            }
-
-            var lockedOut = "";
-            await HeadlessAvalonia.RunAsync(async () =>
-            {
-                await admin.LoadCommand.ExecuteAsync(null);
-                var lockout = admin.Lockouts.Single();
-                lockedOut = lockout.Address;
-                await admin.LiftCommand.ExecuteAsync(lockout);
-                await admin.LoadCommand.ExecuteAsync(null);
-            });
-
-            var serverProjects = servers.Servers.Single().Projects;
-            var cloned = await serverProjects.CloneAsync(new Uri(origin).AbsoluteUri, "main", Project);
-            Assert.Null(cloned.Error);
-            var offered = new List<string>();
-            var paneId = "";
-            await HeadlessAvalonia.RunAsync(async () =>
-            {
-                await remote.OpenProjectsWorkspaceCommand.ExecuteAsync(null);
-                await remote.Projects.LoadAsync();
-                Assert.Contains(remote.Projects.Projects, project => project.Name == Project);
-                var group = remote.ServerGroups[0];
-                await remote.OpenServerStartCommand.ExecuteAsync(group);
-                offered = [.. group.Start.Projects.Select(project => project.Name)];
-                group.Start.SelectedProfile = group.Start.Profiles.First(profile => profile.Label == "Echo");
-                group.Start.SelectedProject = group.Start.Projects.First(project => project.Name == Project);
-                await remote.StartOnServerCommand.ExecuteAsync(group);
-                paneId = group.Sessions.Single(session => session.Handle.PaneId != storePane && session.Handle.PaneId != keyedPane).Handle.PaneId;
-            });
-            var sharedOffered = (await serverProjects.ListSharedAsync()).SelectMany(source => source.Projects).Select(project => project.Id).ToList();
-            var cloneable = ((await setup.GetAsync<JsonObject>("api/v1/projects/shared"))["sources"]?.AsArray() ?? [])
-                .SelectMany(source => source?["projects"]?.AsArray() ?? [])
-                .ToDictionary(project => project?["id"]?.GetValue<string>() ?? "", project => project?["cloneable"]?.GetValue<bool>() ?? false);
-            var sharedClone = await serverProjects.BindSharedAsync(SharedProject, "Echo");
-            Assert.Null(sharedClone.Error);
-            var sharedAfter = (await serverProjects.ListSharedAsync()).SelectMany(source => source.Projects).Select(project => project.Id).ToList();
-            var sharedPane = "";
-            await HeadlessAvalonia.RunAsync(async () =>
-            {
-                var group = remote.ServerGroups[0];
-                var running = group.Sessions.Select(session => session.Handle.PaneId).ToHashSet();
-                await remote.OpenServerStartCommand.ExecuteAsync(group);
-                group.Start.SelectedProfile = group.Start.Profiles.First(profile => profile.Label == "Echo");
-                group.Start.SelectedProject = group.Start.Projects.First(project => project.Name == SharedName);
-                await remote.StartOnServerCommand.ExecuteAsync(group);
-                sharedPane = group.Sessions.Single(session => !running.Contains(session.Handle.PaneId)).Handle.PaneId;
-            });
-            var bareAdd = await Assert.ThrowsAsync<BackendApiException>(() =>
-                setup.SendAsync<JsonObject>(HttpMethod.Post, "api/v1/projects/shared", new { sharedProjectId = BareProject, profile = "Echo" }));
-            var secondAdd = await Assert.ThrowsAsync<BackendApiException>(() =>
-                setup.SendAsync<JsonObject>(HttpMethod.Post, "api/v1/projects/shared", new { sharedProjectId = SharedProject, profile = "Echo" }));
-            var bound = (await new ProjectStore(CockpitConfigPath.For(stateRoot)).LoadAsync()).Projects.Single(project => project.Name == SharedName);
-            var sharedFolder = (await File.ReadAllLinesAsync(Path.Combine(stateRoot, "session-state.jsonl")))
-                .Select(line => JsonNode.Parse(line))
-                .Last(record => record?["PaneId"]?.GetValue<string>() == sharedPane)?["WorkingDirectory"]?.GetValue<string>();
-            // AC-1570: the first "Sync now" lays the baseline, the definition's checksum moves, the second reports it, and
-            // the list says so; a third, with nothing new, clears the flag again.
-            var syncRoute = $"api/v1/projects/{Uri.EscapeDataString(bound.Id)}/sync";
-            JsonNode? _FlagOf(JsonObject list) => list["projects"]?.AsArray().Single(project => project?["id"]?.GetValue<string>() == bound.Id)?["remoteChanged"];
-            await setup.SendAsync<JsonObject>(HttpMethod.Post, syncRoute, null);
-            var flagBefore = _FlagOf(await setup.GetAsync<JsonObject>("api/v1/projects"))?.GetValue<bool>();
-            await File.WriteAllTextAsync(checksumFile, "echo-2");
-            await setup.SendAsync<JsonObject>(HttpMethod.Post, syncRoute, null);
-            var flagAfter = _FlagOf(await setup.GetAsync<JsonObject>("api/v1/projects"))?.GetValue<bool>();
-            await setup.SendAsync<JsonObject>(HttpMethod.Post, syncRoute, null);
-            var flagCleared = _FlagOf(await setup.GetAsync<JsonObject>("api/v1/projects"))?.GetValue<bool>();
-            var listed = (await setup.GetAsync<JsonObject>("api/v1/projects"))["projects"]?.AsArray().Single(project => project?["name"]?.GetValue<string>() == Project);
-            var clonePath = listed?["path"]?.GetValue<string>() ?? "";
-            var sessionFolder = (await File.ReadAllLinesAsync(Path.Combine(stateRoot, "session-state.jsonl")))
-                .Select(line => JsonNode.Parse(line))
-                .Last(record => record?["PaneId"]?.GetValue<string>() == paneId)?["WorkingDirectory"]?.GetValue<string>();
-            List<(string Key, string What)> audit = [];
-            await Until.ReloadHolds(
-                () => HeadlessAvalonia.RunAsync(async () =>
-                {
-                    await admin.LoadCommand.ExecuteAsync(null);
-                    audit = admin.Audit.Select(row => (row.Key, row.What)).ToList();
-                }),
-                () => audit.Contains((Laptop, $"issued · {Phone} (operate)"))
-                    && audit.Contains((Phone, "connected"))
-                    && audit.Contains((Laptop, $"own device · {Phone}"))
-                    && audit.Contains((Laptop, $"revoked · {Phone}"))
-                    && audit.Contains((Phone, "refused: revoked key"))
-                    && audit.Contains((Laptop, $"lockout lifted · {lockedOut}")));
-            var lockoutsAfter = HeadlessAvalonia.Run(() => admin.Lockouts.Count);
-
-            // AC-1473: Profiles → Echo gets another model; a new session on Echo starts on the server with that model.
-            var profiles = remote.Profiles ?? throw new InvalidOperationException("Options has no Profiles editor.");
-            await HeadlessAvalonia.RunAsync(async () =>
-            {
-                await profiles.LoadAsync();
-                var echo = profiles.Profiles.Single(profile => profile.Label == "Echo") ?? throw new InvalidOperationException("The server's profiles did not load.");
-                echo.PluginOptionDefaults.Single(option => option.Key == "model").Value = "echo-large";
-                await _SaveProfilesAsync(profiles);
-            });
-            using var timeout = new CancellationTokenSource(Until.Ceiling);
-            var started = await setup.SendAsync<JsonObject>(HttpMethod.Post, "api/v1/sessions", new { profile = "Echo", prompt = "hello" });
-            var echoPane = started["paneId"]?.GetValue<string>() ?? "";
-            var echoed = await setup.StreamEventsAsync(0, timeout.Token)
-                .FirstAsync(evt => evt.Kind == "row" && evt.Data.GetRawText().Contains(echoPane, StringComparison.Ordinal) && evt.Data.GetRawText().Contains("echo: hello", StringComparison.Ordinal), timeout.Token);
-            var profilesStatus = HeadlessAvalonia.Run(() => profiles.StatusMessage);
-
-            // AC-1938: a headless server never runs Chromium for an agent session.
-            var (browserPane, browserEndpoint) = await _AskForCdpEndpointAsync(setup);
-            Assert.Equal("unavailable:agent-browser-is-not-available-on-a-headless-server", browserEndpoint);
-            Assert.False(Directory.Exists(Path.Combine(stateRoot, "browser-runtimes")));
-            await setup.SendAsync<JsonObject>(HttpMethod.Delete, $"api/v1/sessions/{browserPane}", null);
-            await setup.SendAsync<JsonObject>(HttpMethod.Put, "api/v1/plugins/browser/storage", new { values = new { agentsUseCockpitBrowser = false }, removed = Array.Empty<string>(), secrets = Array.Empty<string>() });
-            var (disabledBrowserPane, disabledBrowserEndpoint) = await _AskForCdpEndpointAsync(setup);
-            Assert.Equal("none", disabledBrowserEndpoint);
-            await setup.SendAsync<JsonObject>(HttpMethod.Delete, $"api/v1/sessions/{disabledBrowserPane}", null);
-
-            var assistant = servers.Servers.Single().AssistantAdministration;
-            await _EditServerAssistantAsync(remote, null, "Echo");
-            await HeadlessAvalonia.RunAsync(async () =>
-            {
-                await remote.OpenAssistantOptionsCommand.ExecuteAsync(null);
-                remote.AssistantOptions.IsEnabled = true;
-                await remote.AssistantOptions.SaveStagedAsync();
-            });
-            var assistantAvailable = false;
-            await Until.ReloadHolds(async () => assistantAvailable = (await assistant.GetAsync()).IsAvailable, () => assistantAvailable);
-            // AC-1995: Server › Profiles and › Assistant list the server's own Depot brain, which this desktop has no source for.
-            // Edit… opens Options › Assistant's own dialog over the server's slot; the pick is saved there, restarts the
-            // assistant and reads back on a reopen, and this desktop's own slot stays as it was.
-            var serverBrain = $"acme/zyra@{new Uri(depotUrl).Authority}";
-            var (profileBrains, pickedBrain, reopenedBrain) = ("", "", "");
-            await HeadlessAvalonia.RunAsync(async () =>
-            {
-                var page = remote.Profiles ?? throw new InvalidOperationException("Options has no Profiles editor.");
-                await page.LoadAsync();
-                var picker = (page.Profiles.First() ?? throw new InvalidOperationException("The server's profiles did not load.")).BrainPicker;
-                await picker.LoadAsync();
-                profileBrains = string.Join(",", picker.Choices.Select(choice => choice.Reference));
-            });
-            pickedBrain = await _EditServerAssistantAsync(remote, picker => picker.Selected = picker.Choices.FirstOrDefault(choice => choice.Reference?.EndsWith(serverBrain, StringComparison.Ordinal) == true) ?? picker.Selected);
-            var assistantAfterBrain = (await assistant.GetAsync()).IsAvailable;
-            reopenedBrain = await _EditServerAssistantAsync(remote, null);
-            var serverAssistant = (await setup.GetAsync<JsonObject>("api/v1/assistant/settings"))["profile"]?["profile"]?["assistant"]?.GetValue<string>();
-            var desktopSlot = (await cockpit.Services.GetRequiredService<IAssistantProfileStore>().LoadAsync()).Profile?.Assistant;
-            List<(string Key, string What)> assistantAudit = [];
-            await Until.ReloadHolds(
-                () => HeadlessAvalonia.RunAsync(async () =>
-                {
-                    await admin.LoadCommand.ExecuteAsync(null);
-                    assistantAudit = admin.Audit.Select(row => (row.Key, row.What)).ToList();
-                }),
-                () => assistantAudit.Contains((Laptop, "assistant profile changed")) && assistantAudit.Contains((Laptop, "options_assistant")));
-            var assistantState = await assistant.GetAsync();
-            await HeadlessAvalonia.RunAsync(async () =>
-            {
-                await remote.CancelOptionsCommand.ExecuteAsync(null);
-                currentOptions?.Close();
-            });
-
-            Assert.Equal((Phone, "operate"), (who.Label, who.Capability));
-            Assert.Equal(HttpStatusCode.Unauthorized, refused.Status);
-            Assert.Equal(0, lockoutsAfter);
-            Assert.Equal("", admin.Status);
-            Assert.Contains((Laptop, $"issued · {Phone} (operate)"), audit);
-            Assert.Single(audit, row => row == (Phone, "connected"));
-            Assert.Contains((Laptop, $"own device · {Phone}"), audit);
-            Assert.Contains((Laptop, $"revoked · {Phone}"), audit);
-            Assert.Contains((Phone, "refused: revoked key"), audit);
-            Assert.Contains((Laptop, $"lockout lifted · {lockedOut}"), audit);
-            Assert.Equal(clonePath, cloned.Path);
-            Assert.True(File.Exists(Path.Combine(clonePath, "README.md")), "The clone the server reported holds no checkout.");
-            Assert.Contains(Project, offered);
-            Assert.Equal(clonePath, sessionFolder);
-            Assert.Contains((Laptop, $"cloned · {Project}"), audit);
-            Assert.Contains(SharedProject, sharedOffered);
-            // DEP-381: a definition without a repository is offered as not cloneable, its "Add on" is disabled with the reason,
-            // and the server still refuses it.
-            Assert.Equal((true, false), (cloneable[SharedProject], cloneable[BareProject]));
-            Assert.Equal(HttpStatusCode.BadRequest, bareAdd.Status);
-            Assert.Equal(bound.SourceDirectory, sharedClone.Path);
-            Assert.DoesNotContain(SharedProject, sharedAfter);
-            Assert.Equal(HttpStatusCode.Conflict, secondAdd.Status);
-            Assert.Equal(new ProjectResource(SharedProject, ProjectResourceRole.Memory), bound.Resources[0]);
-            Assert.Equal(new[] { "cockpit-sessions" }, bound.McpOverlay.EnabledServerNames);
-            Assert.Equal(("Answer in echoes.", "Echo"), (bound.BehaviorPrompt, bound.DefaultProfileLabel));
-            Assert.True(File.Exists(Path.Combine(bound.SourceDirectory ?? "", "README.md")), "The shared project's clone holds no checkout.");
-            Assert.Equal(bound.SourceDirectory, sharedFolder);
-            Assert.Equal((false, true, false), (flagBefore, flagAfter, flagCleared));
-            Assert.Equal("", profilesStatus);
-            Assert.Contains("model echo-large", echoed.Data.GetRawText(), StringComparison.Ordinal);
-            Assert.True(assistantState.IsAvailable);
-            Assert.EndsWith(serverBrain, pickedBrain, StringComparison.Ordinal);
-            Assert.Contains(pickedBrain, profileBrains, StringComparison.Ordinal);
-            Assert.Equal((pickedBrain, pickedBrain), (reopenedBrain, serverAssistant));
-            Assert.Null(desktopSlot);
-            Assert.True(assistantAfterBrain);
-            Assert.Contains((Laptop, "assistant profile changed"), assistantAudit);
-            Assert.Contains((Laptop, "options_assistant"), assistantAudit);
-            Assert.True(depotHasSettings, "Options offered no Settings for Depot.");
-            Assert.Equal(
-                ("Signed in.", "Signed in.", "That installation token is not valid any more. Make a new one in Depot under Account.", "1 Work: Signed in."),
-                (browser, signedIn, reused, reopenedDepot));
-            Assert.False(customLogo.SequenceEqual(changedLogo));
-            Assert.True(customLogo.SequenceEqual(defaultLogo));
-            Assert.Equal([HttpStatusCode.OK], (await Task.WhenAll(browserVisits)).Select(visit => visit.StatusCode));
-            Assert.Contains((Laptop, "plugin_channel"), assistantAudit);
-            // AC-1650/AC-2025: a real newer archive proves the remote update is live, not only advertised by the store.
-            var storeDirectory = Path.Combine(root, "fixture-store");
-            _CreateFixtureUpdate(storeDirectory);
-            await HeadlessAvalonia.RunAsync(() => admin.LoadCommand.ExecuteAsync(null));
-            var updatesOpened = new TaskCompletionSource<PluginStoreDialog>(TaskCreationOptions.RunContinuationsAsynchronously);
-            using var watchUpdates = Window.WindowOpenedEvent.AddClassHandler<PluginStoreDialog>((storeWindow, _) => updatesOpened.TrySetResult(storeWindow));
-            Task openUpdates = Task.CompletedTask;
-            await HeadlessAvalonia.RunAsync(() =>
-            {
-                openUpdates = remote.OpenPluginStoreUpdatesAsync();
-                return Task.CompletedTask;
-            });
-            var updatesDialog = await updatesOpened.Task.WaitAsync(Until.Ceiling);
-            var (onUpdates, staged, updateFailed, updateStatus) = (false, false, false, "");
-            await HeadlessAvalonia.RunAsync(async () =>
-            {
-                var updates = Assert.IsType<PluginStoreDialogViewModel>(updatesDialog.DataContext);
-                await Until.CollectionHolds(updates.Manager.AvailablePlugins, () => updates.Manager.AvailablePlugins.Any(plugin => plugin.CanUpdate));
-                onUpdates = updates.SelectedSidebarItem?.Filter.Kind == PluginStoreFilterKind.UpdatesAvailable;
-                await updates.Manager.UpdateAllCommand.ExecuteAsync(null);
-                staged = updates.Manager.NeedsRestart;
-                updateFailed = updates.Manager.StatusIsError;
-                updateStatus = updates.Manager.StatusMessage;
-                updatesDialog.Close();
-            });
-            await openUpdates;
-            var waitingUpdate = (await setup.GetAsync<JsonArray>("api/v1/plugins")).Single(plugin => plugin?["id"]?.GetValue<string>() == StorePlugin);
-            Assert.Equal((true, "1.1.0", "1.0.0", false, false, false),
-                (onUpdates, waitingUpdate?["version"]?.GetValue<string>(), waitingUpdate?["runningVersion"]?.GetValue<string>(),
-                    waitingUpdate?["takesEffectAfterServerRestarts"]?.GetValue<bool>(), updateFailed, staged));
-            Assert.Contains("uses this provider", updateStatus, StringComparison.Ordinal);
-            await assistant.SetEnabledAsync(false);
-            foreach (var session in new[] { storePane, keyedPane, paneId, sharedPane, echoPane })
-            {
-                await setup.SendAsync<JsonObject>(HttpMethod.Delete, $"api/v1/sessions/{session}", null);
-            }
-
-            JsonNode? updated = null;
-            await Until.ReloadHolds(async () =>
-            {
-                updated = (await setup.GetAsync<JsonArray>("api/v1/plugins")).Single(plugin => plugin?["id"]?.GetValue<string>() == StorePlugin);
-            }, () => updated?["runningVersion"]?.GetValue<string>() == "1.1.0");
-            Assert.Equal(("1.1.0", "1.1.0", false),
-                (updated?["version"]?.GetValue<string>(), updated?["runningVersion"]?.GetValue<string>(), updated?["takesEffectAfterServerRestarts"]?.GetValue<bool>()));
-
-            await HeadlessAvalonia.RunAsync(async () =>
-            {
-                await remote.Plugins.LoadAsync();
-                var removedPlugin = remote.Plugins.Plugins.Single(plugin => plugin.FolderId == StorePlugin);
-                using var confirmRemoval = Window.WindowOpenedEvent.AddClassHandler<ConfirmationDialog>((confirmation, _) =>
-                {
-                    if (confirmation.DataContext is ConfirmationDialogViewModel { Title: "Remove plugin" })
-                    {
-                        Dispatcher.UIThread.Post(() => confirmation.Close(true));
-                    }
-                });
-                await remote.Plugins.RemovePluginCommand.ExecuteAsync(removedPlugin);
-                Assert.DoesNotContain(remote.Plugins.Plugins, plugin => plugin.FolderId == StorePlugin);
-                await remote.CancelOptionsCommand.ExecuteAsync(null);
-                currentOptions?.Close();
-                remoteWindow.Close();
-            });
-            var removed = await setup.GetAsync<JsonArray>("api/v1/plugins");
-            Assert.DoesNotContain(removed, plugin => plugin?["id"]?.GetValue<string>() == StorePlugin);
             Assert.True(JsonNode.DeepEquals(localRegistry,
                 JsonNode.Parse(await File.ReadAllTextAsync(CockpitConfigPath.For(desktopState)))?["McpServers"]),
                 "Remote administration changed the local registry, connect keys or certificate pins.");
-            var auditTrail = await File.ReadAllTextAsync(Path.Combine(stateRoot, "node-access-audit.jsonl"));
-            Assert.False(
-                new[] { serverState, run.Output, auditTrail }.Any(text => text.Contains(installToken, StringComparison.Ordinal)),
-                "The installation token is in the server's state, its output or its audit.");
-            Assert.Contains("sign-in succeeded", auditTrail, StringComparison.Ordinal);
-            var desktopFiles = await Task.WhenAll(Directory.EnumerateFiles(desktopState, "*", SearchOption.AllDirectories).Select(_ReadSharedAsync));
-            Assert.False(
-                new[] { run.Output, auditTrail }.Concat(desktopFiles).Any(text => text.Contains(DepotBrowserToken, StringComparison.Ordinal) || text.Contains(DepotBrowserCode, StringComparison.Ordinal)),
-                "The browser sign-in's token or code is in the server's output, its audit or this desktop's state.");
-            await RemoteSchedulesSteps.FinishAsync(setup, servers, loggers, remoteUiState, scheduledTaskId);
+
+            async Task _PluginLifecycleAsync()
+            {
+                var (taskId, slot) = await RemoteSchedulesSteps.ArmAsync(setup, servers, loggers, remoteUiState);
+                var localPluginIds = view.Plugins.Plugins.Select(plugin => plugin.FolderId).ToArray();
+                var storeOpened = new TaskCompletionSource<PluginStoreDialog>(TaskCreationOptions.RunContinuationsAsynchronously);
+                using var watchStore = Window.WindowOpenedEvent.AddClassHandler<PluginStoreDialog>((dialog, _) => storeOpened.TrySetResult(dialog));
+                Task openStore = Task.CompletedTask;
+                await HeadlessAvalonia.RunAsync(async () =>
+                {
+                    await view.OpenServerPluginsAsync(Server, StorePlugin);
+                    openStore = remote.OpenOptionsCategoryAsync(requested.Category ?? throw new InvalidOperationException("The legacy Plugins entry supplied no category."));
+                });
+                var storeDialog = await storeOpened.Task.WaitAsync(Until.Ceiling);
+                PluginStoreDialogViewModel? storeViewModel = null;
+                await HeadlessAvalonia.RunAsync(() =>
+                {
+                    storeViewModel = storeDialog.DataContext as PluginStoreDialogViewModel;
+                    return Task.CompletedTask;
+                });
+                if (storeViewModel is null)
+                {
+                    throw new InvalidOperationException("Server store did not open its view model.");
+                }
+
+                Assert.True(storeViewModel.CanManageStores);
+
+                await HeadlessAvalonia.RunAsync(async () =>
+                {
+                    await Until.CollectionHolds(storeViewModel.Manager.AvailablePlugins, () => storeViewModel.Manager.AvailablePlugins.Any(plugin => plugin.Id == StorePlugin));
+                });
+                var beforeChoice = await setup.GetAsync<JsonArray>("api/v1/plugins");
+                Assert.DoesNotContain(beforeChoice, plugin => plugin?["id"]?.GetValue<string>() == StorePlugin);
+
+                // AC-1525: the install walks into the consent for the bytes the server hashed; Allow pins them there.
+                var consented = new TaskCompletionSource<PluginConsentInfo>(TaskCreationOptions.RunContinuationsAsynchronously);
+                using var watchConsent = Window.WindowOpenedEvent.AddClassHandler<PluginConsentDialog>((consentDialog, _) =>
+                {
+                    if (consentDialog.DataContext is PluginConsentInfo info)
+                    {
+                        consented.TrySetResult(info);
+                    }
+                    else
+                    {
+                        consented.TrySetException(new InvalidOperationException("The consent dialog opened without its plugin."));
+                    }
+
+                    Dispatcher.UIThread.Post(() => consentDialog.Close(true));
+                });
+                var installStatus = "";
+                await HeadlessAvalonia.RunAsync(async () =>
+                {
+                    var selected = storeViewModel.Manager.AvailablePlugins.Single(plugin => plugin.Id == StorePlugin);
+                    await storeViewModel.Manager.InstallFromStoreCommand.ExecuteAsync(selected);
+                    installStatus = storeViewModel.Manager.StatusMessage;
+                    storeDialog.Close();
+                });
+                await openStore;
+                var consent = await consented.Task.WaitAsync(Until.Ceiling);
+                Assert.True(remote.Plugins.Plugins.Any(plugin => plugin.FolderId == StorePlugin), remote.Plugins.StatusMessage);
+                var installed = await setup.GetAsync<JsonArray>("api/v1/plugins");
+                var serverEntry = installed.Single(plugin => plugin?["id"]?.GetValue<string>() == StorePlugin);
+                Assert.Equal($"'Echo provider' is active on {Server}. Running sessions get its new MCP tools when they next start.", installStatus);
+                Assert.Equal(serverEntry?["sha256"]?.GetValue<string>(), consent.Sha256);
+                Assert.Equal((false, false), (serverEntry?["takesEffectAfterServerRestarts"]?.GetValue<bool>(), HeadlessAvalonia.Run(() => remote.Plugins.NeedsRestart)));
+                Assert.Equal(localPluginIds, view.Plugins.Plugins.Select(plugin => plugin.FolderId));
+
+                var keyBeforeRestart = (await setup.GetAsync<JsonObject>("api/v1/keys"))["keys"]?.AsArray()
+                    .Single(key => key?["label"]?.GetValue<string>() == Laptop)?.DeepClone().AsObject() ?? throw new InvalidOperationException("The fixture lost its admin key.");
+                keyBeforeRestart.Remove("lastUsedAt");
+                keyBeforeRestart.Remove("lastUsedFrom");
+                // Only the fixture server restarts; its key and scope and the copied desktop registry survive it.
+                HeadlessAvalonia.Run(() => remote.Plugins.RestartNowCommand.Execute(null));
+                await run.WaitForExitAsync(Until.Ceiling);
+                var restartExit = run.Process.ExitCode;
+                var restarted = startServer();
+                run.Process.Dispose();
+                run = restarted;
+                await run.WaitForRunningAsync();
+                var keyAfterRestart = (await setup.GetAsync<JsonObject>("api/v1/keys"))["keys"]?.AsArray()
+                    .Single(key => key?["label"]?.GetValue<string>() == Laptop)?.DeepClone().AsObject() ?? throw new InvalidOperationException("The restarted fixture lost its admin key.");
+                keyAfterRestart.Remove("lastUsedAt");
+                keyAfterRestart.Remove("lastUsedFrom");
+                Assert.True(JsonNode.DeepEquals(keyBeforeRestart, keyAfterRestart));
+                Assert.True(JsonNode.DeepEquals(localRegistry,
+                    JsonNode.Parse(await File.ReadAllTextAsync(CockpitConfigPath.For(desktopState)))?["McpServers"]),
+                    "The local registry, including connect keys and certificate pins, changed across the fixture restart.");
+                var loaded = (await setup.GetAsync<JsonArray>("api/v1/plugins")).Single(plugin => plugin?["id"]?.GetValue<string>() == StorePlugin);
+                var created = await setup.SendAsync<JsonObject>(HttpMethod.Post, "api/v1/profiles", new { label = "Echo from the store", provider = "echo-provider.echo" });
+                var storePane = "";
+                using (var storeSession = new CancellationTokenSource(Until.Ceiling))
+                {
+                    var storeStarted = await setup.SendAsync<JsonObject>(HttpMethod.Post, "api/v1/sessions", new { profile = "Echo from the store", prompt = "from the store" });
+                    storePane = storeStarted["paneId"]?.GetValue<string>() ?? "";
+                    await setup.StreamEventsAsync(0, storeSession.Token)
+                        .FirstAsync(evt => evt.Kind == "row" && evt.Data.GetRawText().Contains(storePane, StringComparison.Ordinal) && evt.Data.GetRawText().Contains("echo: from the store", StringComparison.Ordinal), storeSession.Token);
+                }
+
+                await HeadlessAvalonia.RunAsync(async () =>
+                {
+                    var group = view.ServerGroups[0];
+                    await Until.Holds(group, () => group.IsConnected && group.IsAdminKey);
+                    await admin.LoadCommand.ExecuteAsync(null);
+                });
+                Assert.Equal((0, "load", false, "Echo from the store"), (restartExit, loaded?["decision"]?.GetValue<string>(), loaded?["takesEffectAfterServerRestarts"]?.GetValue<bool>(), created["label"]?.GetValue<string>()));
+
+                // AC-1650/AC-2025: a real newer archive proves the remote update is live, not only advertised by the store.
+                var storeDirectory = Path.Combine(root, "fixture-store");
+                _CreateFixtureUpdate(storeDirectory);
+                await HeadlessAvalonia.RunAsync(() => admin.LoadCommand.ExecuteAsync(null));
+                var updatesOpened = new TaskCompletionSource<PluginStoreDialog>(TaskCreationOptions.RunContinuationsAsynchronously);
+                using var watchUpdates = Window.WindowOpenedEvent.AddClassHandler<PluginStoreDialog>((storeWindow, _) => updatesOpened.TrySetResult(storeWindow));
+                Task openUpdates = Task.CompletedTask;
+                await HeadlessAvalonia.RunAsync(() =>
+                {
+                    openUpdates = remote.OpenPluginStoreUpdatesAsync();
+                    return Task.CompletedTask;
+                });
+                var updatesDialog = await updatesOpened.Task.WaitAsync(Until.Ceiling);
+                var (onUpdates, staged, updateFailed, updateStatus) = (false, false, false, "");
+                await HeadlessAvalonia.RunAsync(async () =>
+                {
+                    var updates = Assert.IsType<PluginStoreDialogViewModel>(updatesDialog.DataContext);
+                    await Until.CollectionHolds(updates.Manager.AvailablePlugins, () => updates.Manager.AvailablePlugins.Any(plugin => plugin.CanUpdate));
+                    onUpdates = updates.SelectedSidebarItem?.Filter.Kind == PluginStoreFilterKind.UpdatesAvailable;
+                    await updates.Manager.UpdateAllCommand.ExecuteAsync(null);
+                    staged = updates.Manager.NeedsRestart;
+                    updateFailed = updates.Manager.StatusIsError;
+                    updateStatus = updates.Manager.StatusMessage;
+                    updatesDialog.Close();
+                });
+                await openUpdates;
+                var waitingUpdate = (await setup.GetAsync<JsonArray>("api/v1/plugins")).Single(plugin => plugin?["id"]?.GetValue<string>() == StorePlugin);
+                Assert.Equal((true, "1.1.0", "1.0.0", false, false, false),
+                    (onUpdates, waitingUpdate?["version"]?.GetValue<string>(), waitingUpdate?["runningVersion"]?.GetValue<string>(),
+                        waitingUpdate?["takesEffectAfterServerRestarts"]?.GetValue<bool>(), updateFailed, staged));
+                Assert.Contains("uses this provider", updateStatus, StringComparison.Ordinal);
+                await setup.SendAsync<JsonObject>(HttpMethod.Delete, $"api/v1/sessions/{storePane}", null);
+
+                JsonNode? updated = null;
+                await Until.ReloadHolds(async () =>
+                {
+                    updated = (await setup.GetAsync<JsonArray>("api/v1/plugins")).Single(plugin => plugin?["id"]?.GetValue<string>() == StorePlugin);
+                }, () => updated?["runningVersion"]?.GetValue<string>() == "1.1.0");
+                Assert.Equal(("1.1.0", "1.1.0", false),
+                    (updated?["version"]?.GetValue<string>(), updated?["runningVersion"]?.GetValue<string>(), updated?["takesEffectAfterServerRestarts"]?.GetValue<bool>()));
+
+                await HeadlessAvalonia.RunAsync(async () =>
+                {
+                    await remote.Plugins.LoadAsync();
+                    var removedPlugin = remote.Plugins.Plugins.Single(plugin => plugin.FolderId == StorePlugin);
+                    using var confirmRemoval = Window.WindowOpenedEvent.AddClassHandler<ConfirmationDialog>((confirmation, _) =>
+                    {
+                        if (confirmation.DataContext is ConfirmationDialogViewModel { Title: "Remove plugin" })
+                        {
+                            Dispatcher.UIThread.Post(() => confirmation.Close(true));
+                        }
+                    });
+                    await remote.Plugins.RemovePluginCommand.ExecuteAsync(removedPlugin);
+                    Assert.DoesNotContain(remote.Plugins.Plugins, plugin => plugin.FolderId == StorePlugin);
+                    await remote.CancelOptionsCommand.ExecuteAsync(null);
+                    currentOptions?.Close();
+                    remoteWindow.Close();
+                });
+                var removed = await setup.GetAsync<JsonArray>("api/v1/plugins");
+                Assert.DoesNotContain(removed, plugin => plugin?["id"]?.GetValue<string>() == StorePlugin);
+                var stagedClock = clockFile + ".new";
+                await File.WriteAllTextAsync(stagedClock, "");
+                File.SetLastWriteTimeUtc(stagedClock, slot.UtcDateTime);
+                File.Move(stagedClock, clockFile);
+                await RemoteSchedulesSteps.FinishAsync(setup, servers, loggers, remoteUiState, taskId);
+            }
+
+            async Task _SettingsAsync()
+            {
+                await _ExerciseRemotePluginUiAsync(cockpit, setup, remoteUiState, remoteWindow, remote);
+
+                // AC-1534/AC-1585: the ordinary Options › Profiles editor writes to the server. Every field it has, key and secret
+                // variable included, is saved there and reopens as saved, each secret only as set; a masked save keeps them, and
+                // one that moves the base URL with the key masked is refused.
+                var providerKey = $"journey-provider-{Guid.NewGuid():N}";
+                var variableSecret = $"journey-variable-{Guid.NewGuid():N}";
+                var workFolder = Directory.CreateDirectory(Path.Combine(root, "profile-work")).FullName;
+                var (madeStatus, keptStatus, movedStatus, editorKind) = ("", "", "", "");
+                string[] reopenedProfile = [];
+                await HeadlessAvalonia.RunAsync(async () =>
+                {
+                    await remote.ManageProfilesCommand.ExecuteAsync(null);
+                    var dialog = currentOptions ?? throw new InvalidOperationException("The remote window opened no Options.");
+                    var page = remote.Profiles ?? throw new InvalidOperationException("Options has no Profiles editor.");
+                    await page.LoadAsync();
+                    await Until.LayoutHolds(dialog, () => dialog.GetVisualDescendants().OfType<ProfilesEditor>().Count() == 1);
+                    editorKind = dialog.GetVisualDescendants().OfType<ProfilesEditor>().Single().DataContext?.GetType().Name ?? "";
+                    var editor = page;
+                    editor.AddProfileCommand.Execute(null);
+                    var made = editor.SelectedProfile ?? throw new InvalidOperationException("Add profile selected nothing.");
+                    made.SelectedProvider = made.Providers.Single(provider => provider.PluginProviderId == "echo-provider.echo");
+                    made.Label = "Echo keyed";
+                    (_EchoField(made, "BaseUrl").Text, _EchoField(made, "ApiKey").Text) = ("https://inference.example/v1", providerKey);
+                    made.Purpose = "journey purpose";
+                    made.DefaultWorkingDirectory = workFolder;
+                    made.Assistant = "Journey";
+                    made.ProfileSystemPrompt = "journey standing instructions";
+                    made.MemoryCapMegabytes = 4096;
+                    made.AutoApproveTools = true;
+                    made.SelectedReadingLevel = made.ReadingLevels.Last();
+                    made.SelectDefaultKindSdkCommand.Execute(null);
+                    made.PluginOptionDefaults.Single(option => option.Key == "model").Value = "echo-large";
+                    made.PluginOptionDefaults.Single(option => option.Key == "effort").Value = "high";
+                    made.AllowedAsTarget = true;
+                    made.DelegationPurpose = "journey delegation";
+                    made.AllowedTaskTypes = "summarize, refactor";
+                    made.AllowedWorkingDirs = workFolder;
+                    made.PermissionCeiling = "acceptEdits";
+                    made.AllowedTools = "journey_tool";
+                    made.MaxConcurrentTasks = 3;
+                    made.DelegationTimeoutMinutes = 7;
+                    made.MayDelegateFurther = true;
+                    made.RestrictMcpServers = true;
+                    made.EnvironmentVariables.Add(new ProfileEnvironmentVariableViewModel("JOURNEY_REGION", "eu-west", false));
+                    made.EnvironmentVariables.Add(new ProfileEnvironmentVariableViewModel("JOURNEY_VARIABLE", variableSecret, true));
+                    await _SaveProfilesAsync(page);
+                    madeStatus = page.StatusMessage;
+
+                    var again = page.Profiles.Single(profile => profile.Label == "Echo keyed") ?? throw new InvalidOperationException("The saved profile did not come back.");
+                    reopenedProfile =
+                    [
+                        again.Label, again.Purpose, again.DefaultWorkingDirectory, again.Assistant, again.ProfileSystemPrompt, $"{again.MemoryCapMegabytes}",
+                        $"{again.AutoApproveTools}", again.SelectedReadingLevel.Label, $"{again.SelectedDefaultKind}",
+                        string.Join(",", again.PluginOptionDefaults.Select(option => $"{option.Key}={option.Value}")),
+                        $"{again.AllowedAsTarget}", again.DelegationPurpose, again.AllowedTaskTypes, again.AllowedWorkingDirs, again.PermissionCeiling,
+                        again.AllowedTools, $"{again.MaxConcurrentTasks}", $"{again.DelegationTimeoutMinutes}", $"{again.MayDelegateFurther}", $"{again.RestrictMcpServers}",
+                        _EchoField(again, "BaseUrl").Text ?? "", _EchoField(again, "ApiKey").Text ?? "",
+                        string.Join(",", again.EnvironmentVariables.Select(variable => $"{variable.Key}={variable.Value}:{variable.IsSecret}")),
+                    ];
+
+                    await _SaveProfilesAsync(page);
+                    keptStatus = page.StatusMessage;
+
+                    var moved = page.Profiles.Single(profile => profile.Label == "Echo keyed") ?? throw new InvalidOperationException("The saved profile did not come back.");
+                    _EchoField(moved, "BaseUrl").Text = "https://elsewhere.example/v1";
+                    await _SaveProfilesAsync(page);
+                    movedStatus = page.StatusMessage;
+                    await page.LoadAsync();
+                });
+                var listedProfiles = (await setup.GetAsync<JsonObject>("api/v1/profiles")).ToJsonString();
+                var (keyedAnswer, keyedPane) = ("", "");
+                using (var keyedSession = new CancellationTokenSource(Until.Ceiling))
+                {
+                    var keyedStarted = await setup.SendAsync<JsonObject>(HttpMethod.Post, "api/v1/sessions", new { profile = "Echo keyed", prompt = "config" });
+                    keyedPane = keyedStarted["paneId"]?.GetValue<string>() ?? "";
+                    var answered = await setup.StreamEventsAsync(0, keyedSession.Token)
+                        .FirstAsync(evt => evt.Kind == "row" && evt.Data.GetRawText().Contains(keyedPane, StringComparison.Ordinal) && evt.Data.GetRawText().Contains("echo: base", StringComparison.Ordinal), keyedSession.Token);
+                    keyedAnswer = answered.Data.GetRawText();
+                }
+
+                Assert.Equal(("ManageProfilesDialogViewModel", "", "", "Enter the key again: this change sends it to a different address."), (editorKind, madeStatus, keptStatus, movedStatus));
+                Assert.Equal(
+                [
+                    "Echo keyed", "journey purpose", workFolder, "Journey", "journey standing instructions", "4096", "True", SessionOptionCatalog.ReadingLevels[^1].Label, "Sdk",
+                    "model=echo-large,effort=high", "True", "journey delegation", "summarize, refactor", workFolder, "acceptEdits", "journey_tool", "3", "7", "True", "True",
+                    "https://inference.example/v1", "(set on the server)", "JOURNEY_REGION=eu-west:False,JOURNEY_VARIABLE=(set on the server):True",
+                ], reopenedProfile);
+                Assert.Contains("echo: base https://inference.example/v1", keyedAnswer, StringComparison.Ordinal);
+                Assert.Contains("key set", keyedAnswer, StringComparison.Ordinal);
+                Assert.Contains("\"hasApiKey\":true", listedProfiles, StringComparison.Ordinal);
+                Assert.False(listedProfiles.Contains(providerKey, StringComparison.Ordinal), "GET /profiles returned the provider key.");
+                Assert.False(listedProfiles.Contains(variableSecret, StringComparison.Ordinal), "GET /profiles returned the secret variable.");
+                Assert.False((await setup.GetAsync<JsonArray>("api/v1/audit")).ToJsonString().Contains(variableSecret, StringComparison.Ordinal), "The audit holds the secret variable.");
+                Assert.False(run.Output.Contains(variableSecret, StringComparison.Ordinal), "The server log holds the secret variable.");
+                Assert.False((await setup.GetAsync<JsonArray>("api/v1/audit")).ToJsonString().Contains(providerKey, StringComparison.Ordinal), "The audit holds the provider key.");
+                Assert.False(run.Output.Contains(providerKey, StringComparison.Ordinal), "The server log holds the provider key.");
+
+                // AC-1571: a plugin's own settings view, unchanged, over the server's storage. Git status (nobody adapted it) saves
+                // there, not here. The echo fixture's credential reads as set on the server, reopens as only that, survives an
+                // untouched Save and clears when emptied; no answer, audit line or log holds it.
+                await HeadlessAvalonia.RunAsync(async () =>
+                {
+                    await remote.CancelOptionsCommand.ExecuteAsync(null);
+                    currentOptions?.Close();
+                });
+
+                await _SaveServerSettingsAsync(remote, "git-status", window => window.GetLogicalDescendants().OfType<CheckBox>().Any(), window =>
+                {
+                    (remote.PluginOptionsRows.Single(row => row.PluginId == "git-status").RawView ?? throw new InvalidOperationException("Git settings did not open."))
+                        .GetLogicalDescendants().OfType<CheckBox>().Single().IsChecked = false;
+                    return Task.CompletedTask;
+                });
+                var gitStatusOnServer = await setup.GetAsync<JsonObject>("api/v1/plugins/git-status/storage");
+                var gitStatusHere = cockpit.Services.GetRequiredService<PluginUiManager>().UiPartOf("git-status")?.Host.Storage.Get<bool?>("showBranchName");
+
+                var echoKey = $"journey-plugin-key-{Guid.NewGuid():N}";
+                await _SaveServerSettingsAsync(remote, StorePlugin, _HoldsApiToken, window =>
+                {
+                    _Box(window, "Greeting").Text = "hello from the desktop";
+                    _Box(window, "API token").Text = echoKey;
+                    return Task.CompletedTask;
+                });
+                var afterSave = await _ReadEchoSettingsAsync(setup);
+                var reopened = "";
+                await _SaveServerSettingsAsync(remote, StorePlugin, _HoldsApiToken, window =>
+                {
+                    reopened = _Box(window, "API token").Text ?? "";
+                    return Task.CompletedTask;
+                });
+                var afterKeep = await _ReadEchoSettingsAsync(setup);
+                var echoOnServer = (await setup.GetAsync<JsonObject>($"api/v1/plugins/{StorePlugin}/storage")).ToJsonString();
+                await _SaveServerSettingsAsync(remote, StorePlugin, _HoldsApiToken, window =>
+                {
+                    _Box(window, "API token").Text = "";
+                    return Task.CompletedTask;
+                });
+                var afterClear = await _ReadEchoSettingsAsync(setup);
+
+                Assert.Equal((false, (bool?)null), (gitStatusOnServer["showBranchName"]?.GetValue<bool>(), gitStatusHere));
+                Assert.Equal(
+                    (("hello from the desktop", true), true, ("hello from the desktop", true), ("hello from the desktop", false)),
+                    (afterSave, reopened == "(set on the server)", afterKeep, afterClear));
+                Assert.False(echoOnServer.Contains(echoKey, StringComparison.Ordinal), "GET /storage returned the plugin's key.");
+                Assert.False((await setup.GetAsync<JsonArray>("api/v1/audit")).ToJsonString().Contains(echoKey, StringComparison.Ordinal), "The audit holds the plugin's key.");
+                Assert.False(run.Output.Contains(echoKey, StringComparison.Ordinal), "The server log holds the plugin's key.");
+
+                // AC-1938: a headless server never runs Chromium for an agent session.
+                var (browserPane, browserEndpoint) = await _AskForCdpEndpointAsync(setup);
+                Assert.Equal("unavailable:agent-browser-is-not-available-on-a-headless-server", browserEndpoint);
+                Assert.False(Directory.Exists(Path.Combine(stateRoot, "browser-runtimes")));
+                await setup.SendAsync<JsonObject>(HttpMethod.Delete, $"api/v1/sessions/{browserPane}", null);
+                await setup.SendAsync<JsonObject>(HttpMethod.Put, "api/v1/plugins/browser/storage", new { values = new { agentsUseCockpitBrowser = false }, removed = Array.Empty<string>(), secrets = Array.Empty<string>() });
+                var (disabledBrowserPane, disabledBrowserEndpoint) = await _AskForCdpEndpointAsync(setup);
+                Assert.Equal("none", disabledBrowserEndpoint);
+                await setup.SendAsync<JsonObject>(HttpMethod.Delete, $"api/v1/sessions/{disabledBrowserPane}", null);
+
+                await setup.SendAsync<JsonObject>(HttpMethod.Delete, $"api/v1/sessions/{keyedPane}", null);
+            }
+
+            async Task _DepotAsync()
+            {
+                // AC-1572 through AC-1571: Depot's own local view over the server. B2: the browser sign-in runs on the server, this
+                // desktop's "browser" only follows the link to its loopback; a token signs Work in at a fake Depot, the same token on
+                // Spare is refused, Remove takes Spare off the server, and the view reopened lists Work alone, signed in.
+                var installToken = $"journey-install-{Guid.NewGuid():N}";
+                var depotDocuments = new System.Collections.Concurrent.ConcurrentDictionary<string, string>();
+                var depotArtifacts = new System.Collections.Concurrent.ConcurrentDictionary<string, byte[]>();
+                var depotShares = new System.Collections.Concurrent.ConcurrentDictionary<Guid, string>();
+                var depotCalls = new System.Collections.Concurrent.ConcurrentQueue<(string Tool, string Path, string? BaseChecksum, string? Kind, bool? Hard)>();
+                var depotBranding = new FakeDepotBranding(
+                    "White-label Depot", "brand-v1", Convert.FromBase64String(
+                        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="),
+                    customLogo: true);
+                await using var depot = await LoopbackHttpServer.StartAsync(_FakeDepot(
+                    installToken, depotDocuments, depotArtifacts, depotShares, depotCalls, depotBranding));
+                using var depotBrowser = new HttpClient();
+                var browserVisits = new List<Task<HttpResponseMessage>>();
+                foreach (var target in cockpit.Services.GetRequiredService<IRemoteServers>().Servers)
+                {
+                    ((RemotePluginAdministration)target.Plugins).BrowserOpener = link =>
+                    {
+                        browserVisits.Add(depotBrowser.GetAsync(link));
+                        return true;
+                    };
+                }
+
+                var depotUrl = depot.BaseUrl.TrimEnd('/');
+                var depotHasSettings = HeadlessAvalonia.Run(() => remote.PluginSettings.ContainsKey("depot"));
+                var (browser, signedIn, reused, reopenedDepot) = ("", "", "", "");
+                byte[] customLogo = [];
+                await _SaveServerSettingsAsync(remote, "depot", _IsDepotView, async window =>
+                {
+                    var work = _DepotRows(window)[0];
+                    _FillDepotRow(work, "Work", depotUrl, "");
+                    browser = await _PressDepotAsync(work, "Sign in");
+                    // The token route answers the same sentence; cleared, so the press below waits for its own answer.
+                    _DepotStatus(work).Text = "";
+                    _Box(work, DepotTokenBox).Text = installToken;
+                    signedIn = await _PressDepotAsync(work, "Sign in with token");
+                    await Until.Holds(_DepotBrandName(work), () => _DepotBrandName(work).Text == "White-label Depot");
+                    customLogo = _DepotLogoHash(work);
+                    _Click(window, "+ Add connection");
+                    var spare = _DepotRows(window)[1];
+                    _FillDepotRow(spare, "Spare", depotUrl.Replace("127.0.0.1", "localhost", StringComparison.Ordinal), installToken);
+                    reused = await _PressDepotAsync(spare, "Sign in with token");
+                    _Click(spare, "Remove connection");
+                });
+                depotBranding.Name = "White-label Depot";
+                depotBranding.Fingerprint = "brand-v2";
+                depotBranding.Logo = Convert.FromBase64String(
+                    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=");
+                byte[] changedLogo = [];
+                await _SaveServerSettingsAsync(remote, "depot", _IsDepotView, async window =>
+                {
+                    var rows = _DepotRows(window);
+                    var status = _DepotStatus(rows[0]);
+                    await Until.Holds(status, () => status.Text == "Signed in.");
+                    var logo = _DepotBrandLogo(rows[0]);
+                    await Until.Holds(logo, () => logo.Source is Avalonia.Media.Imaging.Bitmap);
+                    await Until.Holds(logo, () => !_DepotLogoHash(rows[0]).SequenceEqual(customLogo));
+                    changedLogo = _DepotLogoHash(rows[0]);
+                    reopenedDepot = $"{rows.Count} {_Box(rows[0], "Name (e.g. Work, Personal)").Text}: {status.Text}";
+                });
+                depotBranding.Name = "Depot";
+                depotBranding.Fingerprint = "default";
+                depotBranding.Logo = Convert.FromBase64String(
+                    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==");
+                depotBranding.CustomLogo = false;
+                byte[] defaultLogo = [];
+                await _SaveServerSettingsAsync(remote, "depot", _IsDepotView, async window =>
+                {
+                    var work = _DepotRows(window)[0];
+                    await Until.Holds(_DepotBrandName(work), () => _DepotBrandName(work).Text == "Depot");
+                    var logo = _DepotBrandLogo(work);
+                    await Until.Holds(logo, () => logo.Source is Avalonia.Media.Imaging.Bitmap);
+                    await Until.Holds(logo, () => !_DepotLogoHash(work).SequenceEqual(changedLogo));
+                    defaultLogo = _DepotLogoHash(work);
+                });
+                var serverState = "";
+                await Until.ReloadHolds(
+                    async () => serverState = await _ReadSharedAsync(Path.Combine(stateRoot, "cockpit.json")),
+                    () => serverState.Contains("Depot: Work", StringComparison.Ordinal) && serverState.Contains(depotUrl, StringComparison.Ordinal)
+                        && !serverState.Contains("localhost", StringComparison.Ordinal) && !serverState.Contains("Depot: Spare", StringComparison.Ordinal));
+
+                // AC-1573: the file browser's upload reaches the server's Depot connection through the channel relay, and the file
+                // is in the browser's tree afterwards.
+                // The plugin's storage holds the connection list as an escaped JSON string; its id is a fresh guid.
+                var depotId = System.Text.RegularExpressions.Regex.Match(serverState, @"Id\\u0022:\\u0022(?<id>[0-9a-f]{32})\\u0022,\\u0022Name\\u0022:\\u0022Work").Groups["id"].Value;
+                var uploaded = await setup.SendAsync<JsonObject>(
+                    HttpMethod.Post, "api/v1/plugins/depot/channel/browser-upload", new { connectionId = depotId, project = "acme/cockpit", path = "notes/journey.md", content = "# from the journey" });
+                var depotTree = await setup.SendAsync<JsonObject>(
+                    HttpMethod.Post, "api/v1/plugins/depot/channel/browser-tree", new { connectionId = depotId, project = "acme/cockpit" });
+                var openedDocument = await setup.SendAsync<JsonObject>(
+                    HttpMethod.Post, "api/v1/plugins/depot/channel/browser-read", new { connectionId = depotId, project = "acme/cockpit", path = "notes/journey.md" });
+                Assert.True(uploaded["status"]?.GetValue<string>() == "ok", uploaded.ToJsonString());
+                Assert.Equal("# from the journey", depotDocuments["notes/journey.md"]);
+                Assert.Contains(depotTree["data"]?["nodes"]?.AsArray() ?? [], node => node?["path"]?.GetValue<string>() == "notes/journey.md");
+                Assert.Equal("# from the journey", openedDocument["data"]?.GetValue<string>());
+
+                var fileHost = cockpit.Cockpit.LocalPluginUiPart("depot")?.Host as CockpitUiHost
+                    ?? throw new InvalidOperationException("The local Depot UI host is missing.");
+                await FileWorkspaceSteps.CreateSaveAndFloatAsync(cockpit, () => fileHost.OpenRemoteFileWorkspaceAsync("depot.markdown", Server,
+                    new FileWorkspaceOpenOptions(new FileRef(depotId, System.Text.Json.JsonSerializer.Serialize(new[] { "acme/cockpit", "notes/editor.md" }), "notes/editor.md"),
+                        $"depot:{depotId}:acme/cockpit:notes/editor.md", "editor.md", "Depot / Work / acme/cockpit",
+                        Edit: true, CreateNew: true, InitialText: "# Journey\n\n")));
+                Assert.Equal("# Journey\n\nWritten in Cockpit.", depotDocuments["notes/editor.md"]);
+
+                // AC-1574: publishing a folder of this machine to the Depot project, through the same relay. A first run puts both
+                // files there, a changed document goes with exactly one write guarded by the checksum it replaces, and a file
+                // removed locally is moved to Depot's trash (a soft delete, guarded by its checksum) rather than unlinked.
+                var publishSource = Path.Combine(root, "publish-source");
+                Directory.CreateDirectory(publishSource);
+                await File.WriteAllTextAsync(Path.Combine(publishSource, "a.md"), "# first\r\n");
+                await File.WriteAllBytesAsync(Path.Combine(publishSource, "b.png"), [1, 2, 3, 4]);
+                await Task.WhenAll(Enumerable.Range(0, 33).Select(index =>
+                    File.WriteAllTextAsync(Path.Combine(publishSource, $"bulk-{index:00}.md"), $"# bulk {index}\r\n")));
+                var linked = await setup.SendAsync<JsonObject>(
+                    HttpMethod.Post, "api/v1/plugins/depot/channel/publish-add", new { connectionId = depotId, project = "acme/cockpit", source = publishSource, targetFolder = "pub" });
+                var linkId = linked["data"]?["id"]?.GetValue<string>() ?? "";
+                async Task<string?> publishFingerprint() =>
+                    (await setup.SendAsync<JsonObject>(HttpMethod.Post, "api/v1/plugins/depot/channel/publish-plan", new { connectionId = depotId, id = linkId }))["data"]?["fingerprint"]?.GetValue<string>();
+                var firstRun = await setup.SendAsync<JsonObject>(HttpMethod.Post, "api/v1/plugins/depot/channel/publish-run", new { connectionId = depotId, id = linkId, confirmed = true, planFingerprint = await publishFingerprint() });
+                Assert.True(firstRun["status"]?.GetValue<string>() == "ok", firstRun.ToJsonString());
+                Assert.Equal("# first\r\n", depotDocuments["pub/a.md"]);
+                Assert.Equal(new byte[] { 1, 2, 3, 4 }, depotArtifacts["pub/b.png"]);
+                Assert.Equal(34, depotDocuments.Keys.Count(path => path.StartsWith("pub/", StringComparison.Ordinal)));
+                Assert.Contains(depotCalls, call => call.Tool == "write-batch" && call.Path == "34");
+
+                // AC-1638: the file browser creates and revokes the public link over /sync. The copied URL works anonymously
+                // until that real DELETE reaches Depot; removing only the browser row would leave this request alive.
+                var sharedArtifact = await setup.SendAsync<JsonObject>(
+                    HttpMethod.Post, "api/v1/plugins/depot/channel/browser-share",
+                    new { connectionId = depotId, project = "acme/cockpit", path = "pub/b.png", mode = "public" });
+                var shareId = sharedArtifact["data"]?["shareId"]?.GetValue<string>()
+                    ?? throw new InvalidOperationException($"Depot did not return a share id: {sharedArtifact}");
+                var copiedShareUrl = sharedArtifact["data"]?["url"]?.GetValue<string>()
+                    ?? throw new InvalidOperationException($"Depot did not return a share link: {sharedArtifact}");
+                using var liveShare = await depotBrowser.GetAsync(copiedShareUrl);
+                var unsharedArtifact = await setup.SendAsync<JsonObject>(
+                    HttpMethod.Post, "api/v1/plugins/depot/channel/browser-unshare",
+                    new { connectionId = depotId, project = "acme/cockpit", path = "pub/b.png", shareId });
+                using var deadShare = await depotBrowser.GetAsync(copiedShareUrl);
+                Assert.Equal((HttpStatusCode.OK, "ok", HttpStatusCode.NotFound),
+                    (liveShare.StatusCode, unsharedArtifact["status"]?.GetValue<string>(), deadShare.StatusCode));
+
+                var truncated = await setup.SendAsync<JsonObject>(
+                    HttpMethod.Post, "api/v1/plugins/depot/channel/browser-read", new { connectionId = depotId, project = "acme/cockpit", path = "pub/bulk-32.md" });
+                Assert.Equal("error", truncated["status"]?.GetValue<string>());
+
+                var firstChecksum = Convert.ToHexStringLower(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes("# first\r\n")));
+                var writesBefore = depotCalls.Count(call => call.Tool == "write" && call.Path == "pub/a.md");
+                await File.WriteAllTextAsync(Path.Combine(publishSource, "a.md"), "# second\r\n");
+                await setup.SendAsync<JsonObject>(HttpMethod.Post, "api/v1/plugins/depot/channel/publish-run", new { connectionId = depotId, id = linkId, confirmed = true, planFingerprint = await publishFingerprint() });
+                var rewrites = depotCalls.Where(call => call.Tool == "write" && call.Path == "pub/a.md").Skip(writesBefore).ToList();
+                Assert.Equal(("# second\r\n", 1, firstChecksum), (depotDocuments["pub/a.md"], rewrites.Count, rewrites.SingleOrDefault().BaseChecksum));
+
+                File.Delete(Path.Combine(publishSource, "b.png"));
+                await setup.SendAsync<JsonObject>(HttpMethod.Post, "api/v1/plugins/depot/channel/publish-run", new { connectionId = depotId, id = linkId, confirmed = true, planFingerprint = await publishFingerprint() });
+                var removal = depotCalls.Single(call => call.Tool == "delete");
+                Assert.Equal(("pub/b.png", "artifact", false), (removal.Path, removal.Kind, removal.Hard));
+                Assert.False(depotArtifacts.ContainsKey("pub/b.png"));
+
+                var assistant = servers.Servers.Single().AssistantAdministration;
+                await _EditServerAssistantAsync(remote, null, "Echo");
+                await HeadlessAvalonia.RunAsync(async () =>
+                {
+                    await remote.OpenAssistantOptionsCommand.ExecuteAsync(null);
+                    remote.AssistantOptions.IsEnabled = true;
+                    await remote.AssistantOptions.SaveStagedAsync();
+                });
+                var assistantAvailable = false;
+                await Until.ReloadHolds(async () => assistantAvailable = (await assistant.GetAsync()).IsAvailable, () => assistantAvailable);
+                // AC-1995: Server › Profiles and › Assistant list the server's own Depot brain, which this desktop has no source for.
+                // Edit… opens Options › Assistant's own dialog over the server's slot; the pick is saved there, restarts the
+                // assistant and reads back on a reopen, and this desktop's own slot stays as it was.
+                var serverBrain = $"acme/zyra@{new Uri(depotUrl).Authority}";
+                var (profileBrains, pickedBrain, reopenedBrain) = ("", "", "");
+                await HeadlessAvalonia.RunAsync(async () =>
+                {
+                    var page = remote.Profiles ?? throw new InvalidOperationException("Options has no Profiles editor.");
+                    await page.LoadAsync();
+                    var picker = (page.Profiles.First() ?? throw new InvalidOperationException("The server's profiles did not load.")).BrainPicker;
+                    await picker.LoadAsync();
+                    profileBrains = string.Join(",", picker.Choices.Select(choice => choice.Reference));
+                });
+                pickedBrain = await _EditServerAssistantAsync(remote, picker => picker.Selected = picker.Choices.FirstOrDefault(choice => choice.Reference?.EndsWith(serverBrain, StringComparison.Ordinal) == true) ?? picker.Selected);
+                var assistantAfterBrain = (await assistant.GetAsync()).IsAvailable;
+                reopenedBrain = await _EditServerAssistantAsync(remote, null);
+                var serverAssistant = (await setup.GetAsync<JsonObject>("api/v1/assistant/settings"))["profile"]?["profile"]?["assistant"]?.GetValue<string>();
+                var desktopSlot = (await cockpit.Services.GetRequiredService<IAssistantProfileStore>().LoadAsync()).Profile?.Assistant;
+                List<(string Key, string What)> assistantAudit = [];
+                await Until.ReloadHolds(
+                    () => HeadlessAvalonia.RunAsync(async () =>
+                    {
+                        await admin.LoadCommand.ExecuteAsync(null);
+                        assistantAudit = admin.Audit.Select(row => (row.Key, row.What)).ToList();
+                    }),
+                    () => assistantAudit.Contains((Laptop, "assistant profile changed")) && assistantAudit.Contains((Laptop, "options_assistant")));
+                var assistantState = await assistant.GetAsync();
+                await HeadlessAvalonia.RunAsync(async () =>
+                {
+                    await remote.CancelOptionsCommand.ExecuteAsync(null);
+                    currentOptions?.Close();
+                });
+
+                Assert.True(assistantState.IsAvailable);
+                Assert.EndsWith(serverBrain, pickedBrain, StringComparison.Ordinal);
+                Assert.Contains(pickedBrain, profileBrains, StringComparison.Ordinal);
+                Assert.Equal((pickedBrain, pickedBrain), (reopenedBrain, serverAssistant));
+                Assert.Null(desktopSlot);
+                Assert.True(assistantAfterBrain);
+                Assert.Contains((Laptop, "assistant profile changed"), assistantAudit);
+                Assert.Contains((Laptop, "options_assistant"), assistantAudit);
+                Assert.True(depotHasSettings, "Options offered no Settings for Depot.");
+                Assert.Equal(
+                    ("Signed in.", "Signed in.", "That installation token is not valid any more. Make a new one in Depot under Account.", "1 Work: Signed in."),
+                    (browser, signedIn, reused, reopenedDepot));
+                Assert.False(customLogo.SequenceEqual(changedLogo));
+                Assert.True(customLogo.SequenceEqual(defaultLogo));
+                Assert.Equal([HttpStatusCode.OK], (await Task.WhenAll(browserVisits)).Select(visit => visit.StatusCode));
+                Assert.Contains((Laptop, "plugin_channel"), assistantAudit);
+                var auditTrail = await File.ReadAllTextAsync(Path.Combine(stateRoot, "node-access-audit.jsonl"));
+                Assert.False(
+                    new[] { serverState, run.Output, auditTrail }.Any(text => text.Contains(installToken, StringComparison.Ordinal)),
+                    "The installation token is in the server's state, its output or its audit.");
+                Assert.Contains("sign-in succeeded", auditTrail, StringComparison.Ordinal);
+                var desktopFiles = await Task.WhenAll(Directory.EnumerateFiles(desktopState, "*", SearchOption.AllDirectories).Select(_ReadSharedAsync));
+                Assert.False(
+                    new[] { run.Output, auditTrail }.Concat(desktopFiles).Any(text => text.Contains(DepotBrowserToken, StringComparison.Ordinal) || text.Contains(DepotBrowserCode, StringComparison.Ordinal)),
+                    "The browser sign-in's token or code is in the server's output, its audit or this desktop's state.");
+                await assistant.SetEnabledAsync(false);
+            }
+
+            async Task _KeysAndProjectsAsync()
+            {
+                string? issued = null;
+                await HeadlessAvalonia.RunAsync(async () =>
+                {
+                    await Until.CollectionHolds(admin.Keys, () => admin.Keys.Any(key => key.Label == Laptop));
+                    admin.StartIssueCommand.Execute(null);
+                    admin.EditorLabel = Phone;
+                    await admin.SaveEditorCommand.ExecuteAsync(null);
+                    issued = admin.IssuedSecret;
+                    admin.DismissIssuedCommand.Execute(null);
+                });
+                var phoneKey = issued ?? throw new InvalidOperationException($"Issuing a key did not show it: {admin.Status}");
+
+                // The new key connects: who it is, polled as a desktop does, and the event stream it holds open.
+                using var phone = new BackendApiClient(baseAddress, phoneKey, fingerprint, TimeProvider.System);
+                var who = await phone.WhoAmIAsync();
+                await phone.WhoAmIAsync();
+
+                // AC-2003: the phone is not the owner's own device, so neither the owner's subscription nor the assistant is its.
+                // Another admin key cannot make itself the owner's; the bootstrap key, the upgrade's way in, can mark it.
+                var personal = await Assert.ThrowsAsync<BackendApiException>(() => phone.SendAsync<JsonObject>(HttpMethod.Post, "api/v1/sessions", new { profile = "Echo", prompt = "hello" }));
+                var borrowed = await Assert.ThrowsAsync<BackendApiException>(() => setup.SendAsync<JsonObject>(HttpMethod.Post, "api/v1/keys", new { label = "journey-borrowed", capability = "operate", holdsAssistant = true }));
+                var otherAdmin = await setup.SendAsync<JsonObject>(HttpMethod.Post, "api/v1/keys", new { label = "journey-other-admin", capability = "admin" });
+                using var other = new BackendApiClient(baseAddress, otherAdmin["secret"]?.GetValue<string>() ?? "", fingerprint, TimeProvider.System);
+                var otherPrefix = otherAdmin["key"]?["prefix"]?.GetValue<string>() ?? "";
+                var selfPromoted = await Assert.ThrowsAsync<BackendApiException>(() => other.SendAsync<JsonObject>(HttpMethod.Put, $"api/v1/keys/{otherPrefix}/own-device", null));
+                var markedByBootstrap = await setup.SendAsync<JsonObject>(HttpMethod.Put, $"api/v1/keys/{otherPrefix}/own-device", null);
+                Assert.Equal((HttpStatusCode.Forbidden, NodeCallerSessionPolicy.PersonalLoginRefusal), (personal.Status, personal.Description));
+                Assert.Equal((HttpStatusCode.BadRequest, ConnectKeyVerifier.AssistantNeedsOwnerRefusal), (borrowed.Status, borrowed.Description));
+                Assert.Equal((HttpStatusCode.BadRequest, ConnectKeyVerifier.OwnerKeyNeedsOwnerRefusal), (selfPromoted.Status, selfPromoted.Description));
+                Assert.True(markedByBootstrap["issuedToOwner"]?.GetValue<bool>());
+
+                // The way back for a key that is the owner's after all: its scope editor marks it, saved once.
+                await HeadlessAvalonia.RunAsync(async () =>
+                {
+                    admin.StartScopeCommand.Execute(admin.Keys.Single(key => key.Label == Phone));
+                    admin.EditorIssuedToOwner = true;
+                    await admin.SaveEditorCommand.ExecuteAsync(null);
+                });
+                Assert.True(admin.Keys.Single(key => key.Label == Phone).Info.IssuedToOwner, admin.Status);
+                using (var streaming = new CancellationTokenSource(Until.Ceiling))
+                {
+                    var connected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    var stream = Task.Run(async () =>
+                    {
+                        try
+                        {
+                            await foreach (var _ in phone.StreamEventsAsync(null, streaming.Token, up => { if (up) { connected.TrySetResult(); } }))
+                            {
+                            }
+                        }
+                        catch (OperationCanceledException) when (streaming.IsCancellationRequested)
+                        {
+                        }
+                    });
+                    await connected.Task.WaitAsync(Until.Ceiling);
+                    await streaming.CancelAsync();
+                    await stream;
+                }
+
+                await HeadlessAvalonia.RunAsync(() => admin.RevokeCommand.ExecuteAsync(admin.Keys.Single(key => key.Label == Phone)));
+                var refused = await Assert.ThrowsAsync<BackendApiException>(() => phone.WhoAmIAsync());
+
+                // Ten unknown keys from this address lock it out; the keys that work pass a lockout, so the admin can lift it.
+                for (var attempt = 0; attempt < ConnectKeyPolicy.Default.FailuresBeforeLockout; attempt++)
+                {
+                    using var stranger = new BackendApiClient(baseAddress, _NewKey(), fingerprint, TimeProvider.System);
+                    await Assert.ThrowsAsync<BackendApiException>(() => stranger.WhoAmIAsync());
+                }
+
+                var lockedOut = "";
+                await HeadlessAvalonia.RunAsync(async () =>
+                {
+                    await admin.LoadCommand.ExecuteAsync(null);
+                    var lockout = admin.Lockouts.Single();
+                    lockedOut = lockout.Address;
+                    await admin.LiftCommand.ExecuteAsync(lockout);
+                    await admin.LoadCommand.ExecuteAsync(null);
+                });
+
+                var serverProjects = servers.Servers.Single().Projects;
+                var cloned = await serverProjects.CloneAsync(new Uri(origin).AbsoluteUri, "main", Project);
+                Assert.Null(cloned.Error);
+                var offered = new List<string>();
+                var paneId = "";
+                await HeadlessAvalonia.RunAsync(async () =>
+                {
+                    await remote.OpenProjectsWorkspaceCommand.ExecuteAsync(null);
+                    await remote.Projects.LoadAsync();
+                    Assert.Contains(remote.Projects.Projects, project => project.Name == Project);
+                    var group = remote.ServerGroups[0];
+                    await remote.OpenServerStartCommand.ExecuteAsync(group);
+                    offered = [.. group.Start.Projects.Select(project => project.Name)];
+                    group.Start.SelectedProfile = group.Start.Profiles.First(profile => profile.Label == "Echo");
+                    group.Start.SelectedProject = group.Start.Projects.First(project => project.Name == Project);
+                    await remote.StartOnServerCommand.ExecuteAsync(group);
+                    paneId = Assert.Single(group.Sessions).Handle.PaneId;
+                });
+                var sharedOffered = (await serverProjects.ListSharedAsync()).SelectMany(source => source.Projects).Select(project => project.Id).ToList();
+                var cloneable = ((await setup.GetAsync<JsonObject>("api/v1/projects/shared"))["sources"]?.AsArray() ?? [])
+                    .SelectMany(source => source?["projects"]?.AsArray() ?? [])
+                    .ToDictionary(project => project?["id"]?.GetValue<string>() ?? "", project => project?["cloneable"]?.GetValue<bool>() ?? false);
+                var sharedClone = await serverProjects.BindSharedAsync(SharedProject, "Echo");
+                Assert.Null(sharedClone.Error);
+                var sharedAfter = (await serverProjects.ListSharedAsync()).SelectMany(source => source.Projects).Select(project => project.Id).ToList();
+                var sharedPane = "";
+                await HeadlessAvalonia.RunAsync(async () =>
+                {
+                    var group = remote.ServerGroups[0];
+                    var running = group.Sessions.Select(session => session.Handle.PaneId).ToHashSet();
+                    await remote.OpenServerStartCommand.ExecuteAsync(group);
+                    group.Start.SelectedProfile = group.Start.Profiles.First(profile => profile.Label == "Echo");
+                    group.Start.SelectedProject = group.Start.Projects.First(project => project.Name == SharedName);
+                    await remote.StartOnServerCommand.ExecuteAsync(group);
+                    sharedPane = group.Sessions.Single(session => !running.Contains(session.Handle.PaneId)).Handle.PaneId;
+                });
+                var bareAdd = await Assert.ThrowsAsync<BackendApiException>(() =>
+                    setup.SendAsync<JsonObject>(HttpMethod.Post, "api/v1/projects/shared", new { sharedProjectId = BareProject, profile = "Echo" }));
+                var secondAdd = await Assert.ThrowsAsync<BackendApiException>(() =>
+                    setup.SendAsync<JsonObject>(HttpMethod.Post, "api/v1/projects/shared", new { sharedProjectId = SharedProject, profile = "Echo" }));
+                var bound = (await new ProjectStore(CockpitConfigPath.For(stateRoot)).LoadAsync()).Projects.Single(project => project.Name == SharedName);
+                var sharedFolder = (await File.ReadAllLinesAsync(Path.Combine(stateRoot, "session-state.jsonl")))
+                    .Select(line => JsonNode.Parse(line))
+                    .Last(record => record?["PaneId"]?.GetValue<string>() == sharedPane)?["WorkingDirectory"]?.GetValue<string>();
+                // AC-1570: the first "Sync now" lays the baseline, the definition's checksum moves, the second reports it, and
+                // the list says so; a third, with nothing new, clears the flag again.
+                var syncRoute = $"api/v1/projects/{Uri.EscapeDataString(bound.Id)}/sync";
+                JsonNode? _FlagOf(JsonObject list) => list["projects"]?.AsArray().Single(project => project?["id"]?.GetValue<string>() == bound.Id)?["remoteChanged"];
+                await setup.SendAsync<JsonObject>(HttpMethod.Post, syncRoute, null);
+                var flagBefore = _FlagOf(await setup.GetAsync<JsonObject>("api/v1/projects"))?.GetValue<bool>();
+                await File.WriteAllTextAsync(checksumFile, "echo-2");
+                await setup.SendAsync<JsonObject>(HttpMethod.Post, syncRoute, null);
+                var flagAfter = _FlagOf(await setup.GetAsync<JsonObject>("api/v1/projects"))?.GetValue<bool>();
+                await setup.SendAsync<JsonObject>(HttpMethod.Post, syncRoute, null);
+                var flagCleared = _FlagOf(await setup.GetAsync<JsonObject>("api/v1/projects"))?.GetValue<bool>();
+                var listed = (await setup.GetAsync<JsonObject>("api/v1/projects"))["projects"]?.AsArray().Single(project => project?["name"]?.GetValue<string>() == Project);
+                var clonePath = listed?["path"]?.GetValue<string>() ?? "";
+                var sessionFolder = (await File.ReadAllLinesAsync(Path.Combine(stateRoot, "session-state.jsonl")))
+                    .Select(line => JsonNode.Parse(line))
+                    .Last(record => record?["PaneId"]?.GetValue<string>() == paneId)?["WorkingDirectory"]?.GetValue<string>();
+                List<(string Key, string What)> audit = [];
+                await Until.ReloadHolds(
+                    () => HeadlessAvalonia.RunAsync(async () =>
+                    {
+                        await admin.LoadCommand.ExecuteAsync(null);
+                        audit = admin.Audit.Select(row => (row.Key, row.What)).ToList();
+                    }),
+                    () => audit.Contains((Laptop, $"issued · {Phone} (operate)"))
+                        && audit.Contains((Phone, "connected"))
+                        && audit.Contains((Laptop, $"own device · {Phone}"))
+                        && audit.Contains((Laptop, $"revoked · {Phone}"))
+                        && audit.Contains((Phone, "refused: revoked key"))
+                        && audit.Contains((Laptop, $"lockout lifted · {lockedOut}")));
+                var lockoutsAfter = HeadlessAvalonia.Run(() => admin.Lockouts.Count);
+
+                // AC-1473: Profiles → Echo gets another model; a new session on Echo starts on the server with that model.
+                var profiles = remote.Profiles ?? throw new InvalidOperationException("Options has no Profiles editor.");
+                await HeadlessAvalonia.RunAsync(async () =>
+                {
+                    await profiles.LoadAsync();
+                    var echo = profiles.Profiles.Single(profile => profile.Label == "Echo") ?? throw new InvalidOperationException("The server's profiles did not load.");
+                    echo.PluginOptionDefaults.Single(option => option.Key == "model").Value = "echo-large";
+                    await _SaveProfilesAsync(profiles);
+                });
+                using var timeout = new CancellationTokenSource(Until.Ceiling);
+                var started = await setup.SendAsync<JsonObject>(HttpMethod.Post, "api/v1/sessions", new { profile = "Echo", prompt = "hello" });
+                var echoPane = started["paneId"]?.GetValue<string>() ?? "";
+                var echoed = await setup.StreamEventsAsync(0, timeout.Token)
+                    .FirstAsync(evt => evt.Kind == "row" && evt.Data.GetRawText().Contains(echoPane, StringComparison.Ordinal) && evt.Data.GetRawText().Contains("echo: hello", StringComparison.Ordinal), timeout.Token);
+                var profilesStatus = HeadlessAvalonia.Run(() => profiles.StatusMessage);
+
+                Assert.Equal((Phone, "operate"), (who.Label, who.Capability));
+                Assert.Equal(HttpStatusCode.Unauthorized, refused.Status);
+                Assert.Equal(0, lockoutsAfter);
+                Assert.Equal("", admin.Status);
+                Assert.Contains((Laptop, $"issued · {Phone} (operate)"), audit);
+                Assert.Single(audit, row => row == (Phone, "connected"));
+                Assert.Contains((Laptop, $"own device · {Phone}"), audit);
+                Assert.Contains((Laptop, $"revoked · {Phone}"), audit);
+                Assert.Contains((Phone, "refused: revoked key"), audit);
+                Assert.Contains((Laptop, $"lockout lifted · {lockedOut}"), audit);
+                Assert.Equal(clonePath, cloned.Path);
+                Assert.True(File.Exists(Path.Combine(clonePath, "README.md")), "The clone the server reported holds no checkout.");
+                Assert.Contains(Project, offered);
+                Assert.Equal(clonePath, sessionFolder);
+                Assert.Contains((Laptop, $"cloned · {Project}"), audit);
+                Assert.Contains(SharedProject, sharedOffered);
+                // DEP-381: a definition without a repository is offered as not cloneable, its "Add on" is disabled with the reason,
+                // and the server still refuses it.
+                Assert.Equal((true, false), (cloneable[SharedProject], cloneable[BareProject]));
+                Assert.Equal(HttpStatusCode.BadRequest, bareAdd.Status);
+                Assert.Equal(bound.SourceDirectory, sharedClone.Path);
+                Assert.DoesNotContain(SharedProject, sharedAfter);
+                Assert.Equal(HttpStatusCode.Conflict, secondAdd.Status);
+                Assert.Equal(new ProjectResource(SharedProject, ProjectResourceRole.Memory), bound.Resources[0]);
+                Assert.Equal(new[] { "cockpit-sessions" }, bound.McpOverlay.EnabledServerNames);
+                Assert.Equal(("Answer in echoes.", "Echo"), (bound.BehaviorPrompt, bound.DefaultProfileLabel));
+                Assert.True(File.Exists(Path.Combine(bound.SourceDirectory ?? "", "README.md")), "The shared project's clone holds no checkout.");
+                Assert.Equal(bound.SourceDirectory, sharedFolder);
+                Assert.Equal((false, true, false), (flagBefore, flagAfter, flagCleared));
+                Assert.Equal("", profilesStatus);
+                Assert.Contains("model echo-large", echoed.Data.GetRawText(), StringComparison.Ordinal);
+
+                foreach (var session in new[] { paneId, sharedPane, echoPane })
+                {
+                    await setup.SendAsync<JsonObject>(HttpMethod.Delete, $"api/v1/sessions/{session}", null);
+                }
+            }
         }
         finally
         {
@@ -1370,6 +1454,7 @@ public sealed class RemoteAdminJourney
     // The same Options transaction as any local plugin, backed by the server's storage.
     private static async Task _SaveServerSettingsAsync(CockpitViewModel remote, string pluginId, Func<Window, bool> isTheView, Func<Window, Task> edit)
     {
+        Assert.True(HeadlessAvalonia.Run(() => remote.PluginSettings.ContainsKey(pluginId)), $"The server did not expose settings for {pluginId}.");
         Console.WriteLine($"RemoteAdmin: {pluginId} Options started.");
         var opened = new TaskCompletionSource<OptionsDialog>(TaskCreationOptions.RunContinuationsAsynchronously);
         using var watch = Window.WindowOpenedEvent.AddClassHandler<OptionsDialog>((window, _) =>
@@ -1414,7 +1499,8 @@ public sealed class RemoteAdminJourney
     }
 
     // AC-2283: the UI-source root never starts a backend; ordinary plugin controls mutate only the server.
-    private static async Task _ExerciseRemotePluginUiAsync(JourneyHost desktop, BackendApiClient server, string localRoot)
+    private static async Task _ExerciseRemotePluginUiAsync(
+        JourneyHost desktop, BackendApiClient server, string localRoot, MainWindow window, CockpitViewModel remote)
     {
         await RefuseHostRequestAsync(new { text = new string('é', 32769) });
         await RefuseHostRequestAsync(new { data = Enumerable.Range(0, 33).ToDictionary(index => index.ToString(), _ => "value") });
@@ -1438,82 +1524,67 @@ public sealed class RemoteAdminJourney
         var before = await File.ReadAllBytesAsync(Path.Combine(localRoot, "cockpit.json"));
         var localProfiles = await desktop.Services.GetRequiredService<ISessionProfileStore>().LoadAsync();
         var servers = desktop.Services.GetRequiredService<IRemoteServers>();
-        var loggers = desktop.Services.GetRequiredService<ILoggerFactory>();
         await HeadlessAvalonia.RunAsync(async () =>
         {
-            var window = new MainWindow(windowBoundsStore: null, Server);
-            using var ui = new RemoteWindowUi(window, new SurfaceWindows(), loggers);
-            var remote = CockpitViewModel.ForRemoteWindow(Server, servers, null, null, ui: ui);
-            window.DataContext = remote;
-            window.Show();
+            Assert.True(remote.PluginSettings.ContainsKey(StorePlugin), "The fixture's UI did not activate.");
+            var schedules = await OpenPluginAsync("Schedules");
             try
             {
-                await ui.InitializeAsync(remote, servers, Server, localRoot);
-                Assert.True(remote.PluginSettings.ContainsKey(StorePlugin), "The fixture's UI did not activate.");
-                var schedules = await OpenPluginAsync("Schedules");
-                try
-                {
-                    await Until.LayoutHolds(schedules, () => schedules.GetLogicalDescendants().OfType<Button>().Any(button => Equals(button.Content, "MCP & permissions")));
-                    _Click(schedules, "MCP & permissions");
-                    await Until.LayoutHolds(schedules, () => schedules.GetLogicalDescendants().OfType<TextBlock>().Any(text => text.Text == "Echo from the store"));
-                    Assert.DoesNotContain(localProfiles, profile => profile.Label == "Echo from the store");
-                }
-                finally
-                {
-                    schedules.Close();
-                }
-
-                await RemoteWorkflowsSteps.RunAsync(window, () => OpenPluginAsync("Workflows"), server, servers, localRoot);
-                var workflows = await OpenPluginAsync("Workflows");
-                try
-                {
-                    await Until.LayoutHolds(workflows, () => workflows.GetLogicalDescendants().OfType<TextBlock>().Any(text => text.Text == "Journey scheduled"));
-                    var scheduledRow = workflows.GetLogicalDescendants().OfType<TextBlock>().Single(text => text.Text == "Journey scheduled")
-                        .GetLogicalAncestors().OfType<Border>().First();
-                    _Click(scheduledRow, "Duplicate");
-                    await Until.LayoutHolds(workflows, () => workflows.GetLogicalDescendants().OfType<TextBlock>().Any(text => text.Text == "Journey scheduled (copy)"));
-                    var saved = "";
-                    await Until.ReloadHolds(async () => saved = await server.SendAsync<string>(HttpMethod.Post, "api/v1/plugins/workflows/channel/load", new { }),
-                        () => saved.Contains("Journey scheduled (copy)", StringComparison.Ordinal));
-                    using var confirm = Window.WindowOpenedEvent.AddClassHandler<ConfirmationDialog>((confirmation, _) =>
-                    {
-                        if (confirmation.DataContext is ConfirmationDialogViewModel { Title: "Delete flow" } question
-                            && question.Message.Contains("Journey scheduled (copy)", StringComparison.Ordinal))
-                        {
-                            Dispatcher.UIThread.Post(() => confirmation.Close(true));
-                        }
-                    });
-                    var copiedRow = workflows.GetLogicalDescendants().OfType<TextBlock>().Single(text => text.Text == "Journey scheduled (copy)")
-                        .GetLogicalAncestors().OfType<Border>().First();
-                    _Click(copiedRow, "Delete");
-                    await Until.LayoutHolds(workflows, () => !workflows.GetLogicalDescendants().OfType<TextBlock>().Any(text => text.Text == "Journey scheduled (copy)"));
-                    await Until.ReloadHolds(async () => saved = await server.SendAsync<string>(HttpMethod.Post, "api/v1/plugins/workflows/channel/load", new { }),
-                        () => !saved.Contains("Journey scheduled (copy)", StringComparison.Ordinal));
-                }
-                finally
-                {
-                    workflows.Close();
-                }
-
-                async Task<Window> OpenPluginAsync(string title)
-                {
-                    var opened = new TaskCompletionSource<Window>(TaskCreationOptions.RunContinuationsAsynchronously);
-                    using var watch = Window.WindowOpenedEvent.AddClassHandler<Window>((openedWindow, _) =>
-                    {
-                        if (openedWindow.Title == title)
-                        {
-                            opened.TrySetResult(openedWindow);
-                        }
-                    });
-                    remote.PluginSideButtons.Single(button => button.Title == title).OnInvoke();
-                    return await opened.Task.WaitAsync(Until.Ceiling);
-                }
+                await Until.LayoutHolds(schedules, () => schedules.GetLogicalDescendants().OfType<Button>().Any(button => Equals(button.Content, "MCP & permissions")));
+                _Click(schedules, "MCP & permissions");
+                await Until.LayoutHolds(schedules, () => schedules.GetLogicalDescendants().OfType<TextBlock>().Any(text => text.Text == "Echo from the store"));
+                Assert.DoesNotContain(localProfiles, profile => profile.Label == "Echo from the store");
             }
             finally
             {
-                window.Close();
+                schedules.Close();
             }
 
+            await RemoteWorkflowsSteps.RunAsync(window, () => OpenPluginAsync("Workflows"), server, servers, localRoot);
+            var workflows = await OpenPluginAsync("Workflows");
+            try
+            {
+                await Until.LayoutHolds(workflows, () => workflows.GetLogicalDescendants().OfType<TextBlock>().Any(text => text.Text == "Journey scheduled"));
+                var scheduledRow = workflows.GetLogicalDescendants().OfType<TextBlock>().Single(text => text.Text == "Journey scheduled")
+                    .GetLogicalAncestors().OfType<Border>().First();
+                _Click(scheduledRow, "Duplicate");
+                await Until.LayoutHolds(workflows, () => workflows.GetLogicalDescendants().OfType<TextBlock>().Any(text => text.Text == "Journey scheduled (copy)"));
+                var saved = "";
+                await Until.ReloadHolds(async () => saved = await server.SendAsync<string>(HttpMethod.Post, "api/v1/plugins/workflows/channel/load", new { }),
+                    () => saved.Contains("Journey scheduled (copy)", StringComparison.Ordinal));
+                using var confirm = Window.WindowOpenedEvent.AddClassHandler<ConfirmationDialog>((confirmation, _) =>
+                {
+                    if (confirmation.DataContext is ConfirmationDialogViewModel { Title: "Delete flow" } question
+                        && question.Message.Contains("Journey scheduled (copy)", StringComparison.Ordinal))
+                    {
+                        Dispatcher.UIThread.Post(() => confirmation.Close(true));
+                    }
+                });
+                var copiedRow = workflows.GetLogicalDescendants().OfType<TextBlock>().Single(text => text.Text == "Journey scheduled (copy)")
+                    .GetLogicalAncestors().OfType<Border>().First();
+                _Click(copiedRow, "Delete");
+                await Until.LayoutHolds(workflows, () => !workflows.GetLogicalDescendants().OfType<TextBlock>().Any(text => text.Text == "Journey scheduled (copy)"));
+                await Until.ReloadHolds(async () => saved = await server.SendAsync<string>(HttpMethod.Post, "api/v1/plugins/workflows/channel/load", new { }),
+                    () => !saved.Contains("Journey scheduled (copy)", StringComparison.Ordinal));
+            }
+            finally
+            {
+                workflows.Close();
+            }
+
+            async Task<Window> OpenPluginAsync(string title)
+            {
+                var opened = new TaskCompletionSource<Window>(TaskCreationOptions.RunContinuationsAsynchronously);
+                using var watch = Window.WindowOpenedEvent.AddClassHandler<Window>((openedWindow, _) =>
+                {
+                    if (openedWindow.Title == title)
+                    {
+                        opened.TrySetResult(openedWindow);
+                    }
+                });
+                remote.PluginSideButtons.Single(button => button.Title == title).OnInvoke();
+                return await opened.Task.WaitAsync(Until.Ceiling);
+            }
         });
         Assert.Equal(before, await File.ReadAllBytesAsync(Path.Combine(localRoot, "cockpit.json")));
     }
