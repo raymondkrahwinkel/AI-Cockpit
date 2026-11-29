@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- AC-2401: The window freezes less. Cockpit now writes file permissions only when they are wrong, instead of rewriting them over a whole folder tree on every save. Closing a session, saving settings, refreshing the swarm sidebar and showing a desktop notification no longer do their file and process work on the window's thread.
+
 - AC-2428: Plugin session starts and MCP preflight match a configured brain name such as `Zyra` to its registered address.
 
 - AC-2427: A plugin can start successive sessions in its run worktree. Embedded Autopilot panes share the writer lease until the last pane closes, and ordinary sessions need exclusive access.

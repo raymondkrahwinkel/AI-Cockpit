@@ -135,6 +135,7 @@ internal sealed class PluginSessionDriverAdapter(IPluginSessionDriver inner, Plu
         _gatewayActive = false;
 
         _scratchPane = paneId;
+        await SessionScratchCleanup.PendingFor(paneId).ConfigureAwait(false);
         _scratch = SessionScratch.Create(_scratchPane, message => logger?.LogWarning("{Message}", message));
         var contributed = sessionResources is null
             ? SessionResources.Empty
