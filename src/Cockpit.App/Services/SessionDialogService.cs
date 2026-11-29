@@ -65,7 +65,6 @@ public sealed class SessionDialogService : ISessionDialogService, ISingletonServ
     private readonly IOrgPolicy _orgPolicy;
     private readonly IProfileSessionLimits _sessionLimit;
     private readonly ISessionRoleCatalog? _roles;
-    private readonly Cockpit.Core.ModelIntelligence.IModelIntelligence? _modelIntelligence;
 
     public SessionDialogService(
         ISessionProfileStore profileStore,
@@ -95,10 +94,8 @@ public sealed class SessionDialogService : ISessionDialogService, ISingletonServ
         IAssistantAgentGateway assistantGateway,
         SessionMcpMounts mcpMounts,
         ILogger<SessionDialogService> logger,
-        ISessionRoleCatalog? roles = null,
-        Cockpit.Core.ModelIntelligence.IModelIntelligence? modelIntelligence = null)
+        ISessionRoleCatalog? roles = null)
     {
-        _modelIntelligence = modelIntelligence;
         _logger = logger;
         _roles = roles;
         _sessionLimit = sessionLimit;
@@ -151,7 +148,7 @@ public sealed class SessionDialogService : ISessionDialogService, ISingletonServ
         var viewModel = new NewSessionDialogViewModel(
             _profileStore, _loginChecker, _mcpServerCatalog, _workingPathStore, _plugins,
             _ttyProviderResolver, _worktreeManager, _tokenEstimator,
-            _projectStore, _oauthCoordinator, _loginFlows, _shellAccessSwitch, _orgPolicy, _roles, _modelIntelligence)
+            _projectStore, _oauthCoordinator, _loginFlows, _shellAccessSwitch, _orgPolicy, _roles)
         {
             FullReason = _sessionLimit.FullReason,
         };

@@ -1,6 +1,7 @@
 using Cockpit.Core.Abstractions.Mcp;
 using Cockpit.Core.Mcp;
 using Cockpit.Infrastructure.Mcp;
+using Cockpit.Infrastructure.Sessions;
 
 namespace Cockpit.App.ViewModels;
 
@@ -88,10 +89,10 @@ internal static class McpTokenEstimation
         return anyUnknown ? line + " + some unknown" : line;
     }
 
-    // AC-2411: the same total, saying what it costs on this route. `onDemandAlways` is a provider that always loads
-    // tools through search (Claude's own tool search, Codex on the gateway's fallback); every other route — the
-    // OpenAI-compat driver and the gateway for other plugins — preloads everything up to the search threshold.
-    public static string SummaryLabel(IEnumerable<McpServerSelectionItemViewModel> items, bool onDemandAlways)
+    // AC-2411: the same total, saying what it costs on this route. `onDemand` is a provider that loads tools through
+    // its own search (Claude, Codex); otherwise `prefix` is what `LocalPrefix` worked out, and null — a route whose
+    // rules this dialog cannot replay, or a count it cannot trust — keeps the neutral tools-only wording.
+    public static string SummaryLabel(IEnumerable<McpServerSelectionItemViewModel> items, bool onDemand, (int Tokens, bool Search)? prefix)
     {
         var (tokens, _, anyEstimating, anyUnknown) = Total(items);
         if (anyEstimating)
@@ -99,17 +100,44 @@ internal static class McpTokenEstimation
             return "MCP tools: estimating…";
         }
 
-        var line = PreloadTokens(items, onDemandAlways) > 0
-            ? $"MCP tools: ~{McpToolTokenMath.Format(tokens)} tokens sent with every turn"
-            : $"MCP tools: ~{McpToolTokenMath.Format(tokens)} tokens of tool schemas — loaded on demand (tool search)";
+        var total = McpToolTokenMath.Format(tokens);
+        var line = onDemand
+            ? $"MCP tools: ~{total} tokens of tool schemas — loaded on demand (tool search)"
+            : prefix switch
+            {
+                { Search: true } search => $"MCP tools: ~{total} tokens of tool schemas — ~{McpToolTokenMath.Format(search.Tokens)} sent with every turn, the rest on demand (tool search)",
+                { } preload => $"MCP tools: ~{McpToolTokenMath.Format(preload.Tokens)} tokens sent with every turn",
+                null => $"MCP tools: ~{total} tokens (estimate, tools only)",
+            };
         return anyUnknown ? line + " + some unknown" : line;
     }
 
-    // The part of the total that sits in every turn's prefix: all of it up to `CockpitToolSearch.PreloadThreshold`
-    // tools, none past it (only `search_tools`/`call_tool` and always-mounted tools go along then).
-    public static int PreloadTokens(IEnumerable<McpServerSelectionItemViewModel> items, bool onDemandAlways)
+    // AC-2411: the per-turn prefix by `OpenAiCompatSessionDriver._BuildTurnTools`' rules (ticked + always-mounted vs the
+    // threshold). Null when a count is unknown or `autoMounted` (git's PR endpoint) could flip the mode.
+    public static (int Tokens, bool Search)? LocalPrefix(
+        IEnumerable<McpServerSelectionItemViewModel> items,
+        IReadOnlyList<McpServerSelectionItemViewModel> alwaysMounted,
+        IReadOnlyList<McpServerSelectionItemViewModel> autoMounted)
     {
-        var (tokens, tools, _, _) = Total(items);
-        return onDemandAlways || tools > CockpitToolSearch.PreloadThreshold ? 0 : tokens;
+        var ticked = items.Where(item => item.IsEnabledForSession).ToList();
+        if (ticked.Concat(alwaysMounted).Concat(autoMounted).Any(item => item.IsEstimatingTokens || item.TokenEstimate is not { Available: true }))
+        {
+            return null;
+        }
+
+        static int Tools(IEnumerable<McpServerSelectionItemViewModel> rows) => rows.Sum(row => row.TokenEstimate!.ToolCount);
+        static int Tokens(IEnumerable<McpServerSelectionItemViewModel> rows) => rows.Sum(row => row.TokenEstimate!.EstimatedTokens);
+
+        var tools = Tools(ticked) + Tools(alwaysMounted);
+        if (tools > CockpitToolSearch.PreloadThreshold)
+        {
+            return (Tokens(alwaysMounted) + Tokens(ticked.Where(row => CodingTools.StaysNative(row.Name))), true);
+        }
+
+        // ponytail: an auto-mount that fits under the threshold adds its own schemas on top, so this is the floor of the
+        // prefix — enough for a warning that never fires falsely; count the working directory's repo if it must be exact.
+        return tools + Tools(autoMounted) <= CockpitToolSearch.PreloadThreshold
+            ? (Tokens(ticked) + Tokens(alwaysMounted), false)
+            : null;
     }
 }
