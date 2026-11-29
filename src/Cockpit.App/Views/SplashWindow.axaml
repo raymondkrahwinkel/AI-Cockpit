@@ -48,6 +48,8 @@
         </Style>
         <Style Selector="StackPanel.steps">
             <Setter Property="Opacity" Value="0"/>
+        </Style>
+        <Style Selector="StackPanel.steps:not(.login)">
             <Setter Property="Transitions">
                 <Transitions><DoubleTransition Property="Opacity" Duration="0:0:0.35" Easing="CubicEaseOut"/></Transitions>
             </Setter>
@@ -142,7 +144,7 @@
                            Foreground="{DynamicResource CockpitTextFaintBrush}" Margin="0,4,0,28"/>
             </StackPanel>
 
-            <StackPanel Classes="steps" Classes.shown="{Binding StepsVisible}" Spacing="0">
+            <StackPanel Classes="steps" Classes.shown="{Binding StepsVisible}" Classes.login="{Binding IsUnlocking}" Spacing="0">
                 <TextBlock Text="{Binding Headline}" FontSize="13" TextWrapping="Wrap" MinHeight="18" Classes="headline" Classes.failed="{Binding HasFailure}"
                            Foreground="{DynamicResource CockpitTextPrimaryBrush}"/>
                 <TextBlock Text="{Binding Detail}" FontSize="11" TextWrapping="Wrap" MinHeight="16" Margin="0,4,0,10"
