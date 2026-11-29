@@ -106,9 +106,10 @@ public interface ISessionControl : IAsyncDisposable
     Task SetAutoApproveToolsAsync(bool autoApprove);
 
     /// <summary>
-    /// Asks the provider to summarise the conversation and carry on in it (AC-664).
+    /// Asks the provider to summarise the conversation and carry on in it (AC-664), keeping what
+    /// <paramref name="focus"/> names (AC-2420).
     /// </summary>
-    Task CompactContextAsync();
+    Task CompactContextAsync(string? focus = null);
 
     /// <summary>
     /// Answers the permission prompt for <paramref name="toolUseId"/>, with the operator's answers when it asked any (AC-715).

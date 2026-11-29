@@ -525,8 +525,8 @@ internal sealed class PluginSessionDriverAdapter(IPluginSessionDriver inner, Plu
         return new ChildTranscriptPage([.. page.Entries.Select(entry => new ChildTranscriptEntry(entry.Id, entry.Kind, entry.Text))], page.Cursor, page.Status, page.Reset);
     }
 
-    public Task CompactContextAsync(CancellationToken cancellationToken = default) =>
-        inner.CompactContextAsync(cancellationToken);
+    public Task CompactContextAsync(string? focus = null, CancellationToken cancellationToken = default) =>
+        inner.CompactContextAsync(focus, cancellationToken);
 
     // A prompt the host's own tool loop raised is answered here; anything else is the plugin's own (AC-964).
     public Task RespondToPermissionAsync(string toolUseId, bool allow, CancellationToken cancellationToken = default) =>

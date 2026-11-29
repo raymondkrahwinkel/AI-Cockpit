@@ -137,9 +137,10 @@ public interface IAssistantSession : IAsyncDisposable
     Task<bool> AnswerQuestionAsync(string rowId, string? inputJson, IReadOnlyList<IReadOnlyList<string>> answers) => Task.FromResult(false);
 
     /// <summary>
-    /// Asks the provider to compact the conversation; false when it could not be asked.
+    /// Asks the provider to compact the conversation, keeping what <paramref name="focus"/> names (AC-2420); false
+    /// when it could not be asked.
     /// </summary>
-    Task<bool> CompactContextAsync();
+    Task<bool> CompactContextAsync(string? focus);
 
     /// <summary>
     /// Adds a divider row saying why the conversation changed course (AC-638).

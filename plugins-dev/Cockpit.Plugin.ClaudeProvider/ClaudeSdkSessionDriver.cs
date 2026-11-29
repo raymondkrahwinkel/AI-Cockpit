@@ -378,9 +378,6 @@ internal sealed class ClaudeSdkSessionDriver : IPluginSessionDriver, IPluginMcpT
         }
     }
 
-    // AC-664: the CLI summarises the conversation and carries on under the same session id. It rides the user-message
-    // line because the control protocol has no compaction subtype (claude.exe 2.1.226) — the CLI parses `/compact`
-    // out of the stream-json input itself; measured against a live spawn in this mode, see the ticket.
     public Task<PluginChildTranscriptPage> ReadChildTranscriptAsync(string agentId, string? runId, string? cursor, CancellationToken cancellationToken = default)
     {
         if (_sessionId is not { } owner || _childWorkingDirectory is not { } cwd
@@ -394,7 +391,13 @@ internal sealed class ClaudeSdkSessionDriver : IPluginSessionDriver, IPluginMcpT
     }
 
     public Task CompactContextAsync(CancellationToken cancellationToken = default) =>
-        _SendUserMessageAsync("/compact", images: null, cancellationToken);
+        CompactContextAsync(null, cancellationToken);
+
+    // AC-664: the CLI summarises the conversation and carries on under the same session id. It rides the user-message
+    // line because the control protocol has no compaction subtype (claude.exe 2.1.226): the CLI parses `/compact` and
+    // its focus (AC-2420, measured on 2.1.332) out of the stream-json input itself.
+    public Task CompactContextAsync(string? focus, CancellationToken cancellationToken) =>
+        _SendUserMessageAsync(string.IsNullOrWhiteSpace(focus) ? "/compact" : $"/compact {focus.Trim()}", images: null, cancellationToken);
 
     public Task RespondToPermissionAsync(string toolUseId, bool allow, CancellationToken cancellationToken = default) =>
         RespondToPermissionAsync(toolUseId, allow, answersJson: null, cancellationToken);

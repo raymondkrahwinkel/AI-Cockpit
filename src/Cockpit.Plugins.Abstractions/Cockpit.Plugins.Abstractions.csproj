@@ -700,8 +700,9 @@
     <!-- 3.102.0 (AC-2409): CacheCountedPromptTokens on CockpitUsageDelta and CockpitTimelineDay; a plugin that reads it requires host 0.189.0, contract stays 3. -->
     <!-- 3.103.0 (AC-2414): PluginSessionStatus.ContextTokens; requires host 0.189.0, contract stays 3. -->
     <!-- 3.104.0 (AC-2407): PluginTokenUsage cache creation by lifetime; requires host 0.189.0, contract stays 3. -->
-    <!-- 3.105.0 (AC-2413): PluginTokenUsage.CacheRequestStartedAt; requires host 0.189.0, contract stays 3. -->
-    <Version>3.105.0</Version>
+    <!-- 3.105.0 (AC-2420): IPluginSessionDriver.CompactContextAsync with a focus (default: the plain compaction); an older host keeps calling the old overload, contract stays 3. -->
+    <!-- 3.106.0 (AC-2413): PluginTokenUsage.CacheRequestStartedAt; requires host 0.189.0, contract stays 3. -->
+    <Version>3.106.0</Version>
     <AssemblyVersion>1.17.0.0</AssemblyVersion>
     <PackageId>Cockpit.Plugins.Abstractions</PackageId>
     <Title>Cockpit Plugin SDK</Title>

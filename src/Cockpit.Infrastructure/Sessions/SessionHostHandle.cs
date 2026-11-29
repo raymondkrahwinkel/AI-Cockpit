@@ -760,7 +760,7 @@ public sealed class SessionHostHandle : IHostedSession, IAssistantSession
         }
     }
 
-    public async Task<bool> CompactContextAsync()
+    public async Task<bool> CompactContextAsync(string? focus)
     {
         if (_host.Runtime is not { IsRunning: true } runtime || TurnsHeldBecause is not null || !SupportsContextCompaction)
         {
@@ -769,7 +769,7 @@ public sealed class SessionHostHandle : IHostedSession, IAssistantSession
 
         try
         {
-            await runtime.CompactContextAsync().ConfigureAwait(false);
+            await runtime.CompactContextAsync(focus).ConfigureAwait(false);
             return true;
         }
         catch (Exception)
