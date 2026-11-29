@@ -306,7 +306,7 @@ internal sealed class OpenAiCompatSessionDriver : ISessionDriver, ITransientServ
         }
 
         var preloaded = _gatedTools
-            .Where(tool => tool.AlwaysMounted || CodingTools.StaysNative(tool.ServerName))
+            .Where(tool => tool.AlwaysMounted || ToolPrefixRules.StaysNative(tool.ServerName))
             .ToList();
         var searchable = _gatedTools.Except(preloaded).ToList();
         _logger.LogInformation(
