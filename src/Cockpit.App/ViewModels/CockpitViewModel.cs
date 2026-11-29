@@ -2308,6 +2308,9 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
     [ObservableProperty]
     private bool _showUsagePillCacheHitRate;
 
+    [ObservableProperty]
+    private bool _showUsagePillCacheTemperature;
+
     // #1105 A2: one toggle for every rolling allowance window a provider reports, replacing the earlier pair of
     // Claude-specific five-hour/weekly toggles that left a differently-shaped window (Codex's 7d) undrawable.
     [ObservableProperty]
@@ -3195,6 +3198,8 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
 
     partial void OnShowUsagePillCacheHitRateChanged(bool value) => ApplyUsagePillFields();
 
+    partial void OnShowUsagePillCacheTemperatureChanged(bool value) => ApplyUsagePillFields();
+
     // The chosen usage-pill fields in display order, composed from the toggles.
     private IReadOnlyList<UsagePillField> ComposeUsagePillFields()
     {
@@ -3212,6 +3217,11 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
         if (ShowUsagePillCacheHitRate)
         {
             fields.Add(UsagePillField.CacheHitRate);
+        }
+
+        if (ShowUsagePillCacheTemperature)
+        {
+            fields.Add(UsagePillField.CacheTemperature);
         }
 
         if (ShowUsagePillRateWindows)
@@ -4616,6 +4626,7 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
         ShowUsagePillContext = settings.VisibleFields.Contains(UsagePillField.Context);
         ShowUsagePillSessionUsage = settings.VisibleFields.Contains(UsagePillField.SessionUsage);
         ShowUsagePillCacheHitRate = settings.VisibleFields.Contains(UsagePillField.CacheHitRate);
+        ShowUsagePillCacheTemperature = settings.VisibleFields.Contains(UsagePillField.CacheTemperature);
         ShowUsagePillRateWindows = settings.VisibleFields.Contains(UsagePillField.RateWindows);
     }
 
@@ -8472,6 +8483,7 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
         ShowUsagePillContext = usagePill.VisibleFields.Contains(UsagePillField.Context);
         ShowUsagePillSessionUsage = usagePill.VisibleFields.Contains(UsagePillField.SessionUsage);
         ShowUsagePillCacheHitRate = usagePill.VisibleFields.Contains(UsagePillField.CacheHitRate);
+        ShowUsagePillCacheTemperature = usagePill.VisibleFields.Contains(UsagePillField.CacheTemperature);
         ShowUsagePillRateWindows = usagePill.VisibleFields.Contains(UsagePillField.RateWindows);
 
         var behavior = new SessionBehaviorSettings();

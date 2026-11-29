@@ -321,6 +321,7 @@ internal sealed class ClaudeSdkSessionDriver : IPluginSessionDriver, IPluginMcpT
         };
 
         _awaitingResult = true;
+        _usage.ObserveUserMessageSent();
         await _WriteLineAsync(JsonSerializer.Serialize(payload), cancellationToken).ConfigureAwait(false);
     }
 
@@ -546,7 +547,7 @@ internal sealed class ClaudeSdkSessionDriver : IPluginSessionDriver, IPluginMcpT
             if (string.Equals(type, "result", StringComparison.Ordinal))
             {
                 _awaitingResult = false;
-                _pendingResultPublish = _PollUsageThenPublishAsync(line, compactionUsage);
+                _pendingResultPublish = _PollUsageThenPublishAsync(line, compactionUsage, _usage.TakeCacheRequestStart());
                 return;
             }
 
@@ -725,7 +726,7 @@ internal sealed class ClaudeSdkSessionDriver : IPluginSessionDriver, IPluginMcpT
     // `get_context_usage` (what `/context` prints) — then publishes the turn's events. Replaces AC-549's
     // `claude -p "/usage"` subprocess and its `.claude.json` cache, which on 2.1.226 became a 35.8s assistant
     // turn that refreshed nothing.
-    private async Task _PollUsageThenPublishAsync(string line, PluginTokenUsage? compactionUsage)
+    private async Task _PollUsageThenPublishAsync(string line, PluginTokenUsage? compactionUsage, DateTimeOffset? cacheRequestStartedAt)
     {
         try
         {
@@ -738,7 +739,10 @@ internal sealed class ClaudeSdkSessionDriver : IPluginSessionDriver, IPluginMcpT
 
         foreach (var evt in ClaudeStreamJson.ParseLine(line))
         {
-            _events.Publish(compactionUsage is not null && evt is PluginTurnCompleted turn ? turn with { Usage = compactionUsage } : evt);
+            // A compaction's summed usage names no single request, so it carries no start.
+            _events.Publish(evt is PluginTurnCompleted turn
+                ? turn with { Usage = compactionUsage ?? (turn.Usage is { } reported ? reported with { CacheRequestStartedAt = cacheRequestStartedAt } : null) }
+                : evt);
         }
     }
 

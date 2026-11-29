@@ -125,6 +125,9 @@ public sealed record TokenUsage(int InputTokens, int OutputTokens, int CacheRead
     public int? CacheCreation5mInputTokens { get; init; }
     public int? CacheCreation1hInputTokens { get; init; }
 
+    // AC-2413: when the last model request that read or wrote the cache started; null if unknown.
+    public DateTimeOffset? CacheRequestStartedAt { get; init; }
+
     // Input + output tokens including cache reads and creations — one number for a compact meter.
     public int Total => InputTokens + OutputTokens + CacheReadInputTokens + CacheCreationInputTokens;
 

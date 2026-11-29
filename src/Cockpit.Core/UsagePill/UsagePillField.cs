@@ -9,4 +9,5 @@ public enum UsagePillField
     SessionUsage,
     RateWindows,
     CacheHitRate,
+    CacheTemperature,
 }

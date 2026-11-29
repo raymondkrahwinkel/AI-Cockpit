@@ -1389,6 +1389,14 @@ public abstract partial class SessionPanelViewModel : ViewModelBase, IAsyncDispo
         return elapsed.TotalHours >= 1 ? elapsed.ToString(@"hh\:mm\:ss") : elapsed.ToString(@"mm\:ss");
     }
 
+    // The renders' stand-in for a session that reported these totals.
+    internal void ShowUsageTotals(SessionUsageTotals totals)
+    {
+        _usage.Totals = totals;
+        HasUsage = _usage.HasData;
+        RebuildUsagePillItems();
+    }
+
     private protected void _RecordUsageSnapshot()
     {
         if (_usageHistory is null || !_usage.HasData)
@@ -1467,15 +1475,18 @@ public abstract partial class SessionPanelViewModel : ViewModelBase, IAsyncDispo
     protected void RebuildUsagePillItems()
     {
         UsagePillItems.Clear();
+        _countingCachePill = null;
         foreach (var field in UsagePillVisibleFields)
         {
             foreach (var item in BuildUsagePillItems(field))
             {
                 // Every segment but the first carries a divider on its left, so they read as one pill.
-                UsagePillItems.Add(item with { ShowLeadingDivider = UsagePillItems.Count > 0 });
+                item.ShowLeadingDivider = UsagePillItems.Count > 0;
+                UsagePillItems.Add(item);
             }
         }
 
+        _RunCacheClock();
         UnreportedWindowsNotice = _DescribeUnreportedWindows();
 
         OnPropertyChanged(nameof(HasUsagePillRegion));
@@ -1514,6 +1525,52 @@ public abstract partial class SessionPanelViewModel : ViewModelBase, IAsyncDispo
                 }
 
                 break;
+
+            // AC-2413: nothing while a turn runs, the clock of the previous one no longer holds then.
+            case UsagePillField.CacheTemperature when SessionStatus != SessionStatus.Busy
+                && _usage.CacheWarmth(DateTimeOffset.UtcNow, ContextTokens) is { } warmth:
+                _countingCachePill = warmth.IsWarm ? warmth.Pill : null;
+                yield return warmth.Pill;
+                break;
+        }
+    }
+
+    // AC-2413: the cache segment while it is shown and still warm, and the one clock per pane that counts it down.
+    private UsagePillItem? _countingCachePill;
+    private DispatcherTimer? _cacheClock;
+
+    private void _RunCacheClock()
+    {
+        if (_countingCachePill is null || _disposed)
+        {
+            _cacheClock?.Stop();
+            return;
+        }
+
+        if (_cacheClock is null)
+        {
+            _cacheClock = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+            _cacheClock.Tick += (_, _) => _TickCacheClock();
+        }
+
+        _cacheClock.Start();
+    }
+
+    // Writes into the segment on screen rather than rebuilding the list, which would close a tooltip under the pointer.
+    private void _TickCacheClock()
+    {
+        if (_countingCachePill is not { } pill || _usage.CacheWarmth(DateTimeOffset.UtcNow, ContextTokens) is not { } warmth)
+        {
+            _cacheClock?.Stop();
+            return;
+        }
+
+        pill.DisplayText = warmth.Pill.DisplayText;
+        pill.SeverityBrushKey = warmth.Pill.SeverityBrushKey;
+        pill.Tooltip = warmth.Pill.Tooltip;
+        if (!warmth.IsWarm)
+        {
+            _cacheClock?.Stop();
         }
     }
 
@@ -2081,6 +2138,11 @@ public abstract partial class SessionPanelViewModel : ViewModelBase, IAsyncDispo
         OnPropertyChanged(nameof(RequiresCloseConfirmation));
         OnPropertyChanged(nameof(RequestsAttention));
         OnPropertyChanged(nameof(RailSortKey));
+        if (UsagePillVisibleFields.Contains(UsagePillField.CacheTemperature))
+        {
+            RebuildUsagePillItems();
+        }
+
         DeliverHeldPrompt();
     }
 
@@ -2120,6 +2182,7 @@ public abstract partial class SessionPanelViewModel : ViewModelBase, IAsyncDispo
         }
 
         _disposed = true;
+        _cacheClock?.Stop();
         OnReadAloudInvalidated();
 
         if (_voicePlaybackQueue is not null && _playbackStoppedHandler is not null)

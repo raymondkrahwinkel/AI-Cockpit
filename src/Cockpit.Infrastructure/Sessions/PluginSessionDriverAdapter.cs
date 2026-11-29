@@ -904,6 +904,7 @@ internal sealed class PluginSessionDriverAdapter(IPluginSessionDriver inner, Plu
                     CacheReported = usage.CacheReported,
                     CacheCreation5mInputTokens = usage.CacheCreation5mInputTokens,
                     CacheCreation1hInputTokens = usage.CacheCreation1hInputTokens,
+                    CacheRequestStartedAt = usage.CacheRequestStartedAt,
                 }
                 : null,
             TotalCostUsd = turnCompleted.TotalCostUsd,

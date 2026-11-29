@@ -153,6 +153,59 @@ internal sealed class ClaudeSdkUsage
         static int _Delta(long now, long then) => (int)Math.Clamp(now - then, 0, int.MaxValue);
     }
 
+    // AC-2413: when the next main-conversation request was sent, and when the newest one that started was.
+    private DateTimeOffset? _requestSentAt;
+    private DateTimeOffset? _requestStartedAt;
+
+    // A message handed to an idle CLI; one queued behind a running turn starts no request yet.
+    public void ObserveUserMessageSent()
+    {
+        lock (_gate)
+        {
+            if (_requestStartedAt is null)
+            {
+                _requestSentAt ??= DateTimeOffset.UtcNow;
+            }
+        }
+    }
+
+    // The start of the turn's last request, null if it was not seen; the next turn begins from nothing.
+    public DateTimeOffset? TakeCacheRequestStart()
+    {
+        lock (_gate)
+        {
+            var startedAt = _requestStartedAt;
+            _requestSentAt = _requestStartedAt = null;
+            return startedAt;
+        }
+    }
+
+    // A tool result sends the next request and `message_start` confirms it went out. That event arrives later than
+    // the start, so it only commits the time noted before it.
+    private void _ObserveRequestStart(JsonElement root, string? type)
+    {
+        if (type is not ("user" or "stream_event")
+            || root.TryGetProperty("parent_tool_use_id", out var parent) && parent.ValueKind == JsonValueKind.String)
+        {
+            return;
+        }
+
+        lock (_gate)
+        {
+            if (type is "user")
+            {
+                _requestSentAt = DateTimeOffset.UtcNow;
+            }
+            else if (root.TryGetProperty("event", out var streamed) && streamed.ValueKind == JsonValueKind.Object
+                && streamed.TryGetProperty("type", out var kind) && kind.ValueKind == JsonValueKind.String
+                && kind.GetString() is "message_start")
+            {
+                _requestStartedAt = _requestSentAt;
+                _requestSentAt = null;
+            }
+        }
+    }
+
     // Folds one already-parsed stdout line in. Lines this class has no use for are ignored, so it can be handed
     // every line without the caller classifying first.
     public void Observe(JsonElement root)
@@ -165,6 +218,7 @@ internal sealed class ClaudeSdkUsage
         }
 
         _ObserveContextTokens(root, type.GetString());
+        _ObserveRequestStart(root, type.GetString());
         if (type.GetString() is not "rate_limit_event")
         {
             return;

@@ -51,6 +51,14 @@ public sealed record SessionUsageTotals(
     public int? CacheCreation5mInputTokens { get; init; }
     public int? CacheCreation1hInputTokens { get; init; }
 
+    // AC-2413: the TTL of the last cache write, 5 minutes or 1 hour; null until a provider reports that split, and
+    // after a write that used both, since one clock cannot show two expiries.
+    public TimeSpan? LastCacheTtl { get; init; }
+
+    // AC-2413: when the last model request that read or wrote the cache started; null if unknown. Kept here so a
+    // reconnect does not restart the clock.
+    public DateTimeOffset? CacheTouchedAt { get; init; }
+
     public int TotalTokens => InputTokens + OutputTokens + CacheReadInputTokens + CacheCreationInputTokens;
 
     // A pure-error session with no usage has nothing worth showing.
@@ -71,6 +79,15 @@ public sealed record SessionUsageTotals(
         CacheCreation1hInputTokens = usage?.CacheCreation1hInputTokens is { } oneHour
             ? (CacheCreation1hInputTokens ?? 0) + oneHour : CacheCreation1hInputTokens,
         LastTurn = usage,
+        LastCacheTtl = (usage?.CacheCreation5mInputTokens > 0, usage?.CacheCreation1hInputTokens > 0) switch
+        {
+            (true, true) => null,
+            (true, false) => TimeSpan.FromMinutes(5),
+            (false, true) => TimeSpan.FromHours(1),
+            _ => LastCacheTtl,
+        },
+        CacheTouchedAt = usage is { CacheReadInputTokens: > 0 } or { CacheCreationInputTokens: > 0 }
+            ? usage.CacheRequestStartedAt : CacheTouchedAt,
     };
 }
 
