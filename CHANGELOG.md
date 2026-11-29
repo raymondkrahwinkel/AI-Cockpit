@@ -54,6 +54,8 @@
 
 - AC-2351: A session whose MCP server (such as the Depot gateway) fails to connect now says so to the agent in its server instructions instead of silently having no tools. A connect that times out is logged and reported as "Connection timed out" instead of "Needs a sign-in", and the log records how long each server took to connect.
 
+- AC-2403: Swarm removal delivery stops when a peer confirms the pairing is invalid. Other removal failures and unreachable local HTTP MCP servers retry less often and log once per failure episode.
+
 - AC-2350: Options › Voice has a "Keep speech models loaded" option. When on, speech recognition and the voice load in the background after Cockpit starts and stay in memory, so the first dictation starts without waiting for the model. Off by default; it uses more memory.
 
 - AC-2333: Vault security fixes. A plugin that takes over another provider's id no longer gets that provider's stored token. Turning encryption off no longer leaves the vault's data readable in `cockpit.json.bak`. A revoke, closed or reopened vault, or ended session now also stops a run that was already approved but had not started yet, and an approval that arrives after a revoke no longer brings the permission back. "Revoke for this session" now also stops a project grant in that session, and the status bar shows every grant that still applies. Everything a vault command starts is ended when the command returns or times out, including children that outlived it; when Cockpit cannot contain a command that way, it does not start it. A failed revoke no longer crashes Cockpit; the row stays so you can try again.

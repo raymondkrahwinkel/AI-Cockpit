@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Net.Sockets;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Client;
@@ -32,6 +34,8 @@ internal sealed partial class McpToolProvider(
     : IMcpToolProvider, IMcpToolInvoker, ISingletonService
 {
     internal TimeSpan RemovedCallDrainTimeout { get; init; } = TimeSpan.FromMinutes(2);
+    internal TimeProvider Time { get; init; } = TimeProvider.System;
+    private readonly ConcurrentDictionary<string, LocalConnection> _localConnections = new();
     private readonly IMcpServerCatalog _catalog = catalog;
     private readonly IMcpOAuthCoordinator _oauthCoordinator = oauthCoordinator;
     private readonly SessionMcpMounts? _mounts = mounts;
@@ -243,6 +247,7 @@ internal sealed partial class McpToolProvider(
     // which one failed.
     private async Task<(ServerConnection? Connection, string? FailureReason)> _ConnectServerAsync(McpServerConfig server, string? sessionToken, CancellationToken cancellationToken, string? agentName = null, bool gateway = false, string? paneId = null)
     {
+        var callerToken = cancellationToken;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(gateway ? 15 : 60));
         cancellationToken = deadline.Token;
@@ -251,6 +256,8 @@ internal sealed partial class McpToolProvider(
         string? accessToken = null;
         var scopeChallenge = server.Auth == McpServerAuth.OAuth ? new InsufficientScopeObserver() : null;
         var signIn = new McpSignInStageRecorder();
+        var local = _LocalConnectionFor(server);
+        LocalConnection? lockedLocal = null;
 
         try
         {
@@ -267,6 +274,15 @@ internal sealed partial class McpToolProvider(
                 accessToken = access.AccessToken;
             }
 
+            if (local is not null)
+            {
+                await local.Gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+                lockedLocal = local;
+                if (local.Backoff.IsWaiting(Time))
+                {
+                    return (null, local.FailureReason);
+                }
+            }
             var transport = _BuildTransport(server, sessionToken, agentName, gateway, paneId, scopeChallenge, signIn);
             if (gateway)
             {
@@ -295,7 +311,25 @@ internal sealed partial class McpToolProvider(
             }
 
             connected = true;
+            if (local is not null)
+            {
+                local.Backoff = default;
+                local.FailureReason = null;
+            }
             return (new ServerConnection(client, [.. serverTools], server.Name, classes), null);
+        }
+        catch (Exception ex) when (lockedLocal is not null && !callerToken.IsCancellationRequested &&
+            !signIn.SignInRequired && scopeChallenge?.Seen != true &&
+            (NodeConnectionFailure.Find<SocketException>(ex) is not null ||
+                (cancellationToken.IsCancellationRequested && ex is OperationCanceledException)))
+        {
+            if (lockedLocal.Backoff.Failures == 0)
+            {
+                _logger.LogWarning(ex, "MCP server {Name} is unreachable; backing off connection attempts.", server.Name);
+            }
+            lockedLocal.Backoff = lockedLocal.Backoff.Failed(Time);
+            lockedLocal.FailureReason = cancellationToken.IsCancellationRequested ? "Connection timed out." : _ShortReason(ex);
+            return (null, lockedLocal.FailureReason);
         }
         catch (Exception ex) when (server.Auth == McpServerAuth.OAuth)
         {
@@ -313,8 +347,11 @@ internal sealed partial class McpToolProvider(
             else
             {
                 // A deadline or cancel used to log nothing and read as "needs a sign-in"; it is neither, so it is named.
-                _logger.LogWarning(ex, "MCP server {Name} could not be connected{Cause}; skipping its tools", server.Name,
-                    cancellationToken.IsCancellationRequested ? " (timed out or cancelled)" : string.Empty);
+                if (local is null || !cancellationToken.IsCancellationRequested)
+                {
+                    _logger.LogWarning(ex, "MCP server {Name} could not be connected{Cause}; skipping its tools", server.Name,
+                        cancellationToken.IsCancellationRequested ? " (timed out or cancelled)" : string.Empty);
+                }
                 if (cancellationToken.IsCancellationRequested)
                 {
                     return (null, "Connection timed out.");
@@ -325,11 +362,15 @@ internal sealed partial class McpToolProvider(
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "MCP server {Name} could not be connected — skipping its tools", server.Name);
+            if (local is null || !cancellationToken.IsCancellationRequested)
+            {
+                _logger.LogWarning(ex, "MCP server {Name} could not be connected — skipping its tools", server.Name);
+            }
             return (null, _ShortReason(ex));
         }
         finally
         {
+            lockedLocal?.Gate.Release();
             if (!connected && client is not null)
             {
                 try
@@ -342,6 +383,18 @@ internal sealed partial class McpToolProvider(
                 }
             }
         }
+    }
+
+    private LocalConnection? _LocalConnectionFor(McpServerConfig server) =>
+        server.Transport == McpTransport.Http && !server.CockpitHosted &&
+        Uri.TryCreate(server.Url, UriKind.Absolute, out var uri) && uri.IsLoopback
+            ? _localConnections.GetOrAdd(uri.GetLeftPart(UriPartial.Path), static _ => new()) : null;
+
+    private sealed class LocalConnection
+    {
+        public SemaphoreSlim Gate { get; } = new(1, 1);
+        public ConnectionBackoff Backoff { get; set; }
+        public string? FailureReason { get; set; }
     }
 
     // The operator-facing reason (AC-997): the exception's own message, one line, no stack trace — never
