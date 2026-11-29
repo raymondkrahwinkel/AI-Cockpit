@@ -11,43 +11,53 @@ internal static class WindowsPrivateAccess
     {
         using var identity = WindowsIdentity.GetCurrent();
         SecurityIdentifier owner = identity.User ?? throw new UnauthorizedAccessException("No Windows owner identity.");
+        InheritanceFlags inheritance = directory ? InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit : InheritanceFlags.None;
         FileSystemSecurity security = directory ? new DirectorySecurity() : new FileSecurity();
-        IdentityReference? existingOwner = directory
-            ? Directory.Exists(path) ? new DirectoryInfo(path).GetAccessControl(AccessControlSections.Owner).GetOwner(typeof(SecurityIdentifier)) : null
-            : new FileInfo(path).GetAccessControl(AccessControlSections.Owner).GetOwner(typeof(SecurityIdentifier));
-        if (!owner.Equals(existingOwner))
+        security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        security.AddAccessRule(new FileSystemAccessRule(owner, FileSystemRights.FullControl, inheritance,
+            PropagationFlags.None, AccessControlType.Allow));
+        if (create && !Directory.Exists(path))
+        {
+            security.SetOwner(owner);
+            new DirectoryInfo(path).Create((DirectorySecurity)security);
+        }
+
+        // AC-2401: writing a directory ACL re-propagates it over the whole tree (seconds on the state root), so only a wrong one is written.
+        FileSystemSecurity actual = _Read(path, directory);
+        if (_IsPrivate(actual, owner, inheritance))
+        {
+            return;
+        }
+
+        if (!owner.Equals(actual.GetOwner(typeof(SecurityIdentifier))))
         {
             security.SetOwner(owner);
         }
-        security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
-        security.AddAccessRule(new FileSystemAccessRule(owner, FileSystemRights.FullControl,
-            directory ? InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit : InheritanceFlags.None,
-            PropagationFlags.None, AccessControlType.Allow));
-        FileSystemSecurity actual;
+
         if (directory)
         {
-            var info = new DirectoryInfo(path);
-            if (create)
-            {
-                info.Create((DirectorySecurity)security);
-            }
-
-            info.SetAccessControl((DirectorySecurity)security);
-            actual = info.GetAccessControl(AccessControlSections.Access | AccessControlSections.Owner);
+            new DirectoryInfo(path).SetAccessControl((DirectorySecurity)security);
         }
         else
         {
-            var info = new FileInfo(path);
-            info.SetAccessControl((FileSecurity)security);
-            actual = info.GetAccessControl(AccessControlSections.Access | AccessControlSections.Owner);
+            new FileInfo(path).SetAccessControl((FileSecurity)security);
         }
 
-        AuthorizationRuleCollection rules = actual.GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier));
-        if (!actual.AreAccessRulesProtected || !owner.Equals(actual.GetOwner(typeof(SecurityIdentifier))) || rules.Count != 1
-            || rules[0] is not FileSystemAccessRule rule || rule.IsInherited || !owner.Equals(rule.IdentityReference)
-            || rule.AccessControlType != AccessControlType.Allow || rule.FileSystemRights != FileSystemRights.FullControl)
+        if (!_IsPrivate(_Read(path, directory), owner, inheritance))
         {
             throw new UnauthorizedAccessException("Private storage ACL verification failed.");
         }
+    }
+
+    private static FileSystemSecurity _Read(string path, bool directory) => directory
+        ? new DirectoryInfo(path).GetAccessControl(AccessControlSections.Access | AccessControlSections.Owner)
+        : new FileInfo(path).GetAccessControl(AccessControlSections.Access | AccessControlSections.Owner);
+
+    private static bool _IsPrivate(FileSystemSecurity security, SecurityIdentifier owner, InheritanceFlags inheritance)
+    {
+        AuthorizationRuleCollection rules = security.GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier));
+        return security.AreAccessRulesProtected && owner.Equals(security.GetOwner(typeof(SecurityIdentifier))) && rules.Count == 1
+            && rules[0] is FileSystemAccessRule { IsInherited: false, AccessControlType: AccessControlType.Allow, FileSystemRights: FileSystemRights.FullControl } rule
+            && owner.Equals(rule.IdentityReference) && rule.InheritanceFlags == inheritance && rule.PropagationFlags == PropagationFlags.None;
     }
 }
