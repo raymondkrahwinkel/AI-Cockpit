@@ -1426,13 +1426,11 @@ internal class PluginBackendHost(
     public async Task<PluginWorktreeInfo?> CreateRunWorktreeAsync(string repositoryDirectory, string? label, string? baseRef, CancellationToken cancellationToken)
     {
         if (services.GetService<IWorktreeManager>() is not { } worktrees
-            || string.IsNullOrWhiteSpace(repositoryDirectory)
-            || await worktrees.DetectRepositoryAsync(repositoryDirectory, cancellationToken).ConfigureAwait(false) is null)
+            || await worktrees.CreateForRunAsync(repositoryDirectory, label, baseRef, cancellationToken).ConfigureAwait(false) is not { } worktree)
         {
             return null;
         }
 
-        var worktree = await worktrees.CreateForSessionAsync(Guid.NewGuid().ToString("N"), label, repositoryDirectory, baseRef: baseRef, cancellationToken: cancellationToken).ConfigureAwait(false);
         return new PluginWorktreeInfo(worktree.Path, worktree.Branch);
     }
 
