@@ -13,12 +13,14 @@ using Cockpit.Core.Abstractions.Shell;
 using Cockpit.Core.Abstractions.WorkingPaths;
 using Cockpit.Core.Abstractions.Worktrees;
 using Cockpit.Core.Mcp;
+using Cockpit.Core.ModelIntelligence;
 using Cockpit.Core.Profiles;
 using Cockpit.Core.Projects;
 using Cockpit.Core.Provisioning;
 using Cockpit.Core.Sessions;
 using Cockpit.Core.WorkingPaths;
 using Cockpit.Core.Worktrees;
+using Cockpit.Infrastructure.ModelIntelligence;
 using Cockpit.Plugins.Abstractions.Sessions;
 
 namespace Cockpit.App.ViewModels;
@@ -32,6 +34,11 @@ public partial class NewSessionDialogViewModel : ViewModelBase
     private readonly ISessionProfileStore? _profileStore;
     private readonly IMcpServerCatalog? _mcpServerCatalog;
     private readonly IMcpToolTokenEstimator? _tokenEstimator;
+
+    // AC-2411: the public model facts a plugin model's context window is read from; empty until loaded, or for good
+    // when there is no source — then a plugin profile's window is unknown and no prefix warning shows.
+    private readonly IModelIntelligence? _modelIntelligence;
+    private IReadOnlyDictionary<string, ModelSnapshot> _modelSnapshots = new Dictionary<string, ModelSnapshot>();
     private readonly IMcpOAuthCoordinator? _oauthCoordinator;
     private CancellationTokenSource? _tokenEstimateCts;
     private readonly IWorkingPathHistoryStore? _workingPathStore;
@@ -582,8 +589,12 @@ public partial class NewSessionDialogViewModel : ViewModelBase
         ISessionLoginFlows? loginFlows = null,
         IShellAccessSwitch? shellAccessSwitch = null,
         IOrgPolicy? orgPolicy = null,
-        ISessionRoleCatalog? roles = null)
+        ISessionRoleCatalog? roles = null,
+        IModelIntelligence? modelIntelligence = null)
     {
+        _modelIntelligence = modelIntelligence;
+        PluginTtyOptions.CollectionChanged += _OnLaunchOptionsChanged;
+        SdkLaunchOptions.CollectionChanged += _OnLaunchOptionsChanged;
         _orgPolicyReader = orgPolicy;
         _roles = roles;
         _shellAccessSwitch = shellAccessSwitch;
@@ -619,6 +630,7 @@ public partial class NewSessionDialogViewModel : ViewModelBase
 
         _orgPolicy = _orgPolicyReader is null ? null : await _orgPolicyReader.ReadAsync();
         OnPropertyChanged(nameof(OrgPolicy));
+        _ = _LoadModelSnapshotsAsync();
         var profiles = await _profileStore.LoadAsync();
         Profiles.Clear();
         foreach (var profile in profiles)
@@ -717,7 +729,7 @@ public partial class NewSessionDialogViewModel : ViewModelBase
 
         OnPropertyChanged(nameof(HasMcpServers));
         OnPropertyChanged(nameof(HasMcpTokenSummary));
-        OnPropertyChanged(nameof(McpToolTokenSummary));
+        _NotifyMcpTokenSummary();
 
         // AC-355: a storage-only read (no network, no browser — see IMcpOAuthCoordinator.GetStateAsync), so unlike
         // the tool-token estimate below it is awaited here rather than backgrounded: the checklist rebuild this sits
@@ -900,7 +912,7 @@ public partial class NewSessionDialogViewModel : ViewModelBase
             or nameof(McpServerSelectionItemViewModel.TokenEstimate)
             or nameof(McpServerSelectionItemViewModel.IsEstimatingTokens))
         {
-            OnPropertyChanged(nameof(McpToolTokenSummary));
+            _NotifyMcpTokenSummary();
         }
 
         // The AC-355 hint names only the *ticked* servers that need a sign-in, so unticking one drops it from the
@@ -916,8 +928,71 @@ public partial class NewSessionDialogViewModel : ViewModelBase
     // The AC-134 pre-flight summary line for the ticked MCP servers; shown only once there are servers and an estimator to compute it.
     public bool HasMcpTokenSummary => _tokenEstimator is not null && McpServers.Count > 0;
 
-    // The rolled-up tool-token estimate for the ticked MCP servers (AC-134), labelled as a tools-only estimate.
-    public string McpToolTokenSummary => McpTokenEstimation.SummaryLabel(McpServers);
+    // The rolled-up tool-token estimate for the ticked MCP servers (AC-134), saying whether this profile's route
+    // sends those schemas every turn or loads them on demand (AC-2411).
+    public string McpToolTokenSummary => McpTokenEstimation.SummaryLabel(McpServers, _McpToolsOnDemandAlways());
+
+    // AC-2411: the preloaded schemas take more than a tenth of the chosen model's context window. An unknown window
+    // (a plugin model the public catalogue does not list) warns about nothing rather than guess.
+    public bool ShowMcpPrefixWarning =>
+        HasMcpTokenSummary
+        && _McpContextWindow() is > 0 and var window
+        && McpTokenEstimation.PreloadTokens(McpServers, _McpToolsOnDemandAlways()) > window / 10;
+
+    public string McpPrefixWarningText => "Large tool prefix: deselect servers you don't need";
+
+    // Claude does its own tool search, and the gateway always puts Codex on its search fallback — the same two
+    // client checks `SessionMcpGatewayHost` makes, read here off the provider id instead of the MCP client name.
+    private bool _McpToolsOnDemandAlways() =>
+        SelectedProfile?.ProviderConfig is PluginProviderConfig plugin
+        && (plugin.ProviderId.Contains("claude", StringComparison.OrdinalIgnoreCase)
+            || plugin.ProviderId.Contains("codex", StringComparison.OrdinalIgnoreCase));
+
+    // A local profile's window is its own setting; a plugin profile's is the public figure for its "model" start option.
+    private long? _McpContextWindow() => SelectedProfile?.ProviderConfig switch
+    {
+        OllamaConfig ollama => ollama.ContextTokens,
+        LmStudioConfig lmStudio => lmStudio.ContextTokens,
+        PluginProviderConfig => ModelPictureReader.Match(
+            (IsTty ? PluginTtyOptions : SdkLaunchOptions).FirstOrDefault(option => option.Key == "model")?.Value,
+            _modelSnapshots).Snapshot?.ContextTokens,
+        _ => null,
+    };
+
+    private void _NotifyMcpTokenSummary()
+    {
+        OnPropertyChanged(nameof(McpToolTokenSummary));
+        OnPropertyChanged(nameof(ShowMcpPrefixWarning));
+    }
+
+    private async Task _LoadModelSnapshotsAsync()
+    {
+        if (_modelIntelligence is null)
+        {
+            return;
+        }
+
+        try
+        {
+            _modelSnapshots = (await _modelIntelligence.GetSnapshotsAsync()).ToDictionary(snapshot => snapshot.Id, StringComparer.Ordinal);
+            _NotifyMcpTokenSummary();
+        }
+        catch (Exception)
+        {
+            // No catalogue means an unknown window for plugin models: no warning, nothing to surface.
+        }
+    }
+
+    // A different model (or the option rows rebuilt for another profile or kind) can change the window.
+    private void _OnLaunchOptionsChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
+    {
+        foreach (var option in e.NewItems?.OfType<PluginTtyOptionSelectionViewModel>() ?? [])
+        {
+            option.PropertyChanged += (_, _) => _NotifyMcpTokenSummary();
+        }
+
+        _NotifyMcpTokenSummary();
+    }
 
     // Re-enumerates every MCP server's tools and refreshes the estimate (AC-134) — for when a server's toolset has changed since it was last counted.
     [RelayCommand]
@@ -1102,6 +1177,7 @@ public partial class NewSessionDialogViewModel : ViewModelBase
         OnPropertyChanged(nameof(ShowResumeOptions));
         OnPropertyChanged(nameof(SelectedProviderLabel));
         OnPropertyChanged(nameof(ShowWorktreeIsolation));
+        _NotifyMcpTokenSummary();
 
         _RefreshPluginTtyOptions(value);
         _RefreshSdkLaunchOptions(value);
@@ -1329,6 +1405,7 @@ public partial class NewSessionDialogViewModel : ViewModelBase
         // Kind drives the start gate (TTY needs no login) and the login hint (SDK-only), so both re-evaluate.
         OnPropertyChanged(nameof(CanStart));
         OnPropertyChanged(nameof(ShowLoginHint));
+        _NotifyMcpTokenSummary();
         ConfirmCommand.NotifyCanExecuteChanged();
 
         // The newly active kind may not have had its live options fetched yet (they are fetched per active kind).
