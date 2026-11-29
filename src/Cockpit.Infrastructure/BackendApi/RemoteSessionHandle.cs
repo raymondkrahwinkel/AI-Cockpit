@@ -347,7 +347,7 @@ public sealed class RemoteSessionHandle : ISessionHandle, ISessionControl, ISess
     public Task SetAutoApproveToolsAsync(bool autoApprove) =>
         _Unsupported("The API does not expose remote auto-approval.");
 
-    public Task CompactContextAsync() =>
+    public Task CompactContextAsync(string? focus = null) =>
         _Unsupported("The API does not expose remote context compaction.");
 
     public async Task RespondToPermissionAsync(string toolUseId, bool allow, string? answersJson)

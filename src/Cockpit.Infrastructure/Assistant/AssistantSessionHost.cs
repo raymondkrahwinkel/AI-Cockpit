@@ -1072,7 +1072,7 @@ public sealed class AssistantSessionHost : IAssistantSessionHost, ISingletonServ
 
             try
             {
-                if (await session.CompactContextAsync().ConfigureAwait(true))
+                if (await session.CompactContextAsync(AssistantSystemPrompt.CompactionFocus).ConfigureAwait(true))
                 {
                     // AC-638's divider, for the case that keeps the conversation. A compaction is otherwise invisible
                     // here — the provider reports it as a system line the transcript does not render — so the

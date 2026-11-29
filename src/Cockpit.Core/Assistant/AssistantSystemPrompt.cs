@@ -56,6 +56,10 @@ public static class AssistantSystemPrompt
         "now, using the template's headings (" + NoteStateHeadings + "). Anything that arrived with this message goes " +
         "under Open tasks. Then end your turn: do nothing else and add no reply.";
 
+    // AC-2420: what the summary of the assistant's own compaction has to keep.
+    public const string CompactionFocus =
+        "Keep: running sessions and watches, open questions, today's decisions and standing operator rules, unfinished work.";
+
     // The default instruction; the operator can replace it per profile, the same way every other profile-level system prompt is overridable.
     public static readonly string Default =
         "Use local_summarize for bounded reading and summarizing large inputs, log analysis, draft comments from " +

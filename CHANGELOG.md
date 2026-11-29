@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- AC-2420: A compaction can now say what its summary has to keep. Claude profiles have an optional "Compact focus" field: both Compact buttons send it along (empty compacts as before). When the assistant compacts its own conversation it always asks to keep running sessions and watches, open questions, today's decisions and standing operator rules, and unfinished work (Claude plugin 0.39.0, Plugin SDK 3.105.0).
+
 - AC-2407: The session usage tooltip shows the 5-minute and 1-hour cache-write token counts that Claude reports in SDK and terminal sessions (Claude plugin 0.38.0, Plugin SDK 3.104.0).
 
 - AC-2411: The MCP line in New session now says what the tool schemas cost on the chosen provider. Claude and Codex load them on demand ("~3.2k tokens of tool schemas — loaded on demand (tool search)"). Local models count the always-mounted cockpit tools too, like the driver does: up to 30 tools everything goes with every turn, above that only the always-mounted and coding tools do and the rest sits behind tool search. When that per-turn part takes more than a tenth of the local model's context window, an amber hint says "Large tool prefix: deselect servers you don't need". Other providers, or a count that is still running or unknown, keep the neutral "tools only" wording and no hint.

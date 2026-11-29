@@ -2288,7 +2288,7 @@ public partial class SessionViewModel : SessionPanelViewModel, ITransientService
     // AC-664: asks the provider to summarise this conversation and carry on in it. Reports whether the ask went out,
     // not whether the context shrank — only the provider's next usage reading says that. Marked busy because this is
     // a real turn like any other (`_StartTurnAsync`), and the turn-completed event clears it the same way.
-    public async Task<bool> CompactContextAsync()
+    public async Task<bool> CompactContextAsync(string? focus = null)
     {
         if (!_control.IsRunning || TurnsHeldBecause is not null || !Capabilities.SupportsContextCompaction)
         {
@@ -2299,7 +2299,7 @@ public partial class SessionViewModel : SessionPanelViewModel, ITransientService
 
         try
         {
-            await _control.CompactContextAsync();
+            await _control.CompactContextAsync(focus);
             return true;
         }
         catch (Exception ex)
@@ -2318,7 +2318,7 @@ public partial class SessionViewModel : SessionPanelViewModel, ITransientService
     private async Task CompactAsync()
     {
         // AC-2414: a compaction leaves nothing else in the transcript. The Assistant writes its own divider.
-        if (await CompactContextAsync())
+        if (await CompactContextAsync(_profile?.CompactFocus))
         {
             Transcript.Add(new TranscriptEntryViewModel(TranscriptEntryKind.Divider, "Compacting the context — earlier messages become a summary"));
         }
