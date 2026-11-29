@@ -25,12 +25,15 @@ public sealed class SchedulesPlugin : ICockpitPlugin
 
     public void Initialize(ICockpitHost host)
     {
+        var time = Environment.GetEnvironmentVariable("COCKPIT_SCHEDULES_JOURNEY_CLOCK") is { Length: > 0 } clockFile
+            ? new JourneyClock(clockFile)
+            : TimeProvider.System;
         var settings = new SchedulesSettings(host.Storage);
         var delivery = new TaskDelivery(host);
-        var agentPrompt = new AgentPromptAction(host, delivery, AgentPromptAction.ConsentWait);
+        var agentPrompt = new AgentPromptAction(host, delivery, AgentPromptAction.ConsentWait, time);
         var tasks = new TaskStore(host.Storage);
-        var runs = new RunStore(host.Cache, TimeProvider.System, run => SchedulesChannelHandlers.Publish(host, run));
-        var reminders = new ReminderService(host, host.Storage, delivery, TimeProvider.System,
+        var runs = new RunStore(host.Cache, time, run => SchedulesChannelHandlers.Publish(host, run));
+        var reminders = new ReminderService(host, host.Storage, delivery, time,
             due => host.Channel.Publish(SchedulesChannel.RemindersDue, System.Text.Json.JsonSerializer.SerializeToElement(due, SchedulesChannel.Json)));
         host.AddNotificationSource(key => Task.FromResult(reminders.Recheck(key)));
         _engine = new ScheduleEngine(
@@ -44,7 +47,7 @@ public sealed class SchedulesPlugin : ICockpitPlugin
                 ? agentPrompt.RunAsync(task, cancellationToken)
                 : delivery.DeliverAsync(task, task.Action.Text, cancellationToken),
             () => settings.MaxConcurrentRuns,
-            TimeProvider.System,
+            time,
             reminders.TickAsync);
 
         host.AddHealthSection(_engine.Health);
@@ -54,7 +57,7 @@ public sealed class SchedulesPlugin : ICockpitPlugin
         _ = host.AddMcpEndpoint(ScheduleMcpTools.EndpointName, new ScheduleMcpTools(host, tasks, runs, _engine, agentPrompt, delivery, reminders));
 
         // AC-1546: the screen's operations, over the channel the UI part (or a remote one) talks to.
-        _handlers = new SchedulesChannelHandlers(host, tasks, runs, _engine, agentPrompt, delivery, settings, TimeProvider.System, reminders).Register();
+        _handlers = new SchedulesChannelHandlers(host, tasks, runs, _engine, agentPrompt, delivery, settings, time, reminders).Register();
     }
 
     public void Dispose()
@@ -65,5 +68,13 @@ public sealed class SchedulesPlugin : ICockpitPlugin
         }
 
         _engine?.Dispose();
+    }
+
+    // The journey publishes the slot after closing its windows. Engine ticks still use real time.
+    private sealed class JourneyClock(string path) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => File.Exists(path)
+            ? new DateTimeOffset(File.GetLastWriteTimeUtc(path))
+            : TimeProvider.System.GetUtcNow();
     }
 }
