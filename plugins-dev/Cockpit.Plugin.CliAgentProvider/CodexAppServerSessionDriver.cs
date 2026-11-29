@@ -451,7 +451,6 @@ internal sealed class CodexAppServerSessionDriver : IPluginSessionDriver
                 // A new turn clears leftover usage so one that reports no tokenUsage carries none, rather than
                 // double-counting the previous turn's totals. Same reason for resetting the text accumulator
                 // (AC-126): a pure tool-use turn must not inherit the previous turn's answer as its Result.
-                _turnUsage = null;
                 _turnText.Clear();
                 if (_TryGetNestedString(notification.Params, "turn", "id", out var turnId))
                 {
