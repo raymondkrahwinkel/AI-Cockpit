@@ -32,8 +32,6 @@ UNIT = "cases"
 NEW_PROJECT_CEILING = 10
 # Desktop 10 plus server 10 (AC-1612 §3). One row until the journey files say which product they cover.
 HARD_CEILINGS = {"tests/Cockpit.Journeys": 20}
-# AC-2404 splits RemoteAdmin without expanding its coverage. Applies only while main carries the old ceiling.
-APPROVED_CEILING_INCREASES = {"tests/Cockpit.Journeys": (8, 11)}
 TEST_ATTRIBUTE = re.compile(r"\[\w*(?:Fact|Theory)\b")
 INLINE_DATA = re.compile(r"\bInlineData\b")
 HEADER = (
@@ -120,11 +118,7 @@ def compare(current, ceilings, main):
         on_main = main.get(project)
         if on_main is None and ceiling > NEW_PROJECT_CEILING:
             problems.append(f"{project}: a new project starts at a ceiling of at most {NEW_PROJECT_CEILING}, not {ceiling}.")
-        elif (
-            on_main is not None
-            and ceiling > on_main
-            and APPROVED_CEILING_INCREASES.get(project) != (on_main, ceiling)
-        ):
+        elif on_main is not None and ceiling > on_main:
             problems.append(f"{project}: ceiling {ceiling}, origin/main has {on_main}. A ceiling only goes down.")
         hard = HARD_CEILINGS.get(project)
         if hard is not None and ceiling > hard and (on_main is None or ceiling > on_main):

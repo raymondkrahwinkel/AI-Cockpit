@@ -57,23 +57,7 @@ public sealed class RemoteAdminJourney
 
     private const string SharedName = "journey-shared";
 
-    [Fact]
-    public Task ARemotePlugin_SurvivesRestart_ThenUpdatesAfterItsSessionsClose() =>
-        _RunAsync(Scenario.PluginLifecycle);
-
-    [Fact]
-    public Task RemoteProfilesAndPlugins_ReopenWithSettingsAndSecretsOnTheServer() =>
-        _RunAsync(Scenario.Settings);
-
-    [Fact]
-    public Task RemoteDepot_SignsInAndRelaysFiles_AndSuppliesTheServerAssistantBrain() =>
-        _RunAsync(Scenario.Depot);
-
-    [Fact]
-    public Task AnAdminKey_IssuesAKeyThatConnects_RevokesIt_AndLiftsALockout_EachInTheAuditUnderItsOwnLabel() =>
-        _RunAsync(Scenario.KeysAndProjects);
-
-    private enum Scenario
+    public enum Scenario
     {
         PluginLifecycle,
         Settings,
@@ -81,7 +65,20 @@ public sealed class RemoteAdminJourney
         KeysAndProjects,
     }
 
-    private static async Task _RunAsync(Scenario scenario)
+    public sealed class Scenarios : TheoryData<Scenario>
+    {
+        public Scenarios()
+        {
+            Add(Scenario.PluginLifecycle);
+            Add(Scenario.Settings);
+            Add(Scenario.Depot);
+            Add(Scenario.KeysAndProjects);
+        }
+    }
+
+    [Theory]
+    [ClassData(typeof(Scenarios))]
+    public async Task RemoteAdministration_CompletesWorkflow(Scenario scenario)
     {
         var root = Directory.CreateTempSubdirectory("journey-admin-").FullName;
         var stateRoot = Path.Combine(root, "state");
