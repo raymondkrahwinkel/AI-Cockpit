@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- AC-2413: The usage pill can show how long a session's prompt cache stays warm: "cache warm 2:10" counting down from 5 minutes or 1 hour, amber in the last minute, then "cache cold". The tooltip says what the next turn then re-writes to the cache. Only for providers that report that lifetime (Claude, SDK and terminal sessions), and nothing while a turn runs. Turn it on under Options, "Cache warmth (time left)" in the usage pill section (off by default).
+- AC-2413: The usage pill can show how long a session's prompt cache stays warm: "cache warm 2:10" counting down from 5 minutes or 1 hour since the last model request started, amber in the last minute, then "cache cold". The tooltip says what the next turn then re-writes to the cache. Only for providers that report that lifetime (Claude, SDK and terminal sessions), and nothing while a turn runs, when that start is unknown, or after a write that used both lifetimes. Turn it on under Options, "Cache warmth (time left)" in the usage pill section (off by default; Claude plugin 0.39.0, Plugin SDK 3.105.0).
 
 - AC-2407: The session usage tooltip shows the 5-minute and 1-hour cache-write token counts that Claude reports in SDK and terminal sessions (Claude plugin 0.38.0, Plugin SDK 3.104.0).
 

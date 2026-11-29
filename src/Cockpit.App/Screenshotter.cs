@@ -4194,7 +4194,7 @@ internal static partial class Screenshotter
             cockpit: cockpit);
     }
 
-    // AC-2413: the cache pill's states side by side, each from totals whose last turn ended that long ago.
+    // AC-2413: the cache pill's states side by side, each from totals whose last request started that long ago.
     private static Window _UsagePillCacheWarmth()
     {
         var rows = new StackPanel { Spacing = 12, Margin = new Thickness(16) };
@@ -4212,11 +4212,12 @@ internal static partial class Screenshotter
             {
                 CacheCreation5mInputTokens = oneHour ? 0 : 6_000,
                 CacheCreation1hInputTokens = oneHour ? 6_000 : 0,
+                CacheRequestStartedAt = DateTimeOffset.UtcNow.AddSeconds(-secondsAgo),
             };
             var session = new SessionViewModel { UsagePillVisibleFields = [Cockpit.Core.UsagePill.UsagePillField.Context, Cockpit.Core.UsagePill.UsagePillField.CacheTemperature] };
             session.ContextUsedPercent = 37;
             session.ReportContextTokens(148_000);
-            session.ShowUsageTotals(Cockpit.Core.Abstractions.Sessions.SessionUsageTotals.None.Add(turn, null, DateTimeOffset.UtcNow.AddSeconds(-secondsAgo)));
+            session.ShowUsageTotals(Cockpit.Core.Abstractions.Sessions.SessionUsageTotals.None.Add(turn, null));
 
             var pill = session.UsagePillItems[^1];
             var row = new StackPanel { Orientation = Avalonia.Layout.Orientation.Horizontal, Spacing = 12 };

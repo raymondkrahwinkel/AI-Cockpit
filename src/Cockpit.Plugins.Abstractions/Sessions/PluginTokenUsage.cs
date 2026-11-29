@@ -36,4 +36,10 @@ public sealed record PluginTokenUsage(
 
     /// <summary>Tokens written with a one-hour lifetime, or null if unreported.</summary>
     public int? CacheCreation1hInputTokens { get; init; }
+
+    /// <summary>
+    /// When the last model request that read or wrote the cache started, which is where its lifetime counts from;
+    /// null if unknown. Never the time the turn ended.
+    /// </summary>
+    public DateTimeOffset? CacheRequestStartedAt { get; init; }
 }

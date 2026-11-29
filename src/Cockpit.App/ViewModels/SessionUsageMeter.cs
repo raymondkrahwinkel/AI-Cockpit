@@ -26,8 +26,7 @@ internal sealed class SessionUsageMeter
     // True once anything worth showing has accrued, so a pure-error session with no usage keeps the meter hidden.
     public bool HasData => Totals.HasData;
 
-    public void Add(TokenUsage? usage, double? costUsd, DateTimeOffset? endedAt = null) =>
-        Totals = Totals.Add(usage, costUsd, endedAt);
+    public void Add(TokenUsage? usage, double? costUsd) => Totals = Totals.Add(usage, costUsd);
 
     // Back to zero for a conversation that starts over in the same pane (AC-564's context clear).
     public void Reset() => Totals = SessionUsageTotals.None;
@@ -66,7 +65,7 @@ internal sealed class SessionUsageMeter
             : "CockpitTextSecondaryBrush",
         CacheHitLine);
 
-    // AC-2413: how long the prompt cache stays warm; null while no TTL is known. The multipliers are Anthropic's
+    // AC-2413: how long the prompt cache stays warm; null while the TTL or the start it counts from is unknown. The multipliers are Anthropic's
     // cache-write prices, the only provider that reports a TTL.
     public (UsagePillItem Pill, bool IsWarm)? CacheWarmth(DateTimeOffset now, long? contextTokens)
     {

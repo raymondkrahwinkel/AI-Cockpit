@@ -51,10 +51,12 @@ public sealed record SessionUsageTotals(
     public int? CacheCreation5mInputTokens { get; init; }
     public int? CacheCreation1hInputTokens { get; init; }
 
-    // AC-2413: the TTL of the last cache write, 5 minutes or 1 hour; null until a provider reports that split.
+    // AC-2413: the TTL of the last cache write, 5 minutes or 1 hour; null until a provider reports that split, and
+    // after a write that used both, since one clock cannot show two expiries.
     public TimeSpan? LastCacheTtl { get; init; }
 
-    // AC-2413: when the last turn that read or wrote the cache ended. Kept here so a reconnect does not restart it.
+    // AC-2413: when the last model request that read or wrote the cache started; null if unknown. Kept here so a
+    // reconnect does not restart the clock.
     public DateTimeOffset? CacheTouchedAt { get; init; }
 
     public int TotalTokens => InputTokens + OutputTokens + CacheReadInputTokens + CacheCreationInputTokens;
@@ -63,7 +65,7 @@ public sealed record SessionUsageTotals(
     public bool HasData => TotalTokens > 0 || TotalCostUsd > 0;
 
     // A turn without usage (an error result) adds nothing but still counts as a turn.
-    public SessionUsageTotals Add(TokenUsage? usage, double? costUsd, DateTimeOffset? endedAt = null) => new(
+    public SessionUsageTotals Add(TokenUsage? usage, double? costUsd) => new(
         InputTokens + (usage?.InputTokens ?? 0),
         OutputTokens + (usage?.OutputTokens ?? 0),
         CacheReadInputTokens + (usage?.CacheReadInputTokens ?? 0),
@@ -77,10 +79,15 @@ public sealed record SessionUsageTotals(
         CacheCreation1hInputTokens = usage?.CacheCreation1hInputTokens is { } oneHour
             ? (CacheCreation1hInputTokens ?? 0) + oneHour : CacheCreation1hInputTokens,
         LastTurn = usage,
-        LastCacheTtl = usage?.CacheCreation1hInputTokens > 0 ? TimeSpan.FromHours(1)
-            : usage?.CacheCreation5mInputTokens > 0 ? TimeSpan.FromMinutes(5) : LastCacheTtl,
+        LastCacheTtl = (usage?.CacheCreation5mInputTokens > 0, usage?.CacheCreation1hInputTokens > 0) switch
+        {
+            (true, true) => null,
+            (true, false) => TimeSpan.FromMinutes(5),
+            (false, true) => TimeSpan.FromHours(1),
+            _ => LastCacheTtl,
+        },
         CacheTouchedAt = usage is { CacheReadInputTokens: > 0 } or { CacheCreationInputTokens: > 0 }
-            ? endedAt ?? CacheTouchedAt : CacheTouchedAt,
+            ? usage.CacheRequestStartedAt : CacheTouchedAt,
     };
 }
 

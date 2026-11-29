@@ -1,5 +1,4 @@
 using System.Text;
-using System.Text.Json;
 using Avalonia.Threading;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Logging;
@@ -165,6 +164,7 @@ public partial class TtyViewModel : SessionPanelViewModel, ITransientService
     private int _pendingTurnCacheCreationTokens;
     private int? _pendingTurnCacheCreation5mTokens;
     private int? _pendingTurnCacheCreation1hTokens;
+    private DateTimeOffset? _pendingTurnCacheRequestStartedAt;
     private bool _pendingTurnCacheReported;
 
     // Parameterless constructor for the Avalonia previewer/Screenshotter design-time context.
@@ -699,6 +699,11 @@ public partial class TtyViewModel : SessionPanelViewModel, ITransientService
                             _pendingTurnCacheCreation1hTokens = (_pendingTurnCacheCreation1hTokens ?? 0) + oneHour;
                         }
                         _pendingTurnCacheReported |= usage.CacheReported;
+                        // AC-2413: the newest request that touched the cache decides, an unknown start included.
+                        if (usage.CacheReadInputTokens > 0 || usage.CacheCreationInputTokens > 0)
+                        {
+                            _pendingTurnCacheRequestStartedAt = usage.CacheRequestStartedAt;
+                        }
                         // AC-2414: one transcript usage line is one model request, so it is what the context holds now.
                         if ((long)usage.InputTokens + usage.CacheReadInputTokens + usage.CacheCreationInputTokens is var prompt and > 0)
                         {
@@ -709,7 +714,7 @@ public partial class TtyViewModel : SessionPanelViewModel, ITransientService
                     // AC-1013: RawLine is null for the reader's synthetic keep-alive readings (a background sub-agent's
                     if (reading.Activity == SessionActivity.TurnComplete && reading.RawLine is not null)
                     {
-                        _AccumulateTurnUsage(_LineTime(reading.RawLine));
+                        _AccumulateTurnUsage();
                     }
                 });
             }
@@ -795,7 +800,7 @@ public partial class TtyViewModel : SessionPanelViewModel, ITransientService
     }
 
     // AC-1013: Folds the tokens accumulated since the previous turn into the session meter (AC-398) and...
-    private void _AccumulateTurnUsage(DateTimeOffset? endedAt = null)
+    private void _AccumulateTurnUsage()
     {
         var usage = new TokenUsage(
             _pendingTurnInputTokens, _pendingTurnOutputTokens, _pendingTurnCacheReadTokens, _pendingTurnCacheCreationTokens)
@@ -803,6 +808,7 @@ public partial class TtyViewModel : SessionPanelViewModel, ITransientService
             CacheReported = _pendingTurnCacheReported,
             CacheCreation5mInputTokens = _pendingTurnCacheCreation5mTokens,
             CacheCreation1hInputTokens = _pendingTurnCacheCreation1hTokens,
+            CacheRequestStartedAt = _pendingTurnCacheRequestStartedAt,
         };
         _pendingTurnCacheReported = false;
         _pendingTurnInputTokens = 0;
@@ -811,35 +817,13 @@ public partial class TtyViewModel : SessionPanelViewModel, ITransientService
         _pendingTurnCacheCreationTokens = 0;
         _pendingTurnCacheCreation5mTokens = null;
         _pendingTurnCacheCreation1hTokens = null;
+        _pendingTurnCacheRequestStartedAt = null;
 
-        _usage.Add(usage, costUsd: null, endedAt);
+        _usage.Add(usage, costUsd: null);
         HasUsage = _usage.HasData;
         UsageSummary = _usage.Summary;
         UsageTooltip = _usage.Tooltip;
         _RecordUsageSnapshot();
-    }
-
-    // AC-2413: the record's own time, so old turns the tail reads again (a resume inside the TUI) are not "just warm".
-    // A line without a `timestamp` counts as now.
-    private static DateTimeOffset _LineTime(string line)
-    {
-        try
-        {
-            using var document = JsonDocument.Parse(line);
-            if (document.RootElement is { ValueKind: JsonValueKind.Object } root
-                && root.TryGetProperty("timestamp", out var stamp)
-                && stamp.ValueKind == JsonValueKind.String
-                && stamp.TryGetDateTimeOffset(out var at))
-            {
-                return at;
-            }
-        }
-        catch (JsonException)
-        {
-            // Not every provider's transcript is JSON lines.
-        }
-
-        return DateTimeOffset.UtcNow;
     }
 
     // AC-1013: Writes the running totals to the usage trail after every turn (AC-398), same as the SDK path
