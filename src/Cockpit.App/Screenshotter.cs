@@ -535,6 +535,10 @@ internal static partial class Screenshotter
         ["new-session-roles"] = (_, _) => _RoleScene(false),
         ["assistant-profile-roles"] = (_, _) => _RoleScene(true),
         ["new-session"] = (_, _) => new NewSessionDialog { DataContext = new ViewModels.NewSessionDialogViewModel() },
+        // AC-2411: the MCP total per route — a local model preloads every schema (here over a tenth of its 16k window, so
+        // the amber hint shows), Claude loads them on demand.
+        ["new-session-mcp-local"] = (_, _) => _NewSessionMcp(new OllamaConfig("http://localhost:11434", "qwen3:14b", ContextTokens: 16384)),
+        ["new-session-mcp-claude"] = (_, _) => _NewSessionMcp(ClaudePluginProfile.Create("~/.claude-personal", null)),
         // AC-2026: the dialog on a profile that already runs its parallel-session maximum: the reason shows and Start is off.
         ["new-session-profile-full"] = (_, _) => new NewSessionDialog
         {
@@ -1304,6 +1308,37 @@ internal static partial class Screenshotter
         session.RolePicker.Restore("Programmer");
         session.RolePicker.LoadAsync(resolver, null, session.SelectedProfile).GetAwaiter().GetResult();
         return new NewSessionDialog { DataContext = session };
+    }
+
+    private static NewSessionDialog _NewSessionMcp(ProviderConfig provider)
+    {
+        var session = new NewSessionDialogViewModel(new _FakeSessionProfileStore(), new _LoggedInChecker(), tokenEstimator: new _FixedTokenEstimator());
+        session.Profiles.Add(new SessionProfile("project", provider));
+        session.SelectedProfile = session.Profiles[0];
+        session.SelectedKind = SessionKind.Sdk;
+        foreach (var (name, tools, tokens) in new[] { ("Depot", 12, 1400), ("YouTrack", 9, 1100), ("cockpit-agents", 6, 700) })
+        {
+            session.McpServers.Add(new McpServerSelectionItemViewModel(name) { IsEnabledForSession = true, TokenEstimate = new(name, tools, tokens, Available: true) });
+        }
+
+        var dialog = new NewSessionDialog { DataContext = session };
+        foreach (var checklist in Avalonia.LogicalTree.LogicalExtensions.GetLogicalDescendants(dialog).OfType<Controls.McpServerChecklist>())
+        {
+            checklist.IsExpanded = true;
+        }
+
+        return dialog;
+    }
+
+    private sealed class _LoggedInChecker : IProfileLoginChecker
+    {
+        public bool IsLoggedIn(SessionProfile profile) => true;
+    }
+
+    private sealed class _FixedTokenEstimator : IMcpToolTokenEstimator
+    {
+        public Task<McpServerToolEstimate> EstimateAsync(string serverName, bool refresh = false, CancellationToken cancellationToken = default) =>
+            Task.FromResult(McpServerToolEstimate.Unavailable(serverName));
     }
 
     private sealed class _FakeAssistantProfileStore(SessionProfile profile) : IAssistantProfileStore

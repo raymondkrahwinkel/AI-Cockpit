@@ -89,6 +89,12 @@ public partial class NewSessionDialogViewModel : ViewModelBase
     // The complete registry behind `_offeredServers`, including internal endpoints a profile may explicitly carry.
     private IReadOnlyList<McpServerConfig> _mcpRegistry = [];
 
+    // AC-2411: servers no checklist offers but a session gets anyway — always-mounted endpoints, and the GitHub
+    // pull-request endpoint a git working directory auto-mounts. Counted only so the prefix estimate sees the same
+    // toolset the driver does.
+    private IReadOnlyList<McpServerSelectionItemViewModel> _alwaysMountedMcpServers = [];
+    private IReadOnlyList<McpServerSelectionItemViewModel> _autoMountedMcpServers = [];
+
     // True while the checklist is being rebuilt for a newly chosen project — Start waits for it (`CanStart`).
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CanStart))]
@@ -695,6 +701,9 @@ public partial class NewSessionDialogViewModel : ViewModelBase
 
         var offered = McpServerRegistryFilter.OfferedToOperator(registry);
         _offeredServers = offered;
+        _alwaysMountedMcpServers = _HiddenMcpRows(registry.Where(server => server.Enabled && server.AlwaysMounted));
+        _autoMountedMcpServers = _HiddenMcpRows(registry.Where(server =>
+            server.Enabled && !server.AlwaysMounted && string.Equals(server.Name, GitHubPullRequestsMcp.ServerName, StringComparison.OrdinalIgnoreCase)));
 
         McpServers.Clear();
         foreach (var server in offered)
@@ -717,7 +726,7 @@ public partial class NewSessionDialogViewModel : ViewModelBase
 
         OnPropertyChanged(nameof(HasMcpServers));
         OnPropertyChanged(nameof(HasMcpTokenSummary));
-        OnPropertyChanged(nameof(McpToolTokenSummary));
+        _NotifyMcpTokenSummary();
 
         // AC-355: a storage-only read (no network, no browser — see IMcpOAuthCoordinator.GetStateAsync), so unlike
         // the tool-token estimate below it is awaited here rather than backgrounded: the checklist rebuild this sits
@@ -900,7 +909,7 @@ public partial class NewSessionDialogViewModel : ViewModelBase
             or nameof(McpServerSelectionItemViewModel.TokenEstimate)
             or nameof(McpServerSelectionItemViewModel.IsEstimatingTokens))
         {
-            OnPropertyChanged(nameof(McpToolTokenSummary));
+            _NotifyMcpTokenSummary();
         }
 
         // The AC-355 hint names only the *ticked* servers that need a sign-in, so unticking one drops it from the
@@ -916,8 +925,57 @@ public partial class NewSessionDialogViewModel : ViewModelBase
     // The AC-134 pre-flight summary line for the ticked MCP servers; shown only once there are servers and an estimator to compute it.
     public bool HasMcpTokenSummary => _tokenEstimator is not null && McpServers.Count > 0;
 
-    // The rolled-up tool-token estimate for the ticked MCP servers (AC-134), labelled as a tools-only estimate.
-    public string McpToolTokenSummary => McpTokenEstimation.SummaryLabel(McpServers);
+    // The rolled-up tool-token estimate for the ticked MCP servers (AC-134), saying whether this profile's route
+    // sends those schemas every turn or loads them on demand (AC-2411).
+    public string McpToolTokenSummary => McpTokenEstimation.SummaryLabel(McpServers, _McpToolsOnDemandAlways(), _McpLocalPrefix());
+
+    // AC-2411: the schemas sent every turn take more than a tenth of the local model's own context window. Only a
+    // prefix that could be worked out (`_McpLocalPrefix`) warns; anything uncertain stays quiet rather than guess.
+    public bool ShowMcpPrefixWarning =>
+        HasMcpTokenSummary
+        && _McpContextWindow() is > 0 and var window
+        && _McpLocalPrefix() is { } prefix
+        && prefix.Tokens > window / 10;
+
+    public string McpPrefixWarningText => "Large tool prefix: deselect servers you don't need";
+
+    // Claude does its own tool search, and the gateway always puts Codex on its search fallback — the same two
+    // client checks `SessionMcpGatewayHost` makes, read here off the provider id instead of the MCP client name.
+    private bool _McpToolsOnDemandAlways() =>
+        SelectedProfile?.ProviderConfig is PluginProviderConfig plugin
+        && (plugin.ProviderId.Contains("claude", StringComparison.OrdinalIgnoreCase)
+            || plugin.ProviderId.Contains("codex", StringComparison.OrdinalIgnoreCase));
+
+    // Only the local driver's preload rules are replayed here. Other plugin routes differ per loop (a tools-only host
+    // preloads everything, the gateway keeps only always-mounted tools), so they get the neutral wording and no warning.
+    private (int Tokens, bool Search)? _McpLocalPrefix() =>
+        SelectedProfile?.ProviderConfig is OllamaConfig or LmStudioConfig
+            ? McpTokenEstimation.LocalPrefix(McpServers, _alwaysMountedMcpServers, _autoMountedMcpServers)
+            : null;
+
+    private List<McpServerSelectionItemViewModel> _HiddenMcpRows(IEnumerable<McpServerConfig> servers)
+    {
+        var rows = servers.Select(server => new McpServerSelectionItemViewModel(server.Name) { IsEnabledForSession = true }).ToList();
+        foreach (var row in rows)
+        {
+            row.PropertyChanged += (_, _) => _NotifyMcpTokenSummary();
+        }
+
+        return rows;
+    }
+
+    private long? _McpContextWindow() => SelectedProfile?.ProviderConfig switch
+    {
+        OllamaConfig ollama => ollama.ContextTokens,
+        LmStudioConfig lmStudio => lmStudio.ContextTokens,
+        _ => null,
+    };
+
+    private void _NotifyMcpTokenSummary()
+    {
+        OnPropertyChanged(nameof(McpToolTokenSummary));
+        OnPropertyChanged(nameof(ShowMcpPrefixWarning));
+    }
 
     // Re-enumerates every MCP server's tools and refreshes the estimate (AC-134) — for when a server's toolset has changed since it was last counted.
     [RelayCommand]
@@ -937,7 +995,7 @@ public partial class NewSessionDialogViewModel : ViewModelBase
 
         try
         {
-            await McpTokenEstimation.EstimateAllAsync([.. McpServers], _tokenEstimator, refresh, token);
+            await McpTokenEstimation.EstimateAllAsync([.. McpServers, .. _alwaysMountedMcpServers, .. _autoMountedMcpServers], _tokenEstimator, refresh, token);
         }
         catch (OperationCanceledException)
         {
@@ -1102,6 +1160,7 @@ public partial class NewSessionDialogViewModel : ViewModelBase
         OnPropertyChanged(nameof(ShowResumeOptions));
         OnPropertyChanged(nameof(SelectedProviderLabel));
         OnPropertyChanged(nameof(ShowWorktreeIsolation));
+        _NotifyMcpTokenSummary();
 
         _RefreshPluginTtyOptions(value);
         _RefreshSdkLaunchOptions(value);
@@ -1329,6 +1388,7 @@ public partial class NewSessionDialogViewModel : ViewModelBase
         // Kind drives the start gate (TTY needs no login) and the login hint (SDK-only), so both re-evaluate.
         OnPropertyChanged(nameof(CanStart));
         OnPropertyChanged(nameof(ShowLoginHint));
+        _NotifyMcpTokenSummary();
         ConfirmCommand.NotifyCanExecuteChanged();
 
         // The newly active kind may not have had its live options fetched yet (they are fetched per active kind).
