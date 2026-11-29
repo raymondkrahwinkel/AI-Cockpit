@@ -70,6 +70,7 @@ internal static class OptionsStaging
         "ShowDebugControls",
         "ShowTimestamps",
         "ShowUsagePillCacheHitRate",
+        "ShowUsagePillCacheTemperature",
         "ShowUsagePillContext",
         "ShowUsagePillRateWindows",
         "ShowUsagePillSessionUsage",

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- AC-2413: The usage pill can show how long a session's prompt cache stays warm: "cache warm 2:10" counting down from 5 minutes or 1 hour, amber in the last minute, then "cache cold". The tooltip says what the next turn then re-writes to the cache. Only for providers that report that lifetime (Claude, SDK and terminal sessions), and nothing while a turn runs. Turn it on under Options, "Cache warmth (time left)" in the usage pill section (off by default).
+
 - AC-2407: The session usage tooltip shows the 5-minute and 1-hour cache-write token counts that Claude reports in SDK and terminal sessions (Claude plugin 0.38.0, Plugin SDK 3.104.0).
 
 - AC-2411: The MCP line in New session now says what the tool schemas cost on the chosen provider. Claude and Codex load them on demand ("~3.2k tokens of tool schemas — loaded on demand (tool search)"). Local models count the always-mounted cockpit tools too, like the driver does: up to 30 tools everything goes with every turn, above that only the always-mounted and coding tools do and the rest sits behind tool search. When that per-turn part takes more than a tenth of the local model's context window, an amber hint says "Large tool prefix: deselect servers you don't need". Other providers, or a count that is still running or unknown, keep the neutral "tools only" wording and no hint.

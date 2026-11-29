@@ -667,6 +667,14 @@ internal static partial class Screenshotter
         // the panels stand is hidden rather than dismantled, and that the title bar and the status bar around
         // both stands are the same in either.
         ["simple-view"] = (_, _) => new MainWindow { DataContext = _SimpleStand(withAssistant: true) },
+        ["usage-pill-cache"] = (_, _) => _UsagePillCacheWarmth(),
+        // Tall enough to reach "4. Usage pill", which the Appearance page keeps below the fold.
+        ["usage-pill-options"] = (_, _) =>
+        {
+            var dialog = _OptionsOnTab("Appearance");
+            dialog.Height = 1000;
+            return dialog;
+        },
         ["ac2066-assistant-claude"] = (_, _) => new MainWindow { DataContext = _UsageSimpleScene(true, false, false) },
         ["ac2066-assistant-codex"] = (_, _) => new MainWindow { DataContext = _UsageSimpleScene(true, true, false) },
         ["ac2066-docked-claude"] = (_, _) => new MainWindow { DataContext = _UsageSimpleScene(false, false, false) },
@@ -4184,6 +4192,41 @@ internal static partial class Screenshotter
         return new ViewModels.AssistantChatViewModel(
             host, new _FakeAssistantSettingsStore(speakReplies), new _NullVoicePlaybackQueue(), indicator: indicator,
             cockpit: cockpit);
+    }
+
+    // AC-2413: the cache pill's states side by side, each from totals whose last turn ended that long ago.
+    private static Window _UsagePillCacheWarmth()
+    {
+        var rows = new StackPanel { Spacing = 12, Margin = new Thickness(16) };
+        (string Label, TimeSpan Ttl, int SecondsAgo)[] states =
+        [
+            ("warm, 5m", TimeSpan.FromMinutes(5), 170),
+            ("warm, 1h", TimeSpan.FromHours(1), 600),
+            ("last minute", TimeSpan.FromMinutes(5), 258),
+            ("cold", TimeSpan.FromMinutes(5), 400),
+        ];
+        foreach (var (label, ttl, secondsAgo) in states)
+        {
+            var oneHour = ttl > TimeSpan.FromMinutes(5);
+            var turn = new TokenUsage(1_200, 800, 90_000, 6_000)
+            {
+                CacheCreation5mInputTokens = oneHour ? 0 : 6_000,
+                CacheCreation1hInputTokens = oneHour ? 6_000 : 0,
+            };
+            var session = new SessionViewModel { UsagePillVisibleFields = [Cockpit.Core.UsagePill.UsagePillField.Context, Cockpit.Core.UsagePill.UsagePillField.CacheTemperature] };
+            session.ContextUsedPercent = 37;
+            session.ReportContextTokens(148_000);
+            session.ShowUsageTotals(Cockpit.Core.Abstractions.Sessions.SessionUsageTotals.None.Add(turn, null, DateTimeOffset.UtcNow.AddSeconds(-secondsAgo)));
+
+            var pill = session.UsagePillItems[^1];
+            var row = new StackPanel { Orientation = Avalonia.Layout.Orientation.Horizontal, Spacing = 12 };
+            row.Children.Add(new TextBlock { Text = label, Width = 90 });
+            row.Children.Add(new Controls.UsagePill { DataContext = session });
+            row.Children.Add(new TextBlock { Text = pill.Tooltip, FontSize = 11, Opacity = 0.7 });
+            rows.Children.Add(row);
+        }
+
+        return new Window { Content = rows, Width = 760, Height = 200 };
     }
 
     private static ViewModels.CockpitViewModel _UsageSimpleScene(bool assistant, bool codex, bool sessionSelected)

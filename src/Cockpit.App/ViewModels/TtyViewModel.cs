@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json;
 using Avalonia.Threading;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Logging;
@@ -708,7 +709,7 @@ public partial class TtyViewModel : SessionPanelViewModel, ITransientService
                     // AC-1013: RawLine is null for the reader's synthetic keep-alive readings (a background sub-agent's
                     if (reading.Activity == SessionActivity.TurnComplete && reading.RawLine is not null)
                     {
-                        _AccumulateTurnUsage();
+                        _AccumulateTurnUsage(_LineTime(reading.RawLine));
                     }
                 });
             }
@@ -794,7 +795,7 @@ public partial class TtyViewModel : SessionPanelViewModel, ITransientService
     }
 
     // AC-1013: Folds the tokens accumulated since the previous turn into the session meter (AC-398) and...
-    private void _AccumulateTurnUsage()
+    private void _AccumulateTurnUsage(DateTimeOffset? endedAt = null)
     {
         var usage = new TokenUsage(
             _pendingTurnInputTokens, _pendingTurnOutputTokens, _pendingTurnCacheReadTokens, _pendingTurnCacheCreationTokens)
@@ -811,11 +812,34 @@ public partial class TtyViewModel : SessionPanelViewModel, ITransientService
         _pendingTurnCacheCreation5mTokens = null;
         _pendingTurnCacheCreation1hTokens = null;
 
-        _usage.Add(usage, costUsd: null);
+        _usage.Add(usage, costUsd: null, endedAt);
         HasUsage = _usage.HasData;
         UsageSummary = _usage.Summary;
         UsageTooltip = _usage.Tooltip;
         _RecordUsageSnapshot();
+    }
+
+    // AC-2413: the record's own time, so old turns the tail reads again (a resume inside the TUI) are not "just warm".
+    // A line without a `timestamp` counts as now.
+    private static DateTimeOffset _LineTime(string line)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(line);
+            if (document.RootElement is { ValueKind: JsonValueKind.Object } root
+                && root.TryGetProperty("timestamp", out var stamp)
+                && stamp.ValueKind == JsonValueKind.String
+                && stamp.TryGetDateTimeOffset(out var at))
+            {
+                return at;
+            }
+        }
+        catch (JsonException)
+        {
+            // Not every provider's transcript is JSON lines.
+        }
+
+        return DateTimeOffset.UtcNow;
     }
 
     // AC-1013: Writes the running totals to the usage trail after every turn (AC-398), same as the SDK path

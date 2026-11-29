@@ -51,13 +51,19 @@ public sealed record SessionUsageTotals(
     public int? CacheCreation5mInputTokens { get; init; }
     public int? CacheCreation1hInputTokens { get; init; }
 
+    // AC-2413: the TTL of the last cache write, 5 minutes or 1 hour; null until a provider reports that split.
+    public TimeSpan? LastCacheTtl { get; init; }
+
+    // AC-2413: when the last turn that read or wrote the cache ended. Kept here so a reconnect does not restart it.
+    public DateTimeOffset? CacheTouchedAt { get; init; }
+
     public int TotalTokens => InputTokens + OutputTokens + CacheReadInputTokens + CacheCreationInputTokens;
 
     // A pure-error session with no usage has nothing worth showing.
     public bool HasData => TotalTokens > 0 || TotalCostUsd > 0;
 
     // A turn without usage (an error result) adds nothing but still counts as a turn.
-    public SessionUsageTotals Add(TokenUsage? usage, double? costUsd) => new(
+    public SessionUsageTotals Add(TokenUsage? usage, double? costUsd, DateTimeOffset? endedAt = null) => new(
         InputTokens + (usage?.InputTokens ?? 0),
         OutputTokens + (usage?.OutputTokens ?? 0),
         CacheReadInputTokens + (usage?.CacheReadInputTokens ?? 0),
@@ -71,6 +77,10 @@ public sealed record SessionUsageTotals(
         CacheCreation1hInputTokens = usage?.CacheCreation1hInputTokens is { } oneHour
             ? (CacheCreation1hInputTokens ?? 0) + oneHour : CacheCreation1hInputTokens,
         LastTurn = usage,
+        LastCacheTtl = usage?.CacheCreation1hInputTokens > 0 ? TimeSpan.FromHours(1)
+            : usage?.CacheCreation5mInputTokens > 0 ? TimeSpan.FromMinutes(5) : LastCacheTtl,
+        CacheTouchedAt = usage is { CacheReadInputTokens: > 0 } or { CacheCreationInputTokens: > 0 }
+            ? endedAt ?? CacheTouchedAt : CacheTouchedAt,
     };
 }
 

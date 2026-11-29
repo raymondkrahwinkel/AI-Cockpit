@@ -26,7 +26,8 @@ internal sealed class SessionUsageMeter
     // True once anything worth showing has accrued, so a pure-error session with no usage keeps the meter hidden.
     public bool HasData => Totals.HasData;
 
-    public void Add(TokenUsage? usage, double? costUsd) => Totals = Totals.Add(usage, costUsd);
+    public void Add(TokenUsage? usage, double? costUsd, DateTimeOffset? endedAt = null) =>
+        Totals = Totals.Add(usage, costUsd, endedAt);
 
     // Back to zero for a conversation that starts over in the same pane (AC-564's context clear).
     public void Reset() => Totals = SessionUsageTotals.None;
@@ -64,6 +65,29 @@ internal sealed class SessionUsageMeter
             ? UsageSeverity.LowBrushKeyFor(rate * 100, warnBelowPercent)
             : "CockpitTextSecondaryBrush",
         CacheHitLine);
+
+    // AC-2413: how long the prompt cache stays warm; null while no TTL is known. The multipliers are Anthropic's
+    // cache-write prices, the only provider that reports a TTL.
+    public (UsagePillItem Pill, bool IsWarm)? CacheWarmth(DateTimeOffset now, long? contextTokens)
+    {
+        if (Totals is not { LastCacheTtl: { } ttl, CacheTouchedAt: { } touchedAt })
+        {
+            return null;
+        }
+
+        // Capped at the TTL: a remote host's clock may run ahead of this one.
+        var seconds = (int)Math.Ceiling(Math.Min((touchedAt + ttl - now).TotalSeconds, ttl.TotalSeconds));
+        var rewrite = contextTokens is { } count ? $"~{FormatTokens(count)} tokens" : "the context";
+        var price = ttl > TimeSpan.FromMinutes(5) ? "~2×" : "~1.25×";
+        var cost = $"re-writes {rewrite} to the cache ({price} input)";
+
+        return seconds > 0
+            ? (new UsagePillItem(
+                $"cache warm {seconds / 60}:{seconds % 60:00}",
+                seconds <= 60 ? "CockpitStatusWaitingBrush" : "CockpitTextSecondaryBrush",
+                $"Once cold, the next turn {cost}"), true)
+            : (new UsagePillItem("cache cold", "CockpitTextFaintBrush", $"Next turn {cost}"), false);
+    }
 
     // 950 → "950", 45210 → "45.2k", 2_300_000 → "2.30M": one glanceable number that never runs long.
     internal static string FormatTokens(long tokens) => tokens switch
