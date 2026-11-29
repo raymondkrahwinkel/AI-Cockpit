@@ -1,7 +1,5 @@
 using Cockpit.Core.Abstractions.Mcp;
 using Cockpit.Core.Mcp;
-using Cockpit.Infrastructure.Mcp;
-using Cockpit.Infrastructure.Sessions;
 
 namespace Cockpit.App.ViewModels;
 
@@ -129,14 +127,14 @@ internal static class McpTokenEstimation
         static int Tokens(IEnumerable<McpServerSelectionItemViewModel> rows) => rows.Sum(row => row.TokenEstimate!.EstimatedTokens);
 
         var tools = Tools(ticked) + Tools(alwaysMounted);
-        if (tools > CockpitToolSearch.PreloadThreshold)
+        if (tools > ToolPrefixRules.PreloadThreshold)
         {
-            return (Tokens(alwaysMounted) + Tokens(ticked.Where(row => CodingTools.StaysNative(row.Name))), true);
+            return (Tokens(alwaysMounted) + Tokens(ticked.Where(row => ToolPrefixRules.StaysNative(row.Name))), true);
         }
 
         // ponytail: an auto-mount that fits under the threshold adds its own schemas on top, so this is the floor of the
         // prefix — enough for a warning that never fires falsely; count the working directory's repo if it must be exact.
-        return tools + Tools(autoMounted) <= CockpitToolSearch.PreloadThreshold
+        return tools + Tools(autoMounted) <= ToolPrefixRules.PreloadThreshold
             ? (Tokens(ticked) + Tokens(alwaysMounted), false)
             : null;
     }

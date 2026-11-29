@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Net;
 using System.Net.Http.Json;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
@@ -20,7 +22,10 @@ internal sealed class SwarmKick(SwarmMembershipStore store, SwarmIdentity identi
 {
     internal event Action<SwarmMember>? RemovalRequested;
     internal void RequestRemoval(SwarmMember member) => RemovalRequested?.Invoke(member);
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<SwarmMemberId, long> _delivered = new();
+    private const string MembershipRefusedHeader = "Cockpit-Swarm-Membership-Refused";
+    private readonly SemaphoreSlim _deliveryGate = new(1, 1);
+    private readonly ConcurrentDictionary<SwarmMemberId, RemovalDelivery> _deliveries = new();
+    internal TimeProvider Time { get; init; } = TimeProvider.System;
     internal static string KeyLabel(SwarmMember member) => $"swarm:{member.Id.Value}:{member.Rank}";
 
     internal async Task<string> ResetAsync(CancellationToken ct)
@@ -39,7 +44,7 @@ internal sealed class SwarmKick(SwarmMembershipStore store, SwarmIdentity identi
                 register = new();
             }
             await RevokeAsync(register, ct, reset: true);
-            _delivered.Clear();
+            _deliveries.Clear();
             return store.Reset();
         }
         finally
@@ -91,6 +96,7 @@ internal sealed class SwarmKick(SwarmMembershipStore store, SwarmIdentity identi
 
     internal async Task<string> StatusAsync(CancellationToken ct)
     {
+        var generation = store.Generation;
         var register = await store.LoadAsync(ct);
         var tombstone = register.Tombstones.FirstOrDefault(item => item.Member == identity.MemberId);
         if (tombstone is not null)
@@ -103,48 +109,97 @@ internal sealed class SwarmKick(SwarmMembershipStore store, SwarmIdentity identi
         {
             return "";
         }
-        return register.Members.Any(member => member.Id != identity.MemberId && _delivered.GetValueOrDefault(member.Id) < register.Sequence)
-            ? "Kicked · removal_pending: sleeping members learn the signed removal at their next contact."
+        var sequence = register.Tombstones.Max(item => item.Sequence);
+        var peers = register.Members.Where(member => member.Id != identity.MemberId)
+            .Select(member => _DeliveryFor(generation, member, sequence)).ToArray();
+        if (peers.Any(delivery => delivery.Outcome == DeliveryOutcome.Pending))
+        {
+            return "Kicked · removal_pending: sleeping members learn the signed removal at their next contact.";
+        }
+        return peers.Any(delivery => delivery.Outcome == DeliveryOutcome.Refused)
+            ? "Kicked. A peer refused the removal because the swarm pairing is no longer valid."
             : "Kicked. The signed removal reached every member.";
     }
 
     internal async Task DeliverAsync(CancellationToken ct)
     {
-        var register = await store.LoadAsync(ct);
-        await RevokeAsync(register, ct);
-        if (!register.Tombstones.Any())
+        await _deliveryGate.WaitAsync(ct);
+        try
+        {
+            var generation = store.Generation;
+            var register = await store.LoadAsync(ct);
+            await RevokeAsync(register, ct);
+            var removals = register.Tombstones.ToDictionary(item => item.Member);
+            var self = identity.MemberId;
+            if (removals.Count == 0 || (register.PublicKeyOf(self) is null && removals.GetValueOrDefault(self)?.RemovedBy != self))
+            {
+                return;
+            }
+            var latestRemoval = removals.Values.Max(item => item.Sequence);
+            var activePeers = register.Members.Where(member => member.Id != self).ToArray();
+            // A member can still receive its own kick until it applies it. A self-removal was already signed there.
+            var removedPeers = register.Log.Reverse().Select(record => record.Payload.Deserialize<SwarmChange>(SwarmRecordJson.Options))
+                .OfType<SwarmMember>().DistinctBy(member => member.Id)
+                .Where(member => removals.TryGetValue(member.Id, out var removal) && removal.RemovedBy != member.Id);
+            await Task.WhenAll(activePeers.Concat(removedPeers).Select(member => _DeliverToAsync(
+                register, generation, member, removals.GetValueOrDefault(member.Id)?.Sequence ?? latestRemoval, ct)));
+        }
+        finally
+        {
+            _deliveryGate.Release();
+        }
+    }
+
+    private RemovalDelivery _DeliveryFor(long generation, SwarmMember member, long sequence) =>
+        _deliveries.TryGetValue(member.Id, out var delivery) && delivery.Generation == generation &&
+        delivery.Rank == member.Rank && delivery.Sequence == sequence
+            ? delivery : new(generation, member.Rank, sequence, DeliveryOutcome.Pending, default);
+
+    private async Task _DeliverToAsync(SwarmMembership register, long generation, SwarmMember member, long sequence, CancellationToken ct)
+    {
+        var delivery = _DeliveryFor(generation, member, sequence);
+        if (generation != store.Generation || delivery.Outcome != DeliveryOutcome.Pending || delivery.Backoff.IsWaiting(Time))
         {
             return;
         }
-        var peers = register.Log.Select(record => record.Payload.Deserialize<SwarmChange>(SwarmRecordJson.Options))
-            .OfType<SwarmMember>().DistinctBy(member => member.Id).Where(member => member.Id != identity.MemberId);
-        await Task.WhenAll(peers.Where(member => _delivered.GetValueOrDefault(member.Id) < register.Sequence).Select(async member =>
+        var address = await manual.ForMemberAsync(member.Id, ct) ?? new UriBuilder("https", member.Addresses[0], member.Port).Uri;
+        try
         {
-            try
+            using var handler = new SocketsHttpHandler { ConnectCallback = network.ConnectAsync };
+            handler.SslOptions.ClientCertificates = new X509CertificateCollection { certificate.Value };
+            handler.SslOptions.RemoteCertificateValidationCallback = (_, remote, _, _) =>
             {
-                using var handler = new SocketsHttpHandler { ConnectCallback = network.ConnectAsync };
-                handler.SslOptions.ClientCertificates = new X509CertificateCollection { certificate.Value };
-                handler.SslOptions.RemoteCertificateValidationCallback = (_, remote, _, _) =>
+                if (remote is null)
                 {
-                    if (remote is null)
-                    {
-                        return false;
-                    }
-                    using var peer = X509CertificateLoader.LoadCertificate(remote.GetRawCertData());
-                    return SwarmMemberId.FromPublicKey(peer.PublicKey.ExportSubjectPublicKeyInfo()) == member.Id;
-                };
-                var address = await manual.ForMemberAsync(member.Id, ct) ?? new UriBuilder("https", member.Addresses[0], member.Port).Uri;
-                using var client = new HttpClient(handler) { BaseAddress = address,
-                    Timeout = NodeConnectionFailure.DefaultBudget };
-                using var response = await client.PostAsJsonAsync("swarm/removal", new SwarmRecords(0, null, register.Log), SwarmRecordJson.Options, ct);
-                response.EnsureSuccessStatusCode();
-                _delivered[member.Id] = register.Sequence;
-            }
-            catch (Exception ex) when (!ct.IsCancellationRequested && ex is HttpRequestException or OperationCanceledException)
+                    return false;
+                }
+                using var peer = X509CertificateLoader.LoadCertificate(remote.GetRawCertData());
+                return SwarmMemberId.FromPublicKey(peer.PublicKey.ExportSubjectPublicKeyInfo()) == member.Id;
+            };
+            using var client = new HttpClient(handler) { BaseAddress = address, Timeout = NodeConnectionFailure.DefaultBudget };
+            using var response = await client.PostAsJsonAsync("swarm/removal", new SwarmRecords(0, null, register.Log), SwarmRecordJson.Options, ct);
+            if (response.StatusCode == HttpStatusCode.Forbidden && response.Headers.Contains(MembershipRefusedHeader))
             {
-                logger.LogWarning(ex, "Swarm removal pending for {Member}.", member.Id);
+                _deliveries[member.Id] = delivery with { Outcome = DeliveryOutcome.Refused };
+                if (delivery.Backoff.Failures == 0)
+                {
+                    logger.LogWarning("Swarm peer {Member} at {Address} refused removal from {Caller}: invalid swarm membership.",
+                        member.Id, address.Authority, identity.MemberId);
+                }
+                return;
             }
-        }));
+            response.EnsureSuccessStatusCode();
+            _deliveries[member.Id] = delivery with { Outcome = DeliveryOutcome.Delivered };
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested && ex is HttpRequestException or OperationCanceledException)
+        {
+            _deliveries[member.Id] = delivery with { Backoff = delivery.Backoff.Failed(Time) };
+            if (delivery.Backoff.Failures == 0)
+            {
+                logger.LogWarning(ex, "Swarm removal pending for {Member} at {Address}, sent as {Caller}.",
+                    member.Id, address.Authority, identity.MemberId);
+            }
+        }
     }
 
     public void MapRoutes(IEndpointRouteBuilder routes, IServiceProvider services)
@@ -161,6 +216,7 @@ internal sealed class SwarmKick(SwarmMembershipStore store, SwarmIdentity identi
             var id = SwarmMemberId.FromPublicKey(peer.PublicKey.ExportSubjectPublicKeyInfo());
             if (register.PublicKeyOf(identity.MemberId) is null || register.PublicKeyOf(id) is null)
             {
+                context.Response.Headers[MembershipRefusedHeader] = "1";
                 return Results.StatusCode(403);
             }
             try
@@ -181,4 +237,8 @@ internal sealed class SwarmKick(SwarmMembershipStore store, SwarmIdentity identi
             }
         }));
     }
+
+    private sealed record RemovalDelivery(long Generation, long Rank, long Sequence, DeliveryOutcome Outcome, ConnectionBackoff Backoff);
+
+    private enum DeliveryOutcome { Pending, Delivered, Refused }
 }

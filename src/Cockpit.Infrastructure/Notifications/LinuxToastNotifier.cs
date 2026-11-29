@@ -20,6 +20,8 @@ internal sealed class LinuxToastNotifier(ILogger<LinuxToastNotifier> logger) : I
     // older notify-send without --action fails, and then the plain notification is shown without a click.
     public async Task<bool> NotifySilentlyAsync(AttentionNotification notification, CancellationToken cancellationToken = default)
     {
+        // AC-2401: starting notify-send never runs on the calling (UI) thread.
+        await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
         var startInfo = new ProcessStartInfo
         {
             FileName = "notify-send",
@@ -76,6 +78,7 @@ internal sealed class LinuxToastNotifier(ILogger<LinuxToastNotifier> logger) : I
 
     public async Task NotifyAsync(AttentionNotification notification, CancellationToken cancellationToken = default)
     {
+        await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
         var startInfo = new ProcessStartInfo
         {
             FileName = "notify-send",

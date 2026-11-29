@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -45,6 +46,8 @@ namespace Cockpit.Infrastructure.Hosting;
 // runs its single-instance guard and its plugin pass in between; each step keeps the moment it had in `Program.cs`.
 public sealed class CockpitBackend
 {
+    private readonly ConcurrentStack<IHostedService> _startedHostedServices = new();
+
     private Task? _reconcile;
     private bool _pluginSettingsSeeded;
     private bool _pluginsInitialized;
@@ -58,6 +61,7 @@ public sealed class CockpitBackend
     }
 
     public ServiceProvider Services { get; }
+    public IEnumerable<IHostedService> StartedHostedServices => _startedHostedServices;
 
     // Before the single-instance guard, and before anything can spawn: scrub inherited session identity (AC-42),
     // terminal identity (#58) and credentials. AC-1351: the bootstrap connect key is one of those credentials, so it
@@ -134,8 +138,10 @@ public sealed class CockpitBackend
         PluginStartup plugins = PluginStartup.None,
         System.Net.IPAddress? nodeListenAddress = null,
         bool applyIncomingSettings = true,
-        bool enableStorageMaintenance = false)
+        bool enableStorageMaintenance = false,
+        StartupTimeline? startupTimeline = null)
     {
+        using var phase = startupTimeline?.Measure("host build");
         var services = new ServiceCollection();
         ManagedConfigKeys.Log = loggerFactory.CreateLogger(typeof(ManagedConfigKeys));
 
@@ -167,9 +173,11 @@ public sealed class CockpitBackend
         {
             services.AddSingleton(new NodeListenAddress(nodeListenAddress));
         }
+
         if (plugins != PluginStartup.None)
         {
-            _LoadPlugins(services, loggerFactory, plugins == PluginStartup.SafeMode, withoutFrontend: frontend is null);
+            using var pluginPhase = startupTimeline?.Measure("plugins");
+            _LoadPlugins(services, loggerFactory, plugins == PluginStartup.SafeMode, withoutFrontend: frontend is null, startupTimeline);
         }
 
         CockpitBackend? built = null;
@@ -181,13 +189,17 @@ public sealed class CockpitBackend
     // The hosted services first: the MCP permission server must run before the first session spawns a CLI. Then the
     // worktree reconcile and state compaction, against one saved-pane roster so restorable panes are not treated as
     // orphans (AC-85/AC-409/AC-410), registered with the gate before it starts so a restore waits for it.
-    public void Start()
+    public void Start(CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         foreach (var service in Services.GetServices<IHostedService>())
         {
-            service.StartAsync(CancellationToken.None).GetAwaiter().GetResult();
+            cancellationToken.ThrowIfCancellationRequested();
+            _startedHostedServices.Push(service);
+            service.StartAsync(cancellationToken).GetAwaiter().GetResult();
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         var reconcile = ReconcileWorktreesAndCompactStateAsync(
             Services.GetRequiredService<IWorktreeManager>(),
             Services.GetRequiredService<ISessionStateStore>(),
@@ -561,7 +573,8 @@ public sealed class CockpitBackend
     // Plugin phase 1 (#14): install what this build ships, discover, and instantiate and configure each plugin that may
     // load; a failure is logged and the backend continues without plugins. Safe mode discovers but loads none (AC-478).
     // AC-1403: without a frontend, a backend part that reaches for Avalonia is refused with its reason.
-    private static void _LoadPlugins(IServiceCollection services, ILoggerFactory loggerFactory, bool safeMode, bool withoutFrontend)
+    private static void _LoadPlugins(
+        IServiceCollection services, ILoggerFactory loggerFactory, bool safeMode, bool withoutFrontend, StartupTimeline? startupTimeline)
     {
         var diagnostics = new PluginDiagnostics(safeMode);
         services.AddSingleton(diagnostics);
@@ -577,9 +590,15 @@ public sealed class CockpitBackend
 #endif
 
             // The one pass that applies a staged update or a marked removal: no plugin is loaded yet.
-            var discovered = new PluginBootstrap()
-                .ApplyPendingChangesAndDiscoverAsync(AbstractionsContract.Version).GetAwaiter().GetResult();
-            manager.LoadAndConfigure(discovered, services, new PluginActivator(loggerFactory.CreateLogger<PluginActivator>(), withoutFrontend).Activate);
+            IReadOnlyList<DiscoveredPlugin> discovered;
+            using (startupTimeline?.Measure("plugin discovery", summarize: false))
+            {
+                discovered = new PluginBootstrap()
+                    .ApplyPendingChangesAndDiscoverAsync(AbstractionsContract.Version).GetAwaiter().GetResult();
+            }
+
+            manager.LoadAndConfigure(discovered, services,
+                new PluginActivator(loggerFactory.CreateLogger<PluginActivator>(), withoutFrontend).Activate, startupTimeline);
 
             // AC-2025: copies of versions that are no longer installed, and of plugins that are off, are dropped.
             if (!safeMode)

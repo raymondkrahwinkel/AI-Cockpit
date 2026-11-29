@@ -32,6 +32,16 @@
 
 - AC-2410: What Cockpit hands a session now keeps a stable order, so a provider's prompt cache can reuse more of it. MCP tools and server instructions are listed by server and tool name whatever order the servers connected in, servers that are not connected are named after the others, and the assistant's hand-over note now follows what it remembers about you and this machine instead of sitting between the two.
 
+- AC-2401: The window freezes less. Cockpit now writes file permissions only when they are wrong, instead of rewriting them over a whole folder tree on every save. Closing a session, saving settings, refreshing the swarm sidebar and showing a desktop notification no longer do their file and process work on the window's thread.
+
+- AC-2402: Cockpit prepares settings while Avalonia starts and shows the login as soon as it is ready. The startup log includes host, plugin and UI timings and a single timeline through the first login frame.
+
+- AC-2428: Plugin session starts and MCP preflight match a configured brain name such as `Zyra` to its registered address.
+
+- AC-2427: A plugin can start successive sessions in its run worktree. Embedded Autopilot panes share the writer lease until the last pane closes, and ordinary sessions need exclusive access.
+
+- AC-2424: Apply & Close in Options no longer fails now and then with "Could not read the cockpit configuration while the lock was held for 10s". A settings read inside the Apply batch waited on the write lock that the same batch held while its first write was still loading; it now waits for that load instead.
+
 - AC-2423: A session start no longer reports an empty list of mounted MCP servers while they are still connecting. The planned servers come back marked unconfirmed (mcpServersConfirmed false) until every server has connected or failed; an empty list now means nothing is mounted.
 
 - AC-2394: A plugin can name the brain of the session it starts (Plugin SDK 3.100.0, Cockpit 0.188.0). Cockpit accepts it only when exactly one registered memory source serves that brain and the project and profile name no other brain. It then becomes the session's full brain (instruction, brain option and MCP context), and its Depot server is always allowed. Any other server stays within the plugin's allowance. Decision (Raymond, 27-11): a profile without a preselection (no list, or an empty list) allows every server Cockpit offers, for plugin starts and for ordinary session starts alike. McpSetPolicy, the delegation ceiling, disabled and internal servers and missing OAuth sign-ins still apply.
@@ -77,6 +87,8 @@
 - AC-2352: The assistant now has the exact parameter names of its core tools (start_agent, send_prompt, stop_agent, remember, create_reminder and more) in its prompt, so it no longer guesses them and fails on the first call.
 
 - AC-2351: A session whose MCP server (such as the Depot gateway) fails to connect now says so to the agent in its server instructions instead of silently having no tools. A connect that times out is logged and reported as "Connection timed out" instead of "Needs a sign-in", and the log records how long each server took to connect.
+
+- AC-2403: Swarm removal delivery stops when a peer confirms the pairing is invalid. Other removal failures and unreachable local HTTP MCP servers retry less often and log once per failure episode.
 
 - AC-2350: Options › Voice has a "Keep speech models loaded" option. When on, speech recognition and the voice load in the background after Cockpit starts and stay in memory, so the first dictation starts without waiting for the model. Off by default; it uses more memory.
 

@@ -168,6 +168,7 @@ internal sealed class OpenAiCompatSessionDriver : ISessionDriver, ITransientServ
             {
                 paneId ??= Guid.NewGuid().ToString("N");
                 _scratchPane = paneId;
+                await SessionScratchCleanup.PendingFor(paneId).ConfigureAwait(false);
                 _scratch = SessionScratch.Create(paneId, message => _logger.LogWarning("{Message}", message));
                 var environment = new Dictionary<string, string?>(ProfileEnvironmentVariable.ToOverlay(profile?.EnvironmentVariables ?? []), StringComparer.OrdinalIgnoreCase);
                 foreach (var key in SessionScratch.EnvironmentKeys) { environment[key] = _scratch; }
@@ -305,7 +306,7 @@ internal sealed class OpenAiCompatSessionDriver : ISessionDriver, ITransientServ
         }
 
         var preloaded = _gatedTools
-            .Where(tool => tool.AlwaysMounted || CodingTools.StaysNative(tool.ServerName))
+            .Where(tool => tool.AlwaysMounted || ToolPrefixRules.StaysNative(tool.ServerName))
             .ToList();
         var searchable = _gatedTools.Except(preloaded).ToList();
         _logger.LogInformation(

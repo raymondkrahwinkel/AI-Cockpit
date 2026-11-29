@@ -10414,6 +10414,7 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
     // self-close, or the isolation refusal below — so an embedder (Autopilot) awaiting the session can tell it died
     // rather than hang.
     private readonly Dictionary<SessionPanelViewModel, TaskCompletionSource<string?>> _embeddedSessionEnded = [];
+    private readonly Dictionary<SessionPanelViewModel, Task> _embeddedSessionStarts = [];
 
     // AC-1389: the one view each embedded session has, by pane id, so a plugin's UI part can ask for it by id.
     private readonly Dictionary<string, Control> _embeddedSessionViews = new(StringComparer.Ordinal);
@@ -10554,6 +10555,7 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
             return;
         }
 
+        TaskCompletionSource? starting = null;
         try
         {
             var profiles = await _sessionProfileStore.LoadAsync();
@@ -10579,10 +10581,16 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
 
             // Isolate first when asked (AC-85): an embedded run that edits files — Autopilot — gets its own worktree
             // and branch rather than the operator's real checkout, keyed on this session's pane like the dialog path.
+            starting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _embeddedSessionStarts.Add(session, starting.Task);
             string? workingDirectory;
             try
             {
                 workingDirectory = await _ResolveEmbeddedWorkingDirectoryAsync(session, request, profile);
+                if (_worktreeManager is not null && !string.IsNullOrWhiteSpace(workingDirectory))
+                {
+                    await _worktreeManager.HoldRunWorktreeAsync(workingDirectory, session.PaneId);
+                }
             }
             catch (Exception isolationFailure)
             {
@@ -10590,7 +10598,13 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
                 // prevent.
                 var reason = $"Could not isolate this run: {isolationFailure.Message}";
                 session.Statusline = reason;
+                starting.TrySetResult();
                 await _CloseEmbeddedSessionAsync(session, reason);
+                return;
+            }
+
+            if (!_IsEmbeddedSessionLive(session))
+            {
                 return;
             }
 
@@ -10598,6 +10612,10 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
             // plugin what it gives a starting session, and that answer may depend on the project, so a project
             // established afterwards would arrive too late to be used.
             await _ApplyEmbeddedProjectAsync(session, request);
+            if (!_IsEmbeddedSessionLive(session))
+            {
+                return;
+            }
 
             // A self-driving run (AC-152) asks for a more autonomous mode, and when it opts into the "worktree is the
             // boundary" stance (PreApproveAllTools, AC-215) its SDK tool permissions — including shell and edits — are
@@ -10618,11 +10636,9 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
                 preApprovedTools: request.PreApprovedTools,
                 preApproveAllTools: request.PreApproveAllTools);
 
-            // Closed while the driver was launching: the teardown that ran then disposed a session whose runtime did
-            // not exist yet, so tear it down now that it does — or its pty and child process outlive the workspace.
+            starting.TrySetResult();
             if (!_IsEmbeddedSessionLive(session))
             {
-                await _TeardownEmbeddedSessionAsync(session);
                 return;
             }
 
@@ -10654,6 +10670,7 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
         }
         catch (Exception)
         {
+            starting?.TrySetResult();
             // A failed embedded start must not take the app down — and it must not leave the session's Completion
             // unresolved either, or an embedder awaiting it (an Autopilot step) hangs forever.
             try
@@ -10667,6 +10684,11 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
             {
                 // Nothing more to do; the session surfaces its own failed state.
             }
+        }
+        finally
+        {
+            starting?.TrySetResult();
+            _embeddedSessionStarts.Remove(session);
         }
     }
 
@@ -10848,13 +10870,11 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
     public async Task<Cockpit.Plugins.Abstractions.Workspaces.PluginWorktreeInfo?> CreateRunWorktreeAsync(string repositoryDirectory, string? label, string? baseRef, CancellationToken cancellationToken)
     {
         if (_worktreeManager is null
-            || string.IsNullOrWhiteSpace(repositoryDirectory)
-            || await _worktreeManager.DetectRepositoryAsync(repositoryDirectory, cancellationToken) is null)
+            || await _worktreeManager.CreateForRunAsync(repositoryDirectory, label, baseRef, cancellationToken) is not { } worktree)
         {
             return null;
         }
 
-        var worktree = await _worktreeManager.CreateForSessionAsync(Guid.NewGuid().ToString("N"), label, repositoryDirectory, baseRef: baseRef, cancellationToken: cancellationToken);
         return new Cockpit.Plugins.Abstractions.Workspaces.PluginWorktreeInfo(worktree.Path, worktree.Branch);
     }
 
@@ -10928,6 +10948,12 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
         if (_embeddedSessionEnded.Remove(session, out var ended))
         {
             ended.TrySetResult(endReason);
+        }
+
+        // Disposal and lease release must follow an in-flight start, including one still acquiring its hold.
+        if (_embeddedSessionStarts.TryGetValue(session, out var starting))
+        {
+            await starting;
         }
 
         // Best-effort for the same reason as the grid close path — and more so here, because this runs

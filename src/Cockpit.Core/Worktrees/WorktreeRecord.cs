@@ -24,6 +24,9 @@ public sealed record WorktreeRecord(
 
     public string? RetentionReason { get; init; }
 
+    // A run can span several sessions. Closing one gives up its lease without removing the run's working copy.
+    public bool IsRunWorktree { get; init; }
+
     // Whether an agent made this worktree itself via `worktree_create`, as opposed to the worktree a session runs
     // in, which stays protected against its own session (AC-520 fix 5). Named for the exception, not the default:
     // an old record with no such field deserializes to `false`, the safe "protected" reading.
