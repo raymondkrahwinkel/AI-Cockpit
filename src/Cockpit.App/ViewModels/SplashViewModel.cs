@@ -19,8 +19,7 @@ public sealed class SplashSegment(StartupStepState state)
 // AC-1827: real steps and no percentage, which would lie exactly when a step hangs; refreshed on a tick as well as on change.
 public sealed partial class SplashViewModel : ObservableObject
 {
-    // AC-2318: the steps wait for the 1.3 s logo entrance, and the splash stays until they are in. Reduced motion has no entrance.
-    // So a start that finishes at once never flashes the step UI.
+    // AC-2318: progress waits for the logo entrance so it cannot flash on a warm start. Unlock is actionable as soon as it is ready.
     public TimeSpan StepsAppearAfter { get; init; } = TimeSpan.FromMilliseconds(SplashEntrance.IsReducedMotion ? 400 : 1400);
 
     // So the logo entrance finishes and a warm start does not flash.
@@ -111,7 +110,7 @@ public sealed partial class SplashViewModel : ObservableObject
     {
         var steps = _sequence.Steps;
         var now = _sequence.Now;
-        StepsVisible = Shown >= StepsAppearAfter;
+        StepsVisible = HasUnlockStep || Shown >= StepsAppearAfter;
         UnlockLayout = HasUnlockStep && StepsVisible;
 
         Segments.Clear();
