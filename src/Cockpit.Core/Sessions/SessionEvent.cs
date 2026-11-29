@@ -122,6 +122,9 @@ public sealed record TokenUsage(int InputTokens, int OutputTokens, int CacheRead
     // The provider reports cache counts, so zero reads is a miss rather than unknown.
     public bool CacheReported { get; init; }
 
+    public int? CacheCreation5mInputTokens { get; init; }
+    public int? CacheCreation1hInputTokens { get; init; }
+
     // Input + output tokens including cache reads and creations — one number for a compact meter.
     public int Total => InputTokens + OutputTokens + CacheReadInputTokens + CacheCreationInputTokens;
 

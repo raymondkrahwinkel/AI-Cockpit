@@ -188,21 +188,8 @@ internal static class ClaudeTranscriptLineParser
                 ? idElement.GetString()
                 : null;
 
-            usage = new PluginTokenUsage(
-                _ReadTokenCount(usageElement, "input_tokens"),
-                _ReadTokenCount(usageElement, "output_tokens"),
-                _ReadTokenCount(usageElement, "cache_read_input_tokens"),
-                _ReadTokenCount(usageElement, "cache_creation_input_tokens"));
+            usage = ClaudeUsageJson.Parse(usageElement);
             return true;
         }
     }
-
-    // TryGetInt32 rather than GetInt32: a non-integral or out-of-range Number (unlikely, but not this parser's
-    // contract to assume) must read as "none", not throw and kill the tail's async iterator.
-    private static int _ReadTokenCount(JsonElement usage, string propertyName) =>
-        usage.TryGetProperty(propertyName, out var value)
-            && value.ValueKind == JsonValueKind.Number
-            && value.TryGetInt32(out var count)
-            ? count
-            : 0;
 }

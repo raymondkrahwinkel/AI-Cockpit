@@ -899,7 +899,12 @@ internal sealed class PluginSessionDriverAdapter(IPluginSessionDriver inner, Plu
             IsError = turnCompleted.IsError,
             StopReason = turnCompleted.StopReason,
             Usage = turnCompleted.Usage is { } usage
-                ? new TokenUsage(usage.InputTokens, usage.OutputTokens, usage.CacheReadInputTokens, usage.CacheCreationInputTokens) { CacheReported = usage.CacheReported }
+                ? new TokenUsage(usage.InputTokens, usage.OutputTokens, usage.CacheReadInputTokens, usage.CacheCreationInputTokens)
+                {
+                    CacheReported = usage.CacheReported,
+                    CacheCreation5mInputTokens = usage.CacheCreation5mInputTokens,
+                    CacheCreation1hInputTokens = usage.CacheCreation1hInputTokens,
+                }
                 : null,
             TotalCostUsd = turnCompleted.TotalCostUsd,
             NumTurns = turnCompleted.NumTurns,

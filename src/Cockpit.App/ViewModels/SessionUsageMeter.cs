@@ -41,9 +41,17 @@ internal sealed class SessionUsageMeter
     public string Tooltip =>
         $"Input {FormatTokens(InputTokens)} · Output {FormatTokens(OutputTokens)} · " +
         $"Cache read {FormatTokens(CacheReadInputTokens)} · Cache write {FormatTokens(CacheCreationInputTokens)}" +
+        _CacheCreationSplit +
         (TotalCostUsd > 0 ? $" · {FormatCost(TotalCostUsd)}" : string.Empty) +
         $" · {Turns} turn{(Turns == 1 ? string.Empty : "s")}\n" +
         CacheHitLine;
+
+    private string _CacheCreationSplit =>
+        Totals.CacheCreation5mInputTokens is null && Totals.CacheCreation1hInputTokens is null
+            ? string.Empty
+            : $" (5m {_FormatOptionalTokens(Totals.CacheCreation5mInputTokens)} · 1h {_FormatOptionalTokens(Totals.CacheCreation1hInputTokens)})";
+
+    private static string _FormatOptionalTokens(int? tokens) => tokens is { } count ? FormatTokens(count) : "n/a";
 
     public string CacheHitLine => Totals.CacheHitRate is { } session
         ? $"Cache hit: {FormatHitRate(session)} session · {FormatHitRate(Totals.LastTurn?.CacheHitRate)} last turn"
