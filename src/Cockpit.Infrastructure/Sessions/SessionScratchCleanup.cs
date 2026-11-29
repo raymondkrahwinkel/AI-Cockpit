@@ -61,7 +61,14 @@ internal static class SessionScratchCleanup
     public static Task DeleteAsync(string path, string paneId, IWorktreeManager? worktrees, ILogger? logger, Process? process = null)
     {
         var cleanup = _DeleteAsync(path, paneId, worktrees, logger, process);
-        return Cleanups.AddOrUpdate(path, cleanup, (_, earlier) => Task.WhenAll(earlier, cleanup));
+        return _ForgetWhenDoneAsync(path, Cleanups.AddOrUpdate(path, cleanup, (_, earlier) => Task.WhenAll(earlier, cleanup)));
+    }
+
+    private static async Task _ForgetWhenDoneAsync(string path, Task pending)
+    {
+        await pending.ConfigureAwait(false);
+        // The pair, not the key: a newer cleanup for this path stays registered.
+        Cleanups.TryRemove(KeyValuePair.Create(path, pending));
     }
 
     private static async Task _DeleteAsync(string path, string paneId, IWorktreeManager? worktrees, ILogger? logger, Process? process)

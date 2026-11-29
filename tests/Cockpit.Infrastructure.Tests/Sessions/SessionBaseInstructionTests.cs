@@ -32,11 +32,12 @@ public class SessionBaseInstructionTests
             // AC-2401 (F): closing cleans up off the calling (UI) thread, and a restart of the pane can wait for it.
             var callerThread = 0;
             var cleanupThread = 0;
+            var registered = new TaskCompletionSource<IReadOnlyList<WorktreeRecord>>();
             var worktrees = Substitute.For<IWorktreeManager>();
             worktrees.ListAsync(Arg.Any<CancellationToken>()).Returns(_ =>
             {
                 cleanupThread = Environment.CurrentManagedThreadId;
-                return Task.FromResult<IReadOnlyList<WorktreeRecord>>([]);
+                return registered.Task;
             });
             var cleanup = Task.CompletedTask;
             var caller = new Thread(() =>
@@ -46,9 +47,13 @@ public class SessionBaseInstructionTests
             });
             caller.Start();
             caller.Join();
-            Assert.Same(cleanup, SessionScratchCleanup.PendingFor(pane));
+            var pending = SessionScratchCleanup.PendingFor(pane);
+            Assert.False(pending.IsCompleted, "a restart of the pane waits while the cleanup runs");
+            registered.SetResult([]);
             await cleanup;
 
+            Assert.True(pending.IsCompletedSuccessfully);
+            Assert.Same(Task.CompletedTask, SessionScratchCleanup.PendingFor(pane));
             Assert.NotEqual(callerThread, cleanupThread);
             Assert.False(Directory.Exists(created));
         }
