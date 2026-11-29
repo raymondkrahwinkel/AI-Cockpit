@@ -99,6 +99,10 @@ public partial class EditableProfileViewModel : ViewModelBase
     [ObservableProperty]
     private string _assistant;
 
+    // AC-2420: what a manual Compact asks the summary to keep; empty sends the plain compaction.
+    [ObservableProperty]
+    private string _compactFocus;
+
     // AC-1992: the shared brain picker over `Assistant`, shown instead of the text field once a source has brains.
     // A pick writes the reference here; None writes empty, which saves as null.
     public BrainPickerViewModel BrainPicker { get; }
@@ -401,6 +405,12 @@ public partial class EditableProfileViewModel : ViewModelBase
             && SelectedProvider.PluginProviderId is { } autoApproveProviderId
             && _pluginProviderRegistry?.SessionProvider(autoApproveProviderId)?.Capabilities.SupportsPermissions == false);
 
+    // AC-2420: only a provider that compacts in place takes a focus; the Claude plugin is not `IsClaudeProvider`.
+    public bool SupportsContextCompaction =>
+        SelectedProvider.Value == SessionProvider.Plugin
+        && SelectedProvider.PluginProviderId is { } compactionProviderId
+        && _pluginProviderRegistry?.SessionProvider(compactionProviderId)?.Capabilities.SupportsContextCompaction == true;
+
     // The alias suggestions for the editable Claude model field (see `SessionOptionCatalog.ClaudeModelSuggestions`).
     public IReadOnlyList<string> ClaudeModelSuggestions => SessionOptionCatalog.ClaudeModelSuggestions;
 
@@ -592,6 +602,7 @@ public partial class EditableProfileViewModel : ViewModelBase
         OnPropertyChanged(nameof(DisplayLabel));
         OnPropertyChanged(nameof(BaseUrlPlaceholder));
         OnPropertyChanged(nameof(SupportsEnvVars));
+        OnPropertyChanged(nameof(SupportsContextCompaction));
         OnPropertyChanged(nameof(ShowAutoApproveTools));
         OnPropertyChanged(nameof(HasTtyProvider));
         OnPropertyChanged(nameof(IsDefaultKindEffectivelySdk));
@@ -700,6 +711,7 @@ public partial class EditableProfileViewModel : ViewModelBase
         _defaultWorkingDirectory = profile.DefaultWorkingDirectory ?? string.Empty;
         _profileSystemPrompt = profile.SystemPrompt ?? string.Empty;
         _assistant = profile.Assistant ?? string.Empty;
+        _compactFocus = profile.CompactFocus ?? string.Empty;
         BrainPicker = new BrainPickerViewModel(
             pluginProviderRegistry?.MemorySourceRegistrations ?? [],
             profile.Assistant,
@@ -843,6 +855,7 @@ public partial class EditableProfileViewModel : ViewModelBase
             DefaultWorkingDirectory = string.IsNullOrWhiteSpace(DefaultWorkingDirectory) ? null : DefaultWorkingDirectory.Trim(),
             SystemPrompt = string.IsNullOrWhiteSpace(ProfileSystemPrompt) ? null : ProfileSystemPrompt.Trim(),
             Assistant = string.IsNullOrWhiteSpace(Assistant) ? null : Assistant.Trim(),
+            CompactFocus = string.IsNullOrWhiteSpace(CompactFocus) ? null : CompactFocus.Trim(),
             ImageInputMode = ImageInputMode,
             MemoryCapMegabytes = MemoryCapMegabytes is > 0 ? MemoryCapMegabytes : null,
             GuardrailMode = GuardrailMode,

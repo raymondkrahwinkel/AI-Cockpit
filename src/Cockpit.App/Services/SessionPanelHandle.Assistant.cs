@@ -122,7 +122,7 @@ internal sealed partial class SessionPanelHandle : IAssistantSession
         Control?.TryStartReadOnlyTurn(text, cancellationToken)
         ?? ReadOnlyTurnReceipt.Refused(ReadOnlyTurnAdmission.Unavailable);
 
-    Task<bool> IAssistantSession.CompactContextAsync() => _Assistant.CompactContextAsync();
+    Task<bool> IAssistantSession.CompactContextAsync(string? focus) => _Assistant.CompactContextAsync(focus);
 
     void IAssistantSession.AddDivider(string text) =>
         _Assistant.Transcript.Add(new TranscriptEntryViewModel(TranscriptEntryKind.Divider, text));

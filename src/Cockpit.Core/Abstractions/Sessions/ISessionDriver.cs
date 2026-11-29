@@ -70,8 +70,9 @@ public interface ISessionDriver : IAsyncDisposable
     /// Asks the provider to compact this conversation in place (AC-664) — summarise what has been said so far
     /// and carry on as the same conversation, instead of starting a fresh one and losing the transcript. Only
     /// meaningful when <see cref="SessionCapabilities.SupportsContextCompaction"/>; default is a no-op.
+    /// <paramref name="focus"/> is what the summary has to keep (AC-2420); null or blank asks for the plain one.
     /// </summary>
-    Task CompactContextAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+    Task CompactContextAsync(string? focus = null, CancellationToken cancellationToken = default) => Task.CompletedTask;
 
     /// <summary>
     /// Live-switches the running session's permission mode via an Agent SDK control-protocol

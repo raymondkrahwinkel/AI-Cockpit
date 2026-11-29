@@ -204,7 +204,7 @@ public class AssistantSessionHostTests
         // A wrongly triggered hand-over is posted to the dispatcher; a background job runs only after it.
         Dispatcher.UIThread.Invoke(() => { }, DispatcherPriority.Background);
         Assert.Same(first, host.View());
-        driver.Received(1).CompactContextAsync(Arg.Any<CancellationToken>());
+        driver.Received(1).CompactContextAsync(AssistantSystemPrompt.CompactionFocus, Arg.Any<CancellationToken>());
     }
 
     // ── Redrawing the transcript after a resume (AC-684) ──────────────────────────────────────────────────────

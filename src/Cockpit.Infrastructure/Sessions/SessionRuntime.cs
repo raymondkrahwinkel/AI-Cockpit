@@ -398,8 +398,8 @@ internal sealed class SessionRuntime : ISessionRuntime
     public Task InterruptAsync(CancellationToken cancellationToken = default) =>
         _driver?.InterruptAsync(cancellationToken) ?? Task.CompletedTask;
 
-    public Task CompactContextAsync(CancellationToken cancellationToken = default) =>
-        _driver?.CompactContextAsync(cancellationToken) ?? Task.CompletedTask;
+    public Task CompactContextAsync(string? focus = null, CancellationToken cancellationToken = default) =>
+        _driver?.CompactContextAsync(focus, cancellationToken) ?? Task.CompletedTask;
 
     public async Task SetPermissionModeAsync(string mode, CancellationToken cancellationToken = default)
     {
