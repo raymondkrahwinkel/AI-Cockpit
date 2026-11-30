@@ -78,13 +78,7 @@ internal sealed class OnePasswordConnectPage : UserControl
         _context.AvailabilityChanged += (_, _) => Dispatcher.UIThread.Post(_ApplyAvailability);
         AttachedToVisualTree += (_, _) =>
         {
-            _statusSubscription = channel.Subscribe(OnePasswordChannel.StatusChanged, message =>
-            {
-                if (message.Payload.Deserialize<StatusReply>(OnePasswordChannel.Json) is { } status)
-                {
-                    Dispatcher.UIThread.Post(() => _ApplyStatus(status));
-                }
-            });
+            _statusSubscription = channel.Subscribe(OnePasswordChannel.StatusChanged, _ => Dispatcher.UIThread.Post(async () => await _RefreshAsync()));
         };
         DetachedFromVisualTree += (_, _) =>
         {

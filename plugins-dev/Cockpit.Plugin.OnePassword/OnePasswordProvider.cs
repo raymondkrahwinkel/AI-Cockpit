@@ -37,7 +37,7 @@ internal sealed class OnePasswordProvider(OnePasswordCli cli, Func<bool> allowAg
 
     public async Task<VaultItemVersion> GetVersionAsync(string reference, CancellationToken cancellationToken)
     {
-        Connection connection = _Connection() ?? throw new OnePasswordException("not configured");
+        Connection connection = await _ConnectionAsync(cancellationToken).ConfigureAwait(false) ?? throw new OnePasswordException("not configured");
         if (!InVault(reference, connection))
         {
             throw new OnePasswordException("reference outside the connected vault");
@@ -75,7 +75,7 @@ internal sealed class OnePasswordProvider(OnePasswordCli cli, Func<bool> allowAg
                 throw new UnauthorizedAccessException("Agent writes are disabled.");
             }
 
-            Connection connection = _Connection() ?? throw new OnePasswordException("not configured");
+            Connection connection = await _ConnectionAsync(cancellationToken).ConfigureAwait(false) ?? throw new OnePasswordException("not configured");
             JsonObject item;
             string[] arguments;
             if (reference is null)
@@ -197,15 +197,15 @@ internal sealed class OnePasswordProvider(OnePasswordCli cli, Func<bool> allowAg
         remove => _context.AvailabilityChanged -= value;
     }
 
-    public Task<VaultProviderStatus> GetStatusAsync(CancellationToken cancellationToken)
+    public async Task<VaultProviderStatus> GetStatusAsync(CancellationToken cancellationToken)
     {
-        var status = Status();
-        return Task.FromResult(status.State switch
+        var status = await StatusAsync(cancellationToken).ConfigureAwait(false);
+        return status.State switch
         {
             "Connected" => new VaultProviderStatus(VaultProviderState.Connected, "service account", $"reads one vault: {status.Vault}"),
             "Error" => new VaultProviderStatus(VaultProviderState.Error, Error: status.Error),
             _ => new VaultProviderStatus(VaultProviderState.NotConfigured),
-        });
+        };
     }
 
     public async Task<IReadOnlyList<VaultItem>> ListItemsAsync(CancellationToken cancellationToken)
@@ -213,7 +213,7 @@ internal sealed class OnePasswordProvider(OnePasswordCli cli, Func<bool> allowAg
         await _itemsGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var connection = _Connection() ?? throw new OnePasswordException("not configured");
+            var connection = await _ConnectionAsync(cancellationToken).ConfigureAwait(false) ?? throw new OnePasswordException("not configured");
             if (_items is { } cache && cache.Matches(connection) && cache.ExpiresAt > DateTimeOffset.UtcNow)
             {
                 return cache.Items;
@@ -237,9 +237,9 @@ internal sealed class OnePasswordProvider(OnePasswordCli cli, Func<bool> allowAg
         }
     }
 
-    public VaultItem? DescribeReference(string reference)
+    public async Task<VaultItem?> DescribeReferenceAsync(string reference, CancellationToken cancellationToken)
     {
-        var connection = _Connection() ?? throw new OnePasswordException("not configured");
+        var connection = await _ConnectionAsync(cancellationToken).ConfigureAwait(false) ?? throw new OnePasswordException("not configured");
         if (!InVault(reference, connection))
         {
             return null;
@@ -253,7 +253,7 @@ internal sealed class OnePasswordProvider(OnePasswordCli cli, Func<bool> allowAg
 
     public async Task<string> ResolveAsync(string reference, CancellationToken cancellationToken)
     {
-        var connection = _Connection() ?? throw new OnePasswordException("not configured");
+        var connection = await _ConnectionAsync(cancellationToken).ConfigureAwait(false) ?? throw new OnePasswordException("not configured");
         if (!InVault(reference, connection))
         {
             throw new OnePasswordException("reference outside the connected vault");
@@ -301,7 +301,7 @@ internal sealed class OnePasswordProvider(OnePasswordCli cli, Func<bool> allowAg
                 return new StatusReply(availability.ToString(), "Error", null, vaults.Count == 0 ? "token reads no vault" : "token reads more than one vault");
             }
 
-            var stored = _context.TryStoreCredential(JsonSerializer.Serialize(new Connection(token, only.Id, only.Name)));
+            var stored = await _context.TryStoreCredentialAsync(JsonSerializer.Serialize(new Connection(token, only.Id, only.Name)), cancellationToken).ConfigureAwait(false);
             if (stored)
             {
                 _items = null;
@@ -317,16 +317,16 @@ internal sealed class OnePasswordProvider(OnePasswordCli cli, Func<bool> allowAg
         }
     }
 
-    public void Disconnect()
+    public async Task DisconnectAsync(CancellationToken cancellationToken)
     {
-        _context.ClearCredential();
+        await _context.ClearCredentialAsync(cancellationToken).ConfigureAwait(false);
         _items = null;
     }
 
-    public StatusReply Status()
+    public async Task<StatusReply> StatusAsync(CancellationToken cancellationToken)
     {
         var availability = _context.Availability.ToString();
-        if (_Connection() is not { } connection)
+        if (await _ConnectionAsync(cancellationToken).ConfigureAwait(false) is not { } connection)
         {
             return new StatusReply(availability, "NotConfigured", null, null);
         }
@@ -337,7 +337,7 @@ internal sealed class OnePasswordProvider(OnePasswordCli cli, Func<bool> allowAg
 
     public async Task<StatusReply> RetestAsync(CancellationToken cancellationToken)
     {
-        if (_Connection() is { } connection)
+        if (await _ConnectionAsync(cancellationToken).ConfigureAwait(false) is { } connection)
         {
             try
             {
@@ -348,11 +348,11 @@ internal sealed class OnePasswordProvider(OnePasswordCli cli, Func<bool> allowAg
             }
             catch (OnePasswordException exception)
             {
-                return Status() with { State = "Error", Error = exception.Reason };
+                return await StatusAsync(cancellationToken).ConfigureAwait(false) with { State = "Error", Error = exception.Reason };
             }
         }
 
-        return Status();
+        return await StatusAsync(cancellationToken).ConfigureAwait(false);
     }
 
     // True when the reference is op://<vault>/<item>/… and the vault segment is the connected vault, by name or id.
@@ -414,9 +414,9 @@ internal sealed class OnePasswordProvider(OnePasswordCli cli, Func<bool> allowAg
         return found;
     }
 
-    private Connection? _Connection()
+    private async Task<Connection?> _ConnectionAsync(CancellationToken cancellationToken)
     {
-        if (_context.ReadCredential() is not { Length: > 0 } stored)
+        if (await _context.ReadCredentialAsync(cancellationToken).ConfigureAwait(false) is not { Length: > 0 } stored)
         {
             return null;
         }
