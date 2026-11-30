@@ -319,6 +319,7 @@ public interface ICockpitHost
     Task AddMcpServer(McpServerContribution contribution);       // default no-op, returns Task.CompletedTask
     Task<IReadOnlyList<PluginProfileInfo>> GetProfilesAsync();   // default returns []
     Task<PluginProfileModelCatalog> GetProfileModelCatalogAsync(string profileLabel, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<PluginQuotaState>?> GetProfileQuotaAsync(string profileLabel, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<PluginProjectInfo>> GetProjectsAsync();   // default returns []
     Task<string?> GetSessionProjectIdAsync(string paneId, CancellationToken cancellationToken = default); // default null
     void ShowToast(string message, PluginToastSeverity severity = PluginToastSeverity.Information,
@@ -1169,6 +1170,15 @@ availability could not be verified, including after a provider failure or timeou
 Requires SDK 3.99.0 and `"minHostVersion": "0.186.0"` in the calling plugin's manifest. The provider hook has
 the same minimum host version. The SDK contract stays at `"abstractionsVersion": 3`.
 
+### `GetProfileQuotaAsync(string profileLabel, CancellationToken cancellationToken)`
+
+SDK 3.111.0 and host 0.191.0 let a backend plugin read quota without starting a session. Use the label of an
+available local profile from `GetProfilesAsync()`. This call shares the provider reading and cache used by
+`model_options`. Each `PluginQuotaState` carries the provider's window label and duration, used percentage,
+optional reset time, and the original `PluginFactSource` with source and measurement time. Missing windows
+are absent. A measured 0% stays 0%. An empty list means no windows are known, including when the profile or
+provider is unavailable. The default interface implementation returns null.
+
 ### `Task<IReadOnlyList<PluginProjectInfo>> GetProjectsAsync()` {#taskireadonlylistpluginprojectinfo-getprojectsasync}
 The cockpit's **projects** (AC-1737, Abstractions 3.23.0, host 0.112.0), as `PluginProjectInfo(string Id, string Name)`,
 in the operator's order and including the projects with no folder — the same list `list_projects` answers.
@@ -1178,6 +1188,39 @@ in the operator's order and including the projects with no folder — the same l
 - `SourceDirectory` (Abstractions 3.58.0, host 0.153.0) is the project's folder on the machine whose project it is, so
   a server's project names a folder on that server. Null for a project without a folder, or from an older host.
 - Default returns an empty list. Capability `projects.read`.
+
+SDK 3.111.0 and host 0.191.0 extend the backend `ICockpitHost` result with `Repositories` and `Links`.
+`Repositories` gives each declared path and optional label in storage order. `Links` contains only a kind
+(`youtrack`, `github` or `depot`) and an id. On the backend an empty list means the project has no data of that
+kind. A null property means the host did not supply that detail. The UI host does not promise these fields.
+
+Set `minHostVersion` to `0.191.0` if you require these reads. For optional use on older hosts, check the types
+in the SDK assembly actually loaded by the host. Keep the typed uses of the new members in non-inlined methods
+so the older runtime can take the null branch without resolving them.
+
+```csharp
+using System.Runtime.CompilerServices;
+
+static Task<IReadOnlyList<PluginQuotaState>?> ReadQuotaIfAvailable(
+    ICockpitHost host, string label, CancellationToken ct) =>
+    typeof(ICockpitHost).GetMethod("GetProfileQuotaAsync") is null
+        ? Task.FromResult<IReadOnlyList<PluginQuotaState>?>(null)
+        : ReadQuota(host, label, ct);
+
+[MethodImpl(MethodImplOptions.NoInlining)]
+static Task<IReadOnlyList<PluginQuotaState>?> ReadQuota(ICockpitHost host, string label, CancellationToken ct) =>
+    host.GetProfileQuotaAsync(label, ct);
+
+static object? ReadProjectDetailsIfAvailable(PluginProjectInfo project) =>
+    typeof(PluginProjectInfo).GetProperty("Repositories") is null ||
+    typeof(PluginProjectInfo).GetProperty("Links") is null
+        ? null
+        : ReadProjectDetails(project);
+
+[MethodImpl(MethodImplOptions.NoInlining)]
+static object? ReadProjectDetails(PluginProjectInfo project) =>
+    project.Repositories is { } repositories && project.Links is { } links ? new { repositories, links } : null;
+```
 
 ### `Task<string?> GetSessionProjectIdAsync(string paneId, CancellationToken cancellationToken)` {#taskstring-getsessionprojectidasyncstring-paneid-cancellationtoken-cancellationtoken}
 The id of the project the session `paneId` belongs to (AC-1737), or null when it has no project or there is no such

@@ -752,6 +752,14 @@ public interface ICockpitHost
         return Task.FromResult(PluginProfileModelCatalog.Unknown);
     }
 
+    /// <summary>Reads the last reported quota windows for a local profile label from <see cref="GetProfilesAsync"/>.</summary>
+    /// <remarks>Null means unsupported; an empty list means no windows are known for the profile.</remarks>
+    Task<IReadOnlyList<PluginQuotaState>?> GetProfileQuotaAsync(string profileLabel, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult<IReadOnlyList<PluginQuotaState>?>(null);
+    }
+
     /// <summary>
     /// The cockpit's projects (AC-1737), in the operator's order, including the ones with no folder. Read fresh on
     /// every call. On a server, that server's projects.
