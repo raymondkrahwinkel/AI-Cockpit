@@ -123,7 +123,13 @@ internal sealed class OnePasswordCli(ICockpitHost host)
             {
                 var executable = await _ExecutableAsync(cancellationToken).ConfigureAwait(false);
                 usage.CountCall(DateTimeOffset.UtcNow);
-                return await _RunAsync(executable, token, arguments, cancellationToken, input).ConfigureAwait(false);
+                var output = await _RunAsync(executable, token, arguments, cancellationToken, input).ConfigureAwait(false);
+                if (usage.SetError(null))
+                {
+                    StatusChanged?.Invoke();
+                }
+
+                return output;
             }
             catch (OnePasswordException exception) when (exception.Limited)
             {
@@ -153,7 +159,7 @@ internal sealed class OnePasswordCli(ICockpitHost host)
         await _requests.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            usage.SetError(healthError);
+            usage.SetHealthError(healthError);
             await _RefreshLimitsAsync(usage, token, cancellationToken).ConfigureAwait(false);
             StatusChanged?.Invoke();
         }

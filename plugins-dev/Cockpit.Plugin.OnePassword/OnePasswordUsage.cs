@@ -9,6 +9,7 @@ internal sealed partial class OnePasswordUsage
     private RateLimit[]? _limits;
     private DateTimeOffset? _checkedAt;
     private string? _error;
+    private string? _healthError;
     private DateTimeOffset _retryAt;
 
     public void CountCall(DateTimeOffset now)
@@ -25,17 +26,30 @@ internal sealed partial class OnePasswordUsage
         lock (_calls)
         {
             _Prune(now);
-            var error = now < _retryAt ? OnePasswordException.RateLimited(_retryAt - now).Reason : _error;
+            var error = now < _retryAt ? OnePasswordException.RateLimited(_retryAt - now).Reason : _error ?? _healthError;
             var hourAgo = now.AddHours(-1);
             return (error, new UsageReply(_calls.Count(call => call > hourAgo), _calls.Count, _limits, _checkedAt));
         }
     }
 
-    public void SetError(string? error)
+    // The last call's failure; a later successful call clears it, so the status does not stay on a recovered error.
+    public bool SetError(string? error)
     {
         lock (_calls)
         {
+            var changed = _error != error;
             _error = error;
+            return changed;
+        }
+    }
+
+    // Set only by a retest; ordinary calls do not clear it.
+    public void SetHealthError(string? error)
+    {
+        lock (_calls)
+        {
+            _error = null;
+            _healthError = error;
         }
     }
 
