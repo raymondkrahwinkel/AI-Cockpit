@@ -465,13 +465,13 @@
                                                    Foreground="{DynamicResource CockpitTextSecondaryBrush}"/>
                                         <StackPanel Grid.Column="1" Spacing="2" IsVisible="{Binding !IsFreeText}">
                                             <ComboBox ItemsSource="{Binding ChoiceItems}" Classes="policyChoices"
-                                                      SelectedValueBinding="{Binding Value}" SelectedValue="{Binding Value, Mode=TwoWay}"
+                                                      SelectedValueBinding="{Binding Value}" SelectedValue="{Binding ChoiceValue, Mode=TwoWay}"
                                                       DisplayMemberBinding="{Binding Label}"
                                                       IsVisible="{Binding !IsFreeText}" HorizontalAlignment="Stretch"
                                                       PlaceholderText="Not set — provider default"/>
                                             <TextBlock Text="{Binding ManagedLabel}" IsVisible="{Binding ManagedLabel, Converter={x:Static ObjectConverters.IsNotNull}}" Classes="optionsHint"/>
                                         </StackPanel>
-                                        <TextBox Grid.Column="1" Text="{Binding Value}" IsVisible="{Binding IsFreeText}"
+                                        <TextBox Grid.Column="1" Text="{Binding Value, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" IsVisible="{Binding IsFreeText}"
                                                  PlaceholderText="Not set — provider default"/>
                                         <TextBlock Grid.Row="1" Grid.ColumnSpan="2" Text="{Binding ValidationError}"
                                                    IsVisible="{Binding ValidationError, Converter={x:Static ObjectConverters.IsNotNull}}"

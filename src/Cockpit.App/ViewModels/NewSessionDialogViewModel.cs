@@ -1523,7 +1523,21 @@ public sealed partial class PluginTtyOptionSelectionViewModel : ObservableObject
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ValidationError))]
     [NotifyPropertyChangedFor(nameof(ChoiceHint))]
+    [NotifyPropertyChangedFor(nameof(ChoiceValue))]
     private string? _value;
+
+    // The profile editor keeps its hidden combo box bound. It must never write to a free-text option.
+    public string? ChoiceValue
+    {
+        get => IsFreeText ? null : Value;
+        set
+        {
+            if (!IsFreeText)
+            {
+                Value = value;
+            }
+        }
+    }
 
     public string? ChoiceHint => Key == ClaudePluginProfile.PromptCacheLifetimeOptionKey && Value == "1h"
         ? "Cache writes cost 2× instead of 1.25×; pays off when you pause longer than 5 minutes."
