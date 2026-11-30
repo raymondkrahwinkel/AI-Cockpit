@@ -175,6 +175,10 @@ File-source plugins can register `IFileSourceProvider` through `ICockpitHost.Add
 plugin's existing channel, including remote server relays. The initial channel limits file content to
 1 MiB. See the [file source contract](docs/plugins/FILE-SOURCES.md) for ownership and conflict semantics.
 
+From host 0.189.0, plugins can create Sessions desks and rename their own desks by id. The host
+stores the optional `Workspaces.Workspaces[].PluginOwnerId` field in `cockpit.json` so ownership
+survives restarts. The field is local host state. See [session desks](docs/plugins/API-REFERENCE.md#session-desks).
+
 Host 0.137.0 (Abstractions 3.45.0 / UI 3.17.0) adds host-owned Markdown file workspaces.
 In Depot files, Open views a Markdown document, Edit enables changes, and New Markdown file opens a
 draft in the chosen folder. Save or Ctrl+S writes with the original checksum. Pop out and Dock back
