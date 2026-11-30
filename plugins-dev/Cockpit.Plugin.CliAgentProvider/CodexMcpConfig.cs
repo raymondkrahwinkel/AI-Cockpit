@@ -24,12 +24,6 @@ internal static class CodexMcpConfig
     // defaults to 30 s (measured); a cold-started remote server can need more. Servers start concurrently.
     internal const int StartupTimeoutSeconds = 60;
 
-    // The launch choices under which Codex approves the `cockpit` gateway's tools natively. The SDK driver and the
-    // TTY provider give the gateway's `call_tool` the same answer (AC-2433).
-    internal static bool ApprovesGatewayTools(IReadOnlyDictionary<string, string>? options) =>
-        options?.GetValueOrDefault(CodexAppServerSessionDriver.ApprovalOptionKey) == "never"
-        || options?.GetValueOrDefault(WellKnownPluginSessionOptions.PermissionMode) == "bypassPermissions";
-
     public static CodexMcpLaunch Build(IReadOnlyList<PluginMcpServer>? servers, IReadOnlyDictionary<string, string>? options = null)
     {
         if (servers is null || servers.Count == 0)
@@ -46,7 +40,8 @@ internal static class CodexMcpConfig
         {
             var server = servers[index];
             var gateway = server.CockpitHosted && server.Name == "cockpit";
-            var approveTools = gateway && ApprovesGatewayTools(options);
+            var approveTools = gateway && (options?.GetValueOrDefault(CodexAppServerSessionDriver.ApprovalOptionKey) == "never"
+                || options?.GetValueOrDefault(WellKnownPluginSessionOptions.PermissionMode) == "bypassPermissions");
             if (_InlineTable(server, index, environmentVariables, approveTools) is not { } inlineTable)
             {
                 // No usable transport target (neither url nor command) — nothing Codex could connect to.

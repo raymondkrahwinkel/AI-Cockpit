@@ -12,6 +12,11 @@ public sealed class McpToolNames
     private readonly HashSet<string> _usedAliases = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _canonical = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _gateway = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _modelNames = new(StringComparer.Ordinal);
+
+    // AC-2433: the spelling Codex registers a tool under, every character outside [A-Za-z0-9_] as `_`
+    // (rust-v0.172.0, `sanitize_responses_api_tool_name`). Mounted tools never share it, so Codex adds no suffix.
+    public static string ModelName(string name) => new(name.Select(character => char.IsAsciiLetterOrDigit(character) ? character : '_').ToArray());
 
     public static string Alias(string serverName, ISet<string> used)
     {
@@ -37,11 +42,15 @@ public sealed class McpToolNames
                 alias = Alias(serverName, _usedAliases);
                 _aliases.Add(serverName, alias);
             }
-            return ToGateway($"mcp__{alias}__{toolName}")[GatewayPrefix.Length..];
+            return _Map($"mcp__{alias}__{toolName}", mounted: true)[GatewayPrefix.Length..];
         }
     }
 
-    public string ToGateway(string name)
+    public string ToGateway(string name) => _Map(name, mounted: false);
+
+    // Only a mounted tool claims its model name: a name merely mentioned in a brief or a rule must not push a real
+    // tool onto a hashed one.
+    private string _Map(string name, bool mounted)
     {
         if (!name.StartsWith("mcp__", StringComparison.Ordinal))
         {
@@ -49,19 +58,23 @@ public sealed class McpToolNames
         }
         lock (_sync)
         {
-            if (_gateway.TryGetValue(name, out var existing))
+            if (!_gateway.TryGetValue(name, out var candidate))
             {
-                return existing;
+                var full = GatewayPrefix + name[5..];
+                candidate = full;
+                for (var attempt = 0; candidate.Length > MaximumLength || (_canonical.TryGetValue(candidate, out var previous) && previous != name)
+                    || (mounted && _modelNames.TryGetValue(ModelName(candidate), out var owner) && owner != name); attempt++)
+                {
+                    var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{name}/{attempt}")))[..12].ToLowerInvariant();
+                    candidate = full[..Math.Min(full.Length, MaximumLength - hash.Length - 1)] + "_" + hash;
+                }
+                _gateway.Add(name, candidate);
+                _canonical.Add(candidate, name);
             }
-            var full = GatewayPrefix + name[5..];
-            var candidate = full;
-            for (var attempt = 0; candidate.Length > MaximumLength || (_canonical.TryGetValue(candidate, out var previous) && previous != name); attempt++)
+            if (mounted)
             {
-                var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{name}/{attempt}")))[..12].ToLowerInvariant();
-                candidate = full[..Math.Min(full.Length, MaximumLength - hash.Length - 1)] + "_" + hash;
+                _modelNames.TryAdd(ModelName(candidate), name);
             }
-            _gateway.Add(name, candidate);
-            _canonical.Add(candidate, name);
             return candidate;
         }
     }

@@ -72,10 +72,10 @@ internal sealed class CodexAppServerSessionDriver : IPluginSessionDriver, IPlugi
     private IReadOnlyList<string>? _writableRoots;
     private IReadOnlyDictionary<string, string>? _profileEnvironment;
 
-    // AC-2433: whether a tool call runs without a Codex prompt — the launch approved the gateway's tools, or the
-    // thread's approval policy and sandbox in force never ask. Anything Codex did not report stays false. Only the
-    // volatile verdict is read from the gateway's thread.
-    private bool _approvesGatewayTools;
+    // AC-2433: whether a tool call runs without a Codex prompt, whatever the tool — only `never` with full access or
+    // an external sandbox does that. A server's approval default is not proof: a per-tool `approval_mode` in the Codex
+    // config overrides it. Anything Codex did not report stays false. Only the volatile verdict is read from the
+    // gateway's thread.
     private string? _effectiveApproval;
     private string? _effectiveSandboxType;
     private volatile bool _mayCallWithoutPrompt;
@@ -225,7 +225,6 @@ internal sealed class CodexAppServerSessionDriver : IPluginSessionDriver, IPlugi
         // rides the process environment, never the command line (see CodexMcpConfig).
         var mcpLaunch = CodexMcpConfig.Build(mcpServers, options);
         _passedMcpServers = mcpLaunch.ServerNames;
-        _approvesGatewayTools = CodexMcpConfig.ApprovesGatewayTools(options);
         var environmentVariables = _config.BuildEnvironmentVariables();
 
         // The profile's own variables (AC-22) lay under everything the driver sets itself: the config's auth
@@ -346,8 +345,8 @@ internal sealed class CodexAppServerSessionDriver : IPluginSessionDriver, IPlugi
         _UpdateMayCallWithoutPrompt();
     }
 
-    private void _UpdateMayCallWithoutPrompt() => _mayCallWithoutPrompt = _approvesGatewayTools
-        || (_effectiveApproval == "never" && _effectiveSandboxType is "dangerFullAccess" or "externalSandbox");
+    private void _UpdateMayCallWithoutPrompt() =>
+        _mayCallWithoutPrompt = _effectiveApproval == "never" && _effectiveSandboxType is "dangerFullAccess" or "externalSandbox";
 
     private async Task _ObserveTurnReplyAsync(Task<JsonElement> reply)
     {

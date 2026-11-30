@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
+using Cockpit.Core.Mcp;
 using Cockpit.Core.Sessions.Permissions;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
@@ -49,7 +50,9 @@ internal sealed partial class SessionMcpGatewayHost
             || (set?.DelegationCeiling is { } servers && !servers.Contains(origin.ServerName) && !origin.AlwaysMounted))
         {
             exposeDirect(name);
-            return _FallbackError($"'mcp__cockpit__{name}' requires direct authorization or exceeds the session ceiling. Call 'mcp__cockpit__{name}' directly now so its permission rules are applied.");
+            var codex = request.Server.ClientInfo?.Name.Contains("codex", StringComparison.OrdinalIgnoreCase) == true;
+            var callable = "mcp__cockpit__" + (codex ? McpToolNames.ModelName(name) : name);
+            return _FallbackError($"'{callable}' requires direct authorization or exceeds the session ceiling. Call '{callable}' directly now so its permission rules are applied.");
         }
         var parameters = new CallToolRequestParams { Name = name, Arguments = arguments, Meta = request.Params.Meta };
         return await tool.InvokeAsync(new RequestContext<CallToolRequestParams>(request.Server, request.JsonRpcRequest, parameters), ct);
