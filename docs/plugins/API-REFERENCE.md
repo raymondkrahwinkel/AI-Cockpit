@@ -1696,6 +1696,24 @@ static async Task<PluginSessionStartResult> StartOnDeskAsync(ICockpitActions act
 When tracking a desk across starts, keep the returned id and look it up before using the create-by-name recovery.
 Without a `DeskId`, the request-based start uses the active Sessions desk or the first Sessions desk.
 
+### Plugins per session start {#session-start-plugins}
+
+SDK 3.103.0 and host 0.191.0 add `PluginSessionStartRequest.ProviderPlugins`: the provider's own plugins this start
+loads. Null keeps the profile's plugins, and an empty list loads none of them. The same choice is the `plugins` option
+of `start_agent` (a comma-separated list, or `none`).
+
+The Claude provider (0.37.0) takes `name@marketplace` ids and applies the choice on both the SDK and the terminal
+route. It switches each other plugin enabled in the profile's `settings.json` off for that one process, with its skills,
+hooks, commands and MCP servers. It never enables a plugin the profile has off, and it writes no settings file. The
+profile's own hooks, the Cockpit guards, user skills outside a plugin and plugins enabled only by project or managed
+settings stay as they are. A provider without the `plugins` option refuses the start with a reason.
+
+Set `minHostVersion` to `0.191.0` if your plugin sets this property. An older host does not have it.
+
+```csharp
+var request = new PluginSessionStartRequest("Work") { ProviderPlugins = ["superpowers@claude-plugins-official"] };
+```
+
 ### `Task SetClipboardTextAsync(string text)` {#task-setclipboardtextasyncstring-text}
 Puts `text` on the system clipboard. Use as a fallback when there is no active session to inject into.
 

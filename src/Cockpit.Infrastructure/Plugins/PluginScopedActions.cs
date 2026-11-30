@@ -44,6 +44,10 @@ public sealed class PluginScopedActions(string pluginId, string pluginName, ICoc
         {
             options.Add(WellKnownPluginSessionOptions.Effort, effort);
         }
+        if (request.ProviderPlugins is { } plugins)
+        {
+            options.Add(WellKnownPluginSessionOptions.ProviderPlugins, plugins.Count == 0 ? "none" : string.Join(',', plugins));
+        }
 
         var result = await gateway.SpawnAsync(new AgentSpawnRequest(
             SpawnTarget.NamedByAPlugin(deskId ?? string.Empty, pluginId), request.ProfileLabel, request.ProjectId,

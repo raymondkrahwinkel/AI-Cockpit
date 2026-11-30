@@ -81,6 +81,7 @@ internal static class ClaudeOptionChoices
         new(ClaudeSdkSessionDriver.PermissionModeOptionKey, "Permission mode", _Values(PermissionModes, PermissionModeLabels), "default"),
         new(ClaudeSdkSessionDriver.ModelOptionKey, "Model"),
         new(ClaudeSdkSessionDriver.EffortOptionKey, "Effort", _Values(EffortLevels, EffortLabels), "medium"),
+        new(WellKnownPluginSessionOptions.ProviderPlugins, "Plugins to load (name@marketplace, comma-separated, or none)"),
     ];
 
     private static IReadOnlyList<PluginSessionOptionValue> _Values(IReadOnlyList<string> values, IReadOnlyDictionary<string, string> labels) =>

@@ -28,13 +28,23 @@ public class ClaudeSdkArgumentsTests
     }
 
     [Fact]
-    public void BuildArguments_Bypass_WiresNoPermissionPromptTool()
+    public void BuildArguments_Bypass_WiresNoPermissionPromptTool_AndNoPluginsKeepsTheProfileHooks()
     {
+        const string profile = """{"enabledPlugins":{"a@m":true,"b@m":false,"c@m":true},"hooks":{"PreToolUse":[]}}""";
+        var directory = Directory.CreateTempSubdirectory().FullName;
+        var path = Path.Combine(directory, "settings.json");
+        File.WriteAllText(path, profile);
+
         // Bypass allows everything with no prompt; wiring the stdio permission tool would re-introduce prompts.
-        var arguments = ClaudeSdkArguments.BuildArguments("bypassPermissions", null, null, false);
+        var arguments = ClaudeSdkArguments.BuildArguments("bypassPermissions", null, null, false, pluginSelection: "none", stateDirectory: directory);
 
         Assert.DoesNotContain("--permission-prompt-tool", arguments);
         Assert.True(SequenceAssert.ContainsInOrder(arguments, "--permission-mode", "bypassPermissions"));
+        // The whole per-session settings: only plugins go off, so nothing here can switch the profile's safety hooks off.
+        Assert.True(SequenceAssert.ContainsInOrder(arguments, "--settings", """{"enabledPlugins":{"a@m":false,"c@m":false}}"""));
+        Assert.DoesNotContain("--setting-sources", arguments);
+        Assert.Equal(profile, File.ReadAllText(path));
+        Directory.Delete(directory, recursive: true);
     }
 
     // The defect this flag exists for (AC — assistant would not start on Windows): the appended system prompt is the
