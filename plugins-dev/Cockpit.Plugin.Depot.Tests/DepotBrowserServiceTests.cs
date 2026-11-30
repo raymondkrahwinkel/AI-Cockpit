@@ -9,6 +9,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Cockpit.Plugins.Abstractions.Files;
+using Cockpit.Plugins.Abstractions.Projects;
 
 namespace Cockpit.Plugin.Depot.Tests;
 
@@ -207,6 +208,7 @@ public class DepotBrowserServiceTests
     public async Task Upload_NeedsTheEditorRole_AViewerWritesNothing()
     {
         await _CreateContractAsync();
+        await _MemorySourceContractAsync();
         var viewer = new _Rig("Viewer");
 
         var binary = await viewer.Service.UploadAsync(_Request("a.png"), default);
@@ -242,6 +244,44 @@ public class DepotBrowserServiceTests
 
     private static IFileSource _Source(_Rig rig) => new Files.DepotFileSourceProvider(rig.Host,
         () => rig.Connections).Open("c1");
+
+    private static async Task _MemorySourceContractAsync()
+    {
+        const string project = "acme/cockpit";
+        const string path = "a.md";
+        var depot = new _ConditionalDepot();
+        depot.Files[path] = "# original";
+        var rig = new _Rig { RestResponse = depot.Respond };
+        var files = new Files.DepotFileSourceProvider(rig.Host, () => rig.Connections);
+        var source = Assert.Single(DepotMemorySource.BuildRegistrations(rig.Connections, rig.Host, files: files));
+        var read = Assert.IsType<Func<string, string, CancellationToken, Task<ProjectMemoryReadResult>>>(source.ReadAsync);
+        var write = Assert.IsType<Func<string, string, string, string, CancellationToken, Task<ProjectMemoryWriteResult>>>(source.WriteAsync);
+
+        var duplicate = await write(project, path, "# duplicate", "", default);
+        Assert.Equal(ProjectMemoryWriteOutcome.Conflict, duplicate.Outcome);
+        Assert.Equal("# original", depot.Files[path]);
+
+        var original = await read(project, path, default);
+        Assert.Equal((ProjectMemoryReadOutcome.Success, "# original"), (original.Outcome, original.Content));
+        Assert.False(string.IsNullOrEmpty(original.Checksum));
+        var written = await write(project, path, "# saved", original.Checksum!, default);
+        Assert.Equal(ProjectMemoryWriteOutcome.Written, written.Outcome);
+        Assert.False(string.IsNullOrEmpty(written.Checksum));
+        Assert.Equal(written.Checksum, (await read(project, path, default)).Checksum);
+        Assert.Equal(ProjectMemoryWriteOutcome.Conflict, (await write(project, path, "# stale", original.Checksum!, default)).Outcome);
+        Assert.Equal("# saved", depot.Files[path]);
+
+        depot.Files.Remove(path);
+        Assert.Equal(ProjectMemoryReadOutcome.NotFound, (await read(project, path, default)).Outcome);
+        Assert.Equal(ProjectMemoryWriteOutcome.Conflict, (await write(project, path, "# stale", written.Checksum!, default)).Outcome);
+        Assert.False(depot.Files.ContainsKey(path));
+
+        rig.Connections = [new("c1", "Work", "https://different.example.com")];
+        var attempts = rig.RestCalls.Count;
+        Assert.Equal(ProjectMemoryReadOutcome.Unavailable, (await read(project, path, default)).Outcome);
+        Assert.Equal(ProjectMemoryWriteOutcome.Unavailable, (await write(project, path, "# other", "", default)).Outcome);
+        Assert.Equal(attempts, rig.RestCalls.Count);
+    }
 
     private static async Task _ReadSaveContractAsync()
     {
@@ -323,7 +363,11 @@ public class DepotBrowserServiceTests
             if (uri.AbsolutePath.EndsWith("/read", StringComparison.Ordinal))
             {
                 var path = json.RootElement[0].GetString() ?? throw new InvalidOperationException("The read request had no path.");
-                return JsonSerializer.Serialize(new { files = new[] { new { path, content = Files[path], checksum = _Checksum(Files[path]) } }, truncated = false });
+                if (!Files.TryGetValue(path, out var text))
+                {
+                    return JsonSerializer.Serialize(new { files = Array.Empty<object>(), missing = new[] { path }, truncated = false });
+                }
+                return JsonSerializer.Serialize(new { files = new[] { new { path, content = text, checksum = _Checksum(text) } }, missing = Array.Empty<string>(), truncated = false });
             }
             var entry = json.RootElement[0];
             var target = entry.GetProperty("path").GetString() ?? throw new InvalidOperationException("The write request had no path.");
