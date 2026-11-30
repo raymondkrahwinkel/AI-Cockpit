@@ -626,6 +626,11 @@ public partial class EditableProfileViewModel : ViewModelBase
                 // AC-1102: a key the profile does not store stays blank, never borrowing the option's declared
                 // default — Apply would persist that as the operator's own choice and pin a value nobody picked.
                 var value = storedDefaults?.GetValueOrDefault(option.Key);
+                if (providerId == ClaudePluginProfile.ProviderId && option.Key == ClaudePluginProfile.PromptCacheLifetimeOptionKey)
+                {
+                    value ??= option.DefaultValue;
+                }
+
                 var editor = new PluginTtyOptionSelectionViewModel(option.Key, option.Label, option.Choices, value, option.ChoiceLabels, _orgPolicy);
                 if (option.Key == WellKnownPluginSessionOptions.Model)
                 {
@@ -883,6 +888,7 @@ public partial class EditableProfileViewModel : ViewModelBase
 
         var defaults = PluginOptionDefaults
             .Where(option => !string.IsNullOrWhiteSpace(option.Value))
+            .Where(option => option.Key != ClaudePluginProfile.PromptCacheLifetimeOptionKey || option.Value != "default")
             .ToDictionary(option => option.Key, option => option.Value!);
         return defaults.Count > 0 ? defaults : null;
     }
