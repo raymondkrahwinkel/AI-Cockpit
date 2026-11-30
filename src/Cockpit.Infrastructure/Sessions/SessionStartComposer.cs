@@ -78,9 +78,24 @@ public sealed class SessionStartComposer(
             IsolateInWorktree = request.IsolateInWorktree ?? composed?.IsolateInWorktree ?? false,
             EnabledMcpServerNames = request.EnabledMcpServerNames ?? composed?.EnabledMcpServerNames,
             LaunchOptions = request.LaunchOptions ?? profile.Defaults?.OptionDefaults,
-            SystemPrompt = request.SystemPrompt ?? composed?.SystemPrompt ?? profileOnly.SystemPrompt,
+            SystemPrompt = request.SystemPrompt ?? composed?.SystemPrompt
+                ?? await _InformationPromptAsync(request.InformationProjectId, profile, cancellationToken).ConfigureAwait(false)
+                ?? profileOnly.SystemPrompt,
             IsComposed = true,
         }, cancellationToken).ConfigureAwait(false);
+    }
+
+    // AC-2439: the project's block for a session that is not the project's; its brain stays out (#220).
+    private async Task<string?> _InformationPromptAsync(string? projectId, SessionProfile profile, CancellationToken cancellationToken)
+    {
+        if (projectId is not { Length: > 0 })
+        {
+            return null;
+        }
+
+        var project = await FindProjectAsync(projectId).ConfigureAwait(false)
+            ?? throw new InvalidOperationException($"There is no project with id '{projectId}'.");
+        return (await ComposeAsync(project with { Assistant = null }, profile, cancellationToken).ConfigureAwait(false)).SystemPrompt;
     }
 
     // AC-1992: the brain this start loads, decided here for every start, composed or not, so neither the dialog nor

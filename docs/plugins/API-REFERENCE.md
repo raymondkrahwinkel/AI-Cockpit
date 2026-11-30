@@ -141,7 +141,7 @@ discovery list: if a contribution point is not in this table, it does not exist.
 | `projects.fields` | Fields on a project | Sensitive | 0.7.0 | — | `ICockpitHost.AddProjectField`, `ICockpitHost.ProjectFields`, `ICockpitHost.ClaimProjectOwnership`, `ICockpitHost.GetProjectFieldOwnership` |
 | `projects.read` | Reading project field values | Sensitive | 0.7.0 | `key` | `ICockpitHost.GetProjectFieldValueAsync`, `ICockpitHost.GetProjectFieldValuesAsync`, `ICockpitHost.GetProjectsAsync`, `ICockpitHost.GetSessionProjectIdAsync`, `ICockpitUiHost.GetProjectsAsync` |
 | `projects.memory-source` | Offering a project memory source | Sensitive | 0.10.0 | `scheme` | `ICockpitHost.AddProjectMemorySource`, `ICockpitHost.RemoveProjectMemorySource`, `ICockpitHost.ProjectMemorySources`, `ICockpitHost.AddProjectMemorySourceFamily`, `ICockpitHost.RewriteProjectReferencesAsync` |
-| `projects.memory-read` | Reading project memory | Sensitive | 0.22.0 | — | `ICockpitHost.GetProjectMemoryRowsAsync` |
+| `projects.memory-read` | Reading project memory | Sensitive | 0.22.0 | — | `ICockpitHost.GetProjectMemoryRowsAsync`, `ICockpitHost.GetMemoryRowsOfProjectAsync` |
 | `projects.shared-source` | Offering shared projects | Sensitive | 0.19.0 | `key` | `ICockpitHost.AddSharedProjectSource`, `ICockpitHost.RemoveSharedProjectSource`, `ICockpitHost.SharedProjectSources` |
 | `tracking.providers` | Being an issue tracker | Sensitive | 0.3.0 | — | `ICockpitHost.AddTrackerProvider`, `ICockpitHost.TrackerProviders` |
 | `workspaces.git` | Reading and preparing git working copies | Sensitive | 0.3.0 | `directory` | `ICockpitHost.CreateRunWorktreeAsync`, `ICockpitHost.DetectGitDirectoryStatusAsync` |
@@ -319,6 +319,7 @@ public interface ICockpitHost
     Task AddMcpServer(McpServerContribution contribution);       // default no-op, returns Task.CompletedTask
     Task<IReadOnlyList<PluginProfileInfo>> GetProfilesAsync();   // default returns []
     Task<PluginProfileModelCatalog> GetProfileModelCatalogAsync(string profileLabel, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<PluginQuotaState>?> GetProfileQuotaAsync(string profileLabel, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<PluginProjectInfo>> GetProjectsAsync();   // default returns []
     Task<string?> GetSessionProjectIdAsync(string paneId, CancellationToken cancellationToken = default); // default null
     void ShowToast(string message, PluginToastSeverity severity = PluginToastSeverity.Information,
@@ -340,6 +341,8 @@ public interface ICockpitHost
                                             CancellationToken cancellationToken = default); // default null
     Task<IReadOnlyList<ProjectMemoryRow>> GetProjectMemoryRowsAsync(string? paneId = null,
                                             CancellationToken cancellationToken = default); // default []
+    Task<IReadOnlyList<ProjectMemoryRow>?> GetMemoryRowsOfProjectAsync(string projectId,
+                                            CancellationToken cancellationToken = default); // default null
     void AddProjectMemorySource(ProjectMemorySourceRegistration registration);    // default no-op
     IReadOnlyList<ProjectMemorySourceRegistration> ProjectMemorySources { get; } // default []
     Task<int> RewriteProjectReferencesAsync(string scheme, Func<string, string?> rewrite,
@@ -1169,6 +1172,15 @@ availability could not be verified, including after a provider failure or timeou
 Requires SDK 3.99.0 and `"minHostVersion": "0.186.0"` in the calling plugin's manifest. The provider hook has
 the same minimum host version. The SDK contract stays at `"abstractionsVersion": 3`.
 
+### `GetProfileQuotaAsync(string profileLabel, CancellationToken cancellationToken)`
+
+SDK 3.111.0 and host 0.191.0 let a backend plugin read quota without starting a session. Use the label of an
+available local profile from `GetProfilesAsync()`. This call shares the provider reading and cache used by
+`model_options`. Each `PluginQuotaState` carries the provider's window label and duration, used percentage,
+optional reset time, and the original `PluginFactSource` with source and measurement time. Missing windows
+are absent. A measured 0% stays 0%. An empty list means no windows are known, including when the profile or
+provider is unavailable. The default interface implementation returns null.
+
 ### `Task<IReadOnlyList<PluginProjectInfo>> GetProjectsAsync()` {#taskireadonlylistpluginprojectinfo-getprojectsasync}
 The cockpit's **projects** (AC-1737, Abstractions 3.23.0, host 0.112.0), as `PluginProjectInfo(string Id, string Name)`,
 in the operator's order and including the projects with no folder — the same list `list_projects` answers.
@@ -1178,6 +1190,39 @@ in the operator's order and including the projects with no folder — the same l
 - `SourceDirectory` (Abstractions 3.58.0, host 0.153.0) is the project's folder on the machine whose project it is, so
   a server's project names a folder on that server. Null for a project without a folder, or from an older host.
 - Default returns an empty list. Capability `projects.read`.
+
+SDK 3.111.0 and host 0.191.0 extend the backend `ICockpitHost` result with `Repositories` and `Links`.
+`Repositories` gives each declared path and optional label in storage order. `Links` contains only a kind
+(`youtrack`, `github` or `depot`) and an id. On the backend an empty list means the project has no data of that
+kind. A null property means the host did not supply that detail. The UI host does not promise these fields.
+
+Set `minHostVersion` to `0.191.0` if you require these reads. For optional use on older hosts, check the types
+in the SDK assembly actually loaded by the host. Keep the typed uses of the new members in non-inlined methods
+so the older runtime can take the null branch without resolving them.
+
+```csharp
+using System.Runtime.CompilerServices;
+
+static Task<IReadOnlyList<PluginQuotaState>?> ReadQuotaIfAvailable(
+    ICockpitHost host, string label, CancellationToken ct) =>
+    typeof(ICockpitHost).GetMethod("GetProfileQuotaAsync") is null
+        ? Task.FromResult<IReadOnlyList<PluginQuotaState>?>(null)
+        : ReadQuota(host, label, ct);
+
+[MethodImpl(MethodImplOptions.NoInlining)]
+static Task<IReadOnlyList<PluginQuotaState>?> ReadQuota(ICockpitHost host, string label, CancellationToken ct) =>
+    host.GetProfileQuotaAsync(label, ct);
+
+static object? ReadProjectDetailsIfAvailable(PluginProjectInfo project) =>
+    typeof(PluginProjectInfo).GetProperty("Repositories") is null ||
+    typeof(PluginProjectInfo).GetProperty("Links") is null
+        ? null
+        : ReadProjectDetails(project);
+
+[MethodImpl(MethodImplOptions.NoInlining)]
+static object? ReadProjectDetails(PluginProjectInfo project) =>
+    project.Repositories is { } repositories && project.Links is { } links ? new { repositories, links } : null;
+```
 
 ### `Task<string?> GetSessionProjectIdAsync(string paneId, CancellationToken cancellationToken)` {#taskstring-getsessionprojectidasyncstring-paneid-cancellationtoken-cancellationtoken}
 The id of the project the session `paneId` belongs to (AC-1737), or null when it has no project or there is no such
@@ -1426,6 +1471,36 @@ offers your `SignInAsync` and retries) or `.Failed(reason)`; never throw. Leave 
 source as read-only: it is not offered anywhere a note could be captured. Setting it raises your manifest's
 `minHostVersion` to `0.31.0`.
 
+**Sessionless memory files (AC-2434).** `ReadAsync(location, path, ct)` and
+`WriteAsync(location, path, content, baseChecksum, ct)` are optional delegates from SDK 3.110.0 and host 0.191.0.
+Use the registration for the location's connection. Depot takes one `organization/project` address and a
+relative path within it. For a brain value `organization/project@server`, select the registration for that
+server and pass `organization/project` as the location. Calls use the connection's existing Depot sign-in and
+Depot applies its project and file permissions.
+
+- `ReadAsync` returns `Success` with the full `Content` and its `Checksum` from the same version. Other outcomes
+  are `NotFound`, `Forbidden`, `AuthorizationRequired`, and `Unavailable`. An incomplete or ambiguous reply
+  gives `Unavailable`. Depot may conceal a restricted path by reporting it missing.
+- `WriteAsync` sends an empty `baseChecksum` to create only if the file is absent. Pass a checksum from a read
+  or confirmed write to replace only that version. `Written` carries the new checksum. `Conflict` also covers
+  an existing file on create and a deleted file on update. Other outcomes are `Forbidden`,
+  `AuthorizationRequired`, and `Unavailable`. Re-read before deciding how to retry a conflict or an unconfirmed
+  write. Both operations propagate caller cancellation.
+
+If the delegates are required, set `minHostVersion` to `0.191.0`. For optional support on older hosts, probe the
+loaded registration by property name. Both an absent getter and a null value mean the capability is unavailable.
+
+```csharp
+static Delegate? MemoryFileCapability(ProjectMemorySourceRegistration registration, string property) =>
+    typeof(ProjectMemorySourceRegistration).GetProperty(property)?.GetValue(registration) as Delegate;
+
+var canRead = MemoryFileCapability(registration, "ReadAsync") is not null;
+var canWrite = MemoryFileCapability(registration, "WriteAsync") is not null;
+```
+
+Keep the typed getter, call, and result handling in a separate non-inlined method called only after the probe.
+Keep that method's signature on types already available in the older host so it can resolve the fallback.
+
 **Optional brain roles (SDK 3.73.0, host 0.162.0).** Alongside `ListBrainsAsync` and `BrainInstruction`, a source
 can set `ListRolesAsync(brainValue, ct)` and `LoadRoleAsync(brainValue, role, ct)`. Their results use
 `RoleSourceOutcome.Success`, `NoRoles` or `Unavailable`; a list carries `SessionRole(Name, Description)` rows,
@@ -1541,6 +1616,16 @@ the same rule applies to what it is about to do with them.
 var rows = await host.GetProjectMemoryRowsAsync();
 ```
 
+### `Task<IReadOnlyList<ProjectMemoryRow>?> GetMemoryRowsOfProjectAsync(string projectId, CancellationToken cancellationToken = default)` {#memory-rows-of-project}
+
+SDK 3.112.0 and host 0.191.0 read a local project's memory rows by its id, without a session. The rows have the same
+shape as `GetProjectMemoryRowsAsync`: every Memory row, with `ReachesSessions` reported. An unknown or empty id answers
+an empty list. Null means unsupported, which the default implementation returns. Capability `projects.memory-read`.
+
+Set `minHostVersion` to `0.191.0` if you require this read. For optional use on older hosts, check
+`typeof(ICockpitHost).GetMethod("GetMemoryRowsOfProjectAsync")` and keep the call in a non-inlined method, as shown
+under `GetProjectsAsync`.
+
 ### `Task SetSessionStatusline(string paneId, string statusline)` / `Task SetSessionName(string paneId, string name)` / `Task SuggestSessionName(string paneId, string name)` {#task-setsessionstatuslinestring-paneid-string-statusline--task-setsessionnamestring-paneid-string-name--task-suggestsessionnamestring-paneid-string-name}
 
 How a plugin labels a session it just gave work to (AC-13, AC-310). The statusline is the accented line under a
@@ -1581,6 +1666,10 @@ public interface ICockpitActions
                                    string? workingDirectory = null);                         // default throws
     Task<string> StartSessionAsync(string profileLabel, string? prompt,
                                    string? workingDirectory, string? sessionName);           // default throws
+    bool SupportsSessionDesks { get; }                                                      // default false
+    Task<IReadOnlyList<PluginSessionDesk>> GetSessionDesksAsync();
+    Task<PluginSessionDesk> CreateSessionDeskAsync(string name);
+    Task<bool> RenameSessionDeskAsync(string deskId, string name);
     Task<string> DelegateAsync(string profileLabel, string prompt,
                                string? workingDirectory = null, TimeSpan? timeout = null);   // default throws
     Task<string> DelegateAsync(string profileLabel, string prompt, string? workingDirectory,
@@ -1651,6 +1740,87 @@ That protects an old plugin on a new host. The other direction is on you: plugin
 and bind to the host's copy, so a host older than this member loads an SDK that does not have it and the call fails
 before any default body runs. **A plugin calling this overload must raise its manifest's `minHostVersion`** — no
 interface default can stand in for that.
+
+### Session desks {#session-desks}
+
+SDK 3.110.0 and host 0.191.0 add desk actions through `ICockpitHost.Actions` on the host running the plugin backend.
+`GetSessionDesksAsync` returns the current desks with their stable `Id`, display `Name` and `TypeId`
+(`Sessions`, `Dashboard`, `Projects` or a plugin workspace type id).
+
+`CreateSessionDeskAsync` trims the name and rejects blank names. Concurrent calls from the same plugin with the same
+current name, compared case-insensitively, get the same desk id. A desk owned by the operator or another plugin can
+have the same display name. Creating a desk leaves the active desk selected.
+
+`RenameSessionDeskAsync` trims the name and returns true only for an existing Sessions desk owned by the caller.
+Ownership survives a host restart. Desk creation and renaming require no additional consent. The operator controls
+deletion. Check the current list by id before starting a session and create a replacement if the id is gone.
+An operator rename keeps the id. If the desk disappears between lookup and start, the explicit id is refused.
+
+Set `minHostVersion` to `0.191.0` if your plugin requires desk actions. For optional support on earlier hosts that
+already support request-based session start, probe the loaded interface by name. Put typed desk calls in a separate
+non-inlined method so older hosts can compile the fallback without resolving the new members or types.
+
+```csharp
+using System.Runtime.CompilerServices;
+using Cockpit.Plugins.Abstractions;
+using Cockpit.Plugins.Abstractions.Sessions;
+
+static Task<PluginSessionStartResult> StartAsync(ICockpitActions actions, string profileLabel, string deskName) =>
+    typeof(ICockpitActions).GetProperty("SupportsSessionDesks")?.GetValue(actions) is true
+        ? StartOnDeskAsync(actions, profileLabel, deskName)
+        : actions.StartSessionAsync(new PluginSessionStartRequest(profileLabel));
+
+[MethodImpl(MethodImplOptions.NoInlining)]
+static async Task<PluginSessionStartResult> StartOnDeskAsync(ICockpitActions actions, string profileLabel, string deskName)
+{
+    var desk = await actions.CreateSessionDeskAsync(deskName);
+    return await actions.StartSessionAsync(new PluginSessionStartRequest(profileLabel, DeskId: desk.Id));
+}
+```
+
+When tracking a desk across starts, keep the returned id and look it up before using the create-by-name recovery.
+Without a `DeskId`, the request-based start uses the active Sessions desk or the first Sessions desk.
+
+### Plugins per session start {#session-start-plugins}
+
+SDK 3.110.0 and host 0.191.0 add `PluginSessionStartRequest.ProviderPlugins`: the provider's own plugins this start
+loads. Null keeps the profile's plugins, and an empty list loads none of them. The same choice is the `plugins` option
+of `start_agent` (a comma-separated list, or `none`).
+
+The Claude provider (0.42.0) takes `name@marketplace` ids and applies the choice on both the SDK and the terminal
+route. It switches each other plugin enabled in the profile's `settings.json` off for that one process, with its skills,
+hooks, commands and MCP servers. It never enables a plugin the profile has off, and it writes no settings file. The
+profile's own hooks, the Cockpit guards, user skills outside a plugin and plugins enabled only by project or managed
+settings stay as they are. A provider without the `plugins` option refuses the start with a reason.
+
+Set `minHostVersion` to `0.191.0` if your plugin sets this property. An older host does not have it.
+
+```csharp
+var request = new PluginSessionStartRequest("Work") { ProviderPlugins = ["superpowers@claude-plugins-official"] };
+```
+
+### Project information for a session outside the project {#session-start-information-project}
+
+SDK 3.112.0 and host 0.191.0 add `PluginSessionStartRequest.InformationProjectId`, for a session that should know a
+local project without belonging to it, such as one working in its own ticket worktree.
+
+- The system prompt gets the project's block: repositories, behaviour prompt, and the instruction (with ticked content),
+  memory, reference and information rows that reach sessions. Secret and unshared rows stay out.
+- The session has no project: no isolation, working folder, default profile or role, MCP choices or project brain, and
+  no project is derived from the working folder. `Brain` or the profile decides the brain; the project naming another
+  one refuses nothing.
+- The host mounts the globally enabled MCP servers that serve the project's memory rows, unless the project turned them
+  off. It adds them to a profile's preselection and to an explicit `McpServers` list, where the usual refusals apply
+  (for example a missing OAuth sign-in). A project without such a server just starts with the block.
+- An unknown id, or an id together with `ProjectId`, refuses the start. Null or empty changes nothing.
+- The value is not kept for a restore after a restart, and `CheckSessionMcpServersAsync` and
+  `AddSessionMcpServerAsync` do not know it.
+
+Set `minHostVersion` to `0.191.0` if your plugin sets this property. An older host does not have it.
+
+```csharp
+var request = new PluginSessionStartRequest("Work", WorkingDirectory: worktree) { InformationProjectId = projectId };
+```
 
 ### `Task SetClipboardTextAsync(string text)` {#task-setclipboardtextasyncstring-text}
 Puts `text` on the system clipboard. Use as a fallback when there is no active session to inject into.

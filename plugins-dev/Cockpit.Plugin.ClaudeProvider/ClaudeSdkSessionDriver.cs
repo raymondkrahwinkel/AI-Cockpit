@@ -233,7 +233,10 @@ internal sealed class ClaudeSdkSessionDriver : IPluginSessionDriver, IPluginMcpT
         }
 
         _systemPromptPath = ClaudePrivateTempFile.WriteSystemPrompt(appendSystemPrompt);
-        var arguments = ClaudeSdkArguments.BuildArguments(permissionMode, effectiveModel, resumeSessionId, continueMostRecent: false, appendSystemPromptPath: _systemPromptPath, mcpConfigPath: _mcpConfigPath, strictMcpConfig: unattended, environment: _profileEnvironment);
+        var arguments = ClaudeSdkArguments.BuildArguments(permissionMode, effectiveModel, resumeSessionId, continueMostRecent: false, appendSystemPromptPath: _systemPromptPath, mcpConfigPath: _mcpConfigPath, strictMcpConfig: unattended, environment: _profileEnvironment,
+            pluginSelection: _ResolveOption(options, WellKnownPluginSessionOptions.ProviderPlugins, defaultValue: null),
+            // No environment fallback: _BuildEnvironment clears an inherited CLAUDE_CONFIG_DIR for a default-dir profile.
+            stateDirectory: ClaudeConfigPaths.ResolveStateDirectory(_config.ConfigDir, environmentConfigDir: null, userHome));
         var environment = _BuildEnvironment(userHome);
         ClaudePromptCacheLifetime.Apply(options, environment);
 

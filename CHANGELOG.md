@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- AC-2437: Plugins can read reported quota windows for a configured profile and list a project's repositories and YouTrack, GitHub and Depot links without starting a session (Plugin SDK 3.111.0, Cockpit 0.191.0).
+
+- AC-2433: A Codex session no longer stops on its first MCP tool call through the Cockpit bridge. An SDK session that never asks and has full access runs the call right away. Every other session is told at once to call the tool directly, with its exact name unless another tool reads the same to Codex (Codex provider 0.17.2).
+
+- AC-2434: Plugins can read a text file with its checksum and conditionally create or update it through a Depot memory source without starting a session. Available in Plugin SDK 3.110.0 and Cockpit 0.191.0.
+
+- AC-2430: A session start can name the Claude Code plugins it loads, so a session carries less before its first turn. `start_agent` takes `options.plugins` (`name@marketplace`, comma-separated, or `none`), and plugins use `PluginSessionStartRequest.ProviderPlugins` (Plugin SDK 3.110.0, Cockpit 0.191.0, Claude provider 0.42.0). Profile hooks, the Cockpit guards and skills outside a plugin stay on, and no settings file is changed. Without the option nothing changes.
+
+- AC-2435: A local session can reuse one OpenSSH connection per host for multiple commands. The status bar shows open connections and lets the operator close them. Connections close when their session ends.
+
+- AC-2431: Plugins can list desks, create a Sessions desk by name, and rename their own desks by id. Ownership survives a Cockpit restart. Available in Plugin SDK 3.110.0 and Cockpit 0.191.0.
+
 - AC-2391: The 1Password and Bitwarden plugins no longer hold up the thread they run on while Cockpit reads or writes their stored token in its settings file (up to 10 seconds when another write was busy). Plugins get asynchronous calls for their vault token; the old blocking calls keep working but are marked obsolete (1Password plugin 0.3.3, Bitwarden plugin 0.2.1, Plugin SDK 3.109.0).
 
 - A code block in the chat with a line wider than the view now keeps its horizontal scrollbar below the text, so the last line stays visible, selectable and copyable. This covers tool results too; their scrollbars now stay visible instead of appearing on hover.

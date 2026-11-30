@@ -30,6 +30,8 @@ public sealed record Workspace(string Id, string Name, WorkspaceType Type)
     // AC-1750: what a plugin workspace shows (a file), set when opened with a key; null for a workspace opened without one.
     public string? InstanceKey { get; init; }
 
+    public string? PluginOwnerId { get; init; }
+
     // AC-1750: the preview tab, which the next preview replaces in place until it is pinned.
     public bool IsPreview { get; init; }
 

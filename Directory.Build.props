@@ -475,7 +475,13 @@
     <!-- 0.188.3 (AC-2401): fewer UI freezes from ACL, file and process work on the UI thread; no API change. -->
     <!-- 0.189.0 (AC-2405): one cache model for every provider, cache hit rate in the usage tooltip (SDK 3.101.0). -->
     <!-- 0.190.0: AC-2436 exposes each session's resolved context guard to plugins. -->
-    <VersionPrefix>0.190.0</VersionPrefix>
+    <!-- 0.191.0 (AC-2431): plugin session desk actions (SDK 3.110.0). -->
+    <!-- 0.191.0 (AC-2435): optional server instructions on Cockpit-hosted MCP endpoints (SDK 3.110.0). -->
+    <!-- 0.191.0 (AC-2430): choose the provider plugins a session start loads (SDK 3.110.0). -->
+    <!-- 0.191.0 (AC-2434): optional conditional file operations on project memory sources (SDK 3.110.0). -->
+    <!-- 0.191.0 (AC-2437): plugin profile quota and project detail reads (SDK 3.111.0). -->
+    <!-- 0.191.0 (AC-2439): project information for a session outside the project and memory rows by project id (SDK 3.112.0). -->
+    <VersionPrefix>0.191.0</VersionPrefix>
 
     <Authors>Raymond Krahwinkel</Authors>
     <Company>Krahwinkel-IT</Company>

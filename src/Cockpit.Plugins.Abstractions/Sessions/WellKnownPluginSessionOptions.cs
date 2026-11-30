@@ -97,4 +97,10 @@ public static class WellKnownPluginSessionOptions
     /// when it is not. A provider with nothing to narrow ignores it.
     /// </remarks>
     public const string Unattended = "cockpit.unattended";
+
+    /// <summary>
+    /// The option key for the provider's own plugins this start loads: a comma-separated list of plugin ids, or
+    /// <c>none</c>. See <see cref="PluginSessionStartRequest.ProviderPlugins"/>.
+    /// </summary>
+    public const string ProviderPlugins = "plugins";
 }

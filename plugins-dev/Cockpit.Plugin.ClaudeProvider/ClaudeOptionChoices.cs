@@ -79,6 +79,7 @@ internal static class ClaudeOptionChoices
         new(ClaudeSdkSessionDriver.PermissionModeOptionKey, "Permission mode", _Values(PermissionModes, PermissionModeLabels), "default"),
         new(ClaudeSdkSessionDriver.ModelOptionKey, "Model"),
         new(ClaudeSdkSessionDriver.EffortOptionKey, "Effort", _Values(EffortLevels, EffortLabels), "medium"),
+        new(WellKnownPluginSessionOptions.ProviderPlugins, "Plugins to load (name@marketplace, comma-separated, or none)"),
         new(ClaudePromptCacheLifetime.OptionKey, ClaudePromptCacheLifetime.Label,
             _Values(ClaudePromptCacheLifetime.Choices, ClaudePromptCacheLifetime.ChoiceLabels), ClaudePromptCacheLifetime.ProviderDefault),
     ];
