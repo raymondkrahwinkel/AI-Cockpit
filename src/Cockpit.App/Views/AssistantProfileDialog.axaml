@@ -263,6 +263,7 @@
                                 <DataTemplate x:DataType="vm:PluginTtyOptionSelectionViewModel">
                                     <Grid ColumnDefinitions="120,*" RowDefinitions="Auto,Auto,Auto" Margin="0,0,0,6">
                                         <TextBlock Grid.Column="0" Text="{Binding Label}" VerticalAlignment="Center" FontSize="12"
+                                                   Margin="0,0,8,0" TextWrapping="Wrap"
                                                    Foreground="{DynamicResource CockpitTextSecondaryBrush}"/>
                                         <ComboBox Grid.Column="1" ItemsSource="{Binding ChoiceItems}"
                                                   SelectedValueBinding="{Binding Value}" SelectedValue="{Binding Value, Mode=TwoWay}"
