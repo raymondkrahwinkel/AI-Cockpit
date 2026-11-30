@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- AC-2435: A local session can reuse one OpenSSH connection per host for multiple commands. The status bar shows open connections and lets the operator close them. Connections close when their session ends.
+
 - AC-2431: Plugins can list desks, create a Sessions desk by name, and rename their own desks by id. Ownership survives a Cockpit restart. Available in Plugin SDK 3.101.0 and Cockpit 0.189.0.
 
 - AC-2401: The window freezes less. Cockpit now writes file permissions only when they are wrong, instead of rewriting them over a whole folder tree on every save. Closing a session, saving settings, refreshing the swarm sidebar and showing a desktop notification no longer do their file and process work on the window's thread.
