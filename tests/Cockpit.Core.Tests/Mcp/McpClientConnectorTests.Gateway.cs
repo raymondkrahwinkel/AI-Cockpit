@@ -46,8 +46,14 @@ public partial class McpClientConnectorTests
         Assert.Equal("mcp__a_b__read", names.ToCanonical(first));
         Assert.Equal(first, names.InBrief("mcp__a_b__read", localTools: true));
         Assert.Equal("mcp__a_b_2__read", names.ToCanonical("mcp__cockpit__" + second));
-        // AC-2433: Codex registers `-` as `_`, so two tools that differ only there may not share that spelling.
-        Assert.NotEqual(names.ForTool("c-d", "read").Replace('-', '_'), names.ForTool("c_d", "read").Replace('-', '_'));
+        // AC-2433: Codex's per-tool rules match the raw MCP name, so two tools it reads alike keep theirs.
+        var hyphen = names.ForTool("c-d", "read");
+        var underscore = names.ForTool("c_d", "read");
+        Assert.Equal("c_d__read", underscore);
+        // The suffix is sha1("cockpit\0cockpit\0\0<name>\0<name>"), the raw identity Codex hashes.
+        Assert.Equal("c_d__read_46b1afe1e2b5", McpToolNames.CodexName(underscore, [hyphen, underscore]));
+        Assert.Equal("c_d__read_b95d38d8c5ef", McpToolNames.CodexName(hyphen, [hyphen, underscore]));
+        Assert.Equal("c_d__read", McpToolNames.CodexName(hyphen, [hyphen]));
         Assert.Equal("Read", names.ToCanonical("Read"));
         Assert.Equal("mcp__depot__read", names.ToCanonical("mcp__depot__read"));
         var boundary = "mcp__" + new string('x', 50);

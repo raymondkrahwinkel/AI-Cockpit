@@ -17,7 +17,7 @@ internal sealed partial class SessionMcpGatewayHost
     internal void SetToolCeiling(string paneId, string ceiling, IReadOnlyList<string> allowedTools) =>
         _toolAuthorization.AddOrUpdate(paneId, _ => new(null, ceiling, allowedTools.ToArray()), (_, previous) => previous with { Ceiling = ceiling, AllowedTools = allowedTools.ToArray() });
 
-    private async ValueTask<CallToolResult> _CallFallbackAsync(string paneId, IMcpToolSession live, RequestContext<CallToolRequestParams> request, Action<string> exposeDirect, CancellationToken ct)
+    private async ValueTask<CallToolResult> _CallFallbackAsync(string paneId, IMcpToolSession live, RequestContext<CallToolRequestParams> request, Func<string, IEnumerable<string>> exposeDirect, CancellationToken ct)
     {
         var input = request.Params.Arguments;
         if (input is null || !input.TryGetValue("name", out var named) || named.ValueKind != JsonValueKind.String || named.GetString() is not { } name)
@@ -49,9 +49,9 @@ internal sealed partial class SessionMcpGatewayHost
             || (ceiling is not null && !permission.IsAllowed)
             || (set?.DelegationCeiling is { } servers && !servers.Contains(origin.ServerName) && !origin.AlwaysMounted))
         {
-            exposeDirect(name);
+            var visible = exposeDirect(name);
             var codex = request.Server.ClientInfo?.Name.Contains("codex", StringComparison.OrdinalIgnoreCase) == true;
-            var callable = "mcp__cockpit__" + (codex ? McpToolNames.ModelName(name) : name);
+            var callable = "mcp__cockpit__" + (codex ? McpToolNames.CodexName(name, visible) : name);
             return _FallbackError($"'{callable}' requires direct authorization or exceeds the session ceiling. Call '{callable}' directly now so its permission rules are applied.");
         }
         var parameters = new CallToolRequestParams { Name = name, Arguments = arguments, Meta = request.Params.Meta };

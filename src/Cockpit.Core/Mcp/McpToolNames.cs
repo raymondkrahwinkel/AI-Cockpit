@@ -12,11 +12,21 @@ public sealed class McpToolNames
     private readonly HashSet<string> _usedAliases = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _canonical = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _gateway = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, string> _modelNames = new(StringComparer.Ordinal);
 
-    // AC-2433: the spelling Codex registers a tool under, every character outside [A-Za-z0-9_] as `_`
-    // (rust-v0.172.0, `sanitize_responses_api_tool_name`). Mounted tools never share it, so Codex adds no suffix.
-    public static string ModelName(string name) => new(name.Select(character => char.IsAsciiLetterOrDigit(character) ? character : '_').ToArray());
+    // AC-2433: how Codex names a gateway tool among the ones it sees (rust-v0.172.0, `normalize_tools_for_model`):
+    // outside [A-Za-z0-9_] reads `_`, and tools that then read alike each get a hash of their server and raw name.
+    // Its per-tool rules match the raw name, so the gateway never renames a tool to avoid this.
+    public static string CodexName(string name, IEnumerable<string> visible)
+    {
+        static string Sanitize(string value) => new(value.Select(character => char.IsAsciiLetterOrDigit(character) ? character : '_').ToArray());
+        var sanitized = Sanitize(name);
+        if (!visible.Any(other => other != name && Sanitize(other) == sanitized))
+        {
+            return sanitized;
+        }
+        var identity = Encoding.UTF8.GetBytes($"cockpit\0cockpit\0\0{name}\0{name}");
+        return $"{sanitized}_{Convert.ToHexString(SHA1.HashData(identity))[..12].ToLowerInvariant()}";
+    }
 
     public static string Alias(string serverName, ISet<string> used)
     {
@@ -42,15 +52,11 @@ public sealed class McpToolNames
                 alias = Alias(serverName, _usedAliases);
                 _aliases.Add(serverName, alias);
             }
-            return _Map($"mcp__{alias}__{toolName}", mounted: true)[GatewayPrefix.Length..];
+            return ToGateway($"mcp__{alias}__{toolName}")[GatewayPrefix.Length..];
         }
     }
 
-    public string ToGateway(string name) => _Map(name, mounted: false);
-
-    // Only a mounted tool claims its model name: a name merely mentioned in a brief or a rule must not push a real
-    // tool onto a hashed one.
-    private string _Map(string name, bool mounted)
+    public string ToGateway(string name)
     {
         if (!name.StartsWith("mcp__", StringComparison.Ordinal))
         {
@@ -58,23 +64,19 @@ public sealed class McpToolNames
         }
         lock (_sync)
         {
-            if (!_gateway.TryGetValue(name, out var candidate))
+            if (_gateway.TryGetValue(name, out var existing))
             {
-                var full = GatewayPrefix + name[5..];
-                candidate = full;
-                for (var attempt = 0; candidate.Length > MaximumLength || (_canonical.TryGetValue(candidate, out var previous) && previous != name)
-                    || (mounted && _modelNames.TryGetValue(ModelName(candidate), out var owner) && owner != name); attempt++)
-                {
-                    var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{name}/{attempt}")))[..12].ToLowerInvariant();
-                    candidate = full[..Math.Min(full.Length, MaximumLength - hash.Length - 1)] + "_" + hash;
-                }
-                _gateway.Add(name, candidate);
-                _canonical.Add(candidate, name);
+                return existing;
             }
-            if (mounted)
+            var full = GatewayPrefix + name[5..];
+            var candidate = full;
+            for (var attempt = 0; candidate.Length > MaximumLength || (_canonical.TryGetValue(candidate, out var previous) && previous != name); attempt++)
             {
-                _modelNames.TryAdd(ModelName(candidate), name);
+                var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{name}/{attempt}")))[..12].ToLowerInvariant();
+                candidate = full[..Math.Min(full.Length, MaximumLength - hash.Length - 1)] + "_" + hash;
             }
+            _gateway.Add(name, candidate);
+            _canonical.Add(candidate, name);
             return candidate;
         }
     }
