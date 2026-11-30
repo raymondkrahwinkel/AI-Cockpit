@@ -443,6 +443,8 @@
     </Style>
     <Style Selector="ScrollViewer.codeScroll">
         <Setter Property="MaxHeight" Value="280"/>
+        <!-- AC-2397: an auto-hiding bar overlays the content, so it covered the last line and took its clicks. -->
+        <Setter Property="AllowAutoHide" Value="False"/>
     </Style>
     <Style Selector="Border.rowRoot.compact ScrollViewer.codeScroll">
         <Setter Property="MaxHeight" Value="220"/>
