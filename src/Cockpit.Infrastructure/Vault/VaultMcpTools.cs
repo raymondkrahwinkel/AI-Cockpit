@@ -822,7 +822,7 @@ internal sealed partial class VaultMcpTools
         {
             try
             {
-                return (direct.DescribeReference(reference), null);
+                return (await direct.DescribeReferenceAsync(reference, cancellationToken).ConfigureAwait(false), null);
             }
             catch (VaultProviderException exception)
             {

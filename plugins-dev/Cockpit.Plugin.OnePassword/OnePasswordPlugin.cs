@@ -49,14 +49,14 @@ public sealed class OnePasswordPlugin : ICockpitPlugin
             }
         }));
 
-        _registrations.Add(host.Channel.Handle(OnePasswordChannel.Status, (_, _) => Task.FromResult(_Reply(provider.Status()))));
+        _registrations.Add(host.Channel.Handle(OnePasswordChannel.Status, async (_, ct) => _Reply(await provider.StatusAsync(ct).ConfigureAwait(false))));
         _registrations.Add(host.Channel.Handle(OnePasswordChannel.Test, async (payload, ct) => _Reply(await provider.TestAsync(_Token(payload), ct).ConfigureAwait(false))));
         _registrations.Add(host.Channel.Handle(OnePasswordChannel.Retest, async (_, ct) => _Reply(await provider.RetestAsync(ct).ConfigureAwait(false))));
         _registrations.Add(host.Channel.Handle(OnePasswordChannel.Connect, async (payload, ct) => _Reply(await provider.ConnectAsync(_Token(payload), ct).ConfigureAwait(false))));
-        _registrations.Add(host.Channel.Handle(OnePasswordChannel.Disconnect, (_, _) =>
+        _registrations.Add(host.Channel.Handle(OnePasswordChannel.Disconnect, async (_, ct) =>
         {
-            provider.Disconnect();
-            return Task.FromResult(_Reply(true));
+            await provider.DisconnectAsync(ct).ConfigureAwait(false);
+            return _Reply(true);
         }));
         _registrations.Add(host.Channel.Handle(OnePasswordChannel.OpenSecurity, (_, _) =>
         {
@@ -66,7 +66,8 @@ public sealed class OnePasswordPlugin : ICockpitPlugin
 
         _availability = (_, _) => host.Channel.Publish(OnePasswordChannel.AvailabilityChanged, _Reply(provider.Availability.ToString()));
         provider.AvailabilityChanged += _availability;
-        _statusChanged = () => host.Channel.Publish(OnePasswordChannel.StatusChanged, _Reply(provider.Status()));
+        // Only a signal: the CLI raises it under its request gate, so the page reads the status itself (AC-2391).
+        _statusChanged = () => host.Channel.Publish(OnePasswordChannel.StatusChanged, _Reply(true));
         cli.StatusChanged += _statusChanged;
     }
 

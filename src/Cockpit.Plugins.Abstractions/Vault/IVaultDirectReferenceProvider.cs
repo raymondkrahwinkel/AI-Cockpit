@@ -4,5 +4,5 @@ namespace Cockpit.Plugins.Abstractions.Vault;
 public interface IVaultDirectReferenceProvider : IVaultProvider
 {
     /// <summary>Describes an in-scope reference for consent, or returns null if outside the provider's scope.</summary>
-    VaultItem? DescribeReference(string reference);
+    Task<VaultItem?> DescribeReferenceAsync(string reference, CancellationToken cancellationToken);
 }

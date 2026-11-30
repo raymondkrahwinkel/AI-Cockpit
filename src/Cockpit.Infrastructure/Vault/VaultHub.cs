@@ -209,12 +209,11 @@ internal sealed partial class VaultHub : ISingletonService
 
     private static string _SlotOf(string pluginId, string providerId) => JsonSerializer.Serialize<string[]>([pluginId, providerId], StateOptions);
 
-    private bool _TryStore(string slot, string value) =>
-        _TryUpdateAsync(section => _WithState(section, state => state.Credentials[slot] = value), CancellationToken.None)
-            .GetAwaiter().GetResult();
+    private Task<bool> _TryStoreAsync(string slot, string value, CancellationToken cancellationToken) =>
+        _TryUpdateAsync(section => _WithState(section, state => state.Credentials[slot] = value), cancellationToken);
 
     // Disconnect is the one explicit delete (AC-2364): the credential and every grant on its provider's items go together.
-    private void _Clear(string slot, string scheme)
+    private async Task _ClearAsync(string slot, string scheme, CancellationToken cancellationToken)
     {
         bool Owned(string key) => ReferenceOf(key).StartsWith(scheme + ":", StringComparison.OrdinalIgnoreCase);
         lock (_gate)
@@ -227,25 +226,25 @@ internal sealed partial class VaultHub : ISingletonService
             _generation++;
         }
 
-        _TryUpdateAsync(section => _WithState(section, state =>
+        await _TryUpdateAsync(section => _WithState(section, state =>
         {
             state.Credentials.Remove(slot);
             foreach (var keys in state.ProjectGrants.Values)
             {
                 keys.RemoveAll(Owned);
             }
-        }), CancellationToken.None).GetAwaiter().GetResult();
+        }), cancellationToken).ConfigureAwait(false);
         _RaiseChanged();
     }
 
-    private string? _Read(string slot)
+    private async Task<string?> _ReadAsync(string slot, CancellationToken cancellationToken)
     {
         if (_Evaluate() != VaultAvailability.Available)
         {
             return null;
         }
 
-        var state = _ReadStateAsync(CancellationToken.None).GetAwaiter().GetResult();
+        var state = await _ReadStateAsync(cancellationToken).ConfigureAwait(false);
         return state?.Credentials.GetValueOrDefault(slot);
     }
 
@@ -370,17 +369,21 @@ internal sealed partial class VaultHub : ISingletonService
             remove => hub.AvailabilityChanged -= value;
         }
 
-        public bool TryStoreCredential(string value) => hub._Holds(provider) && hub._TryStore(slot, value);
+        // The sync members stay for plugins built before AC-2391; they block the caller on the same async route.
+        public bool TryStoreCredential(string value) => TryStoreCredentialAsync(value, CancellationToken.None).GetAwaiter().GetResult();
 
-        public string? ReadCredential() => hub._Holds(provider) ? hub._Read(slot) : null;
+        public string? ReadCredential() => ReadCredentialAsync(CancellationToken.None).GetAwaiter().GetResult();
 
-        public void ClearCredential()
-        {
-            if (hub._Holds(provider))
-            {
-                hub._Clear(slot, provider.ReferenceScheme);
-            }
-        }
+        public void ClearCredential() => ClearCredentialAsync(CancellationToken.None).GetAwaiter().GetResult();
+
+        public async Task<bool> TryStoreCredentialAsync(string value, CancellationToken cancellationToken) =>
+            hub._Holds(provider) && await hub._TryStoreAsync(slot, value, cancellationToken).ConfigureAwait(false);
+
+        public Task<string?> ReadCredentialAsync(CancellationToken cancellationToken) =>
+            hub._Holds(provider) ? hub._ReadAsync(slot, cancellationToken) : Task.FromResult<string?>(null);
+
+        public Task ClearCredentialAsync(CancellationToken cancellationToken) =>
+            hub._Holds(provider) ? hub._ClearAsync(slot, provider.ReferenceScheme, cancellationToken) : Task.CompletedTask;
 
         public void OpenEncryptionSettings() => hub.OpenEncryptionSettings();
     }
