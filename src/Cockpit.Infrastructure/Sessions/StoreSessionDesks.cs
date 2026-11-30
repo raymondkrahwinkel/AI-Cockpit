@@ -49,9 +49,34 @@ public sealed class StoreSessionDesks(WorkspaceSettings workspaces, IWorkspaceSe
 
     public async Task<Workspace> CreateWorkspaceAsync(Workspace workspace)
     {
-        var created = workspace with { Id = Guid.NewGuid().ToString("n"), Name = workspace.Name.Trim(), Panes = [], IsFloating = false };
+        var created = workspace with { Id = Guid.NewGuid().ToString("n"), Name = workspace.Name.Trim(), Panes = [], IsFloating = false, PluginOwnerId = null };
         await _ApplyAsync(() => _workspaces.WithWorkspace(created)).ConfigureAwait(false);
         return created;
+    }
+
+    public async Task<Workspace> CreatePluginSessionsWorkspaceAsync(string pluginId, string name)
+    {
+        Workspace? desk = null;
+        await _ApplyAsync(() =>
+        {
+            desk = _workspaces.GetOrCreatePluginSessionsWorkspace(pluginId, name);
+            return _Find(desk.Id) is null ? _workspaces.WithWorkspace(desk, activate: false) : _workspaces;
+        }).ConfigureAwait(false);
+        return desk!;
+    }
+
+    public async Task<bool> RenamePluginSessionsWorkspaceAsync(string pluginId, string workspaceId, string name)
+    {
+        var renamed = false;
+        await _ApplyAsync(() =>
+        {
+            var desk = _workspaces.FindPluginSessionsWorkspace(pluginId, workspaceId);
+            renamed = desk is not null;
+            return desk is not null && desk.Name != name
+                ? _workspaces.WithUpdated(desk with { Name = name })
+                : _workspaces;
+        }).ConfigureAwait(false);
+        return renamed;
     }
 
     public Task SelectWorkspaceAsync(string workspaceId) => _ApplyAsync(() => _workspaces.WithActive(workspaceId));

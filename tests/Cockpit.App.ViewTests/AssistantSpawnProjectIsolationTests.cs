@@ -15,6 +15,7 @@ using Cockpit.Core.Abstractions.Sessions;
 using Cockpit.Core.Abstractions.Terminal;
 using Cockpit.Core.Abstractions.TranscriptDisplay;
 using Cockpit.Core.Abstractions.Voice;
+using Cockpit.Core.Abstractions.Workspaces;
 using Cockpit.Core.Abstractions.Worktrees;
 using Cockpit.Core.Layout;
 using Cockpit.Core.Mcp;
@@ -134,8 +135,9 @@ public class AssistantSpawnProjectIsolationTests
                 new("acme/aura@depot.acme.example", "Aura"),
             ])),
         });
-        var (management, managedCockpit, changes, deskId) = Dispatcher.UIThread.Invoke(() => _Gateway(
-            managedProfile, managedProject, _WorktreeManagerThatIsolatesCleanly(), mcpMounts: mounts, pluginServices: services, memorySources: brainSources));
+        var (management, managedCockpit, changes, operatorDeskId) = Dispatcher.UIThread.Invoke(() => _Gateway(
+            managedProfile, managedProject, _WorktreeManagerThatIsolatesCleanly(), mcpMounts: mounts, pluginServices: services,
+            memorySources: brainSources, loadWorkspacesOnDemand: true));
         mounts.Bind("managed", new SessionMcpContext(managedProject, Repository, null, "work", SessionMcpManager.Assistant));
         mounts.Grant("managed", ["cockpit-session"]);
         McpRequestContext.Set("ordinary-agent");
@@ -165,12 +167,28 @@ public class AssistantSpawnProjectIsolationTests
         McpRequestContext.Set(null);
         using var provider = services.BuildServiceProvider();
         var shared = Substitute.For<ICockpitActions>();
-        var plugin = new PluginScopedActions("owner", "Owner", shared, provider);
-        var other = new PluginScopedActions("other", "Other", shared, provider);
+        ICockpitActions plugin = new PluginScopedActions("owner", "Owner", shared, provider);
+        ICockpitActions other = new PluginScopedActions("other", "Other", shared, provider);
+        Assert.True(plugin.SupportsSessionDesks);
+        Assert.Contains(await plugin.GetSessionDesksAsync(), candidate => candidate.Id == operatorDeskId);
+        var desks = await Task.WhenAll(plugin.CreateSessionDeskAsync(" Release "), plugin.CreateSessionDeskAsync("release"));
+        var desk = desks[0];
+        var deskId = desk.Id;
+        await Dispatcher.UIThread.InvokeAsync(() => managedCockpit.Workspaces.InitializeAsync());
+        Assert.Equal(deskId, desks[1].Id);
+        Assert.Equal(operatorDeskId, Dispatcher.UIThread.Invoke(() => managedCockpit.Workspaces.Active?.Id));
+        Assert.NotEqual(operatorDeskId, deskId);
+        Assert.NotEqual(deskId, (await other.CreateSessionDeskAsync("Release")).Id);
+        Assert.False(await plugin.RenameSessionDeskAsync(operatorDeskId, "Taken over"));
+        Assert.False(await other.RenameSessionDeskAsync(deskId, "Taken over"));
+        Assert.True(await plugin.RenameSessionDeskAsync(deskId, "Managed release"));
+        Assert.Equal(deskId, (await plugin.CreateSessionDeskAsync("managed release")).Id);
+        Assert.Equal("Managed release", Assert.Single(await other.GetSessionDesksAsync(), candidate => candidate.Id == deskId).Name);
         var request = new PluginSessionStartRequest("work", ProjectId: managedProject.Id, DeskId: deskId, McpServers: ["project-server", "owner-endpoint"]);
         Assert.Contains("outside", (await plugin.StartSessionAsync(request with { McpServers = ["other-endpoint"] })).Error);
         Assert.Contains("outside", (await plugin.StartSessionAsync(request with { McpServers = ["other-project-server"] })).Error);
         var paneId = Assert.IsType<string>((await plugin.StartSessionAsync(request)).PaneId);
+        Assert.Equal(deskId, Dispatcher.UIThread.Invoke(() => managedCockpit.Sessions.Single(session => session.PaneId == paneId).WorkspaceId));
         mounts.Bind(paneId, new SessionMcpContext(managedProject, Repository, null, "work"));
         mounts.Grant(paneId, ["project-server"]);
         Assert.False((await other.AddSessionMcpServerAsync(paneId, "owner-endpoint")).Ok);
@@ -194,6 +212,12 @@ public class AssistantSpawnProjectIsolationTests
         Assert.True(brainStart.Ok, brainStart.Error);
         Assert.Equal("depot:acme/zyra@depot.acme.example", Dispatcher.UIThread.Invoke(() =>
             managedCockpit.Sessions.Single(session => session.PaneId == brainStart.PaneId).LaunchResult)?.Profile.Assistant);
+        Assert.True(await plugin.CloseSessionAsync(Assert.IsType<string>(brainStart.PaneId)));
+        await Dispatcher.UIThread.InvokeAsync(() => managedCockpit.Workspaces.CloseConfirmedAsync(deskId));
+        Assert.DoesNotContain(await plugin.GetSessionDesksAsync(), candidate => candidate.Id == deskId);
+        Assert.False(await plugin.RenameSessionDeskAsync(deskId, "Removed"));
+        Assert.False((await plugin.StartSessionAsync(request)).Ok);
+        Assert.NotEqual(deskId, (await plugin.CreateSessionDeskAsync("Managed release")).Id);
 
         var namedProject = managedProject with { Assistant = "Zyra" };
         var namedServices = new ServiceCollection();
@@ -360,11 +384,14 @@ public class AssistantSpawnProjectIsolationTests
         LiveSessionRegistry? liveSessions = null,
         SessionRegistry? sessionRegistry = null,
         Action<CockpitViewModel>? whileComposing = null,
-        SessionMcpMounts? mcpMounts = null, IServiceCollection? pluginServices = null, IProjectMemorySourceRegistry? memorySources = null)
+        SessionMcpMounts? mcpMounts = null, IServiceCollection? pluginServices = null, IProjectMemorySourceRegistry? memorySources = null,
+        bool loadWorkspacesOnDemand = false)
     {
         var sessions = sessionRegistry ?? new SessionRegistry();
         var desk = Workspace.Create("Release", WorkspaceType.Sessions);
         var settings = new WorkspaceSettings { Workspaces = [desk], ActiveWorkspaceId = desk.Id };
+        var workspaceStore = loadWorkspacesOnDemand ? Substitute.For<IWorkspaceSettingsStore>() : null;
+        workspaceStore?.LoadAsync(Arg.Any<CancellationToken>()).Returns(settings);
 
         var projectStore = Substitute.For<IProjectStore>();
         projectStore.LoadAsync(Arg.Any<CancellationToken>()).Returns(new ProjectSettings { Projects = [project] });
@@ -427,13 +454,17 @@ public class AssistantSpawnProjectIsolationTests
             layoutSettingsStore,
             voiceSettingsStore,
             terminalSettingsStore,
+            workspaceSettingsStore: workspaceStore,
             sessionProfileStore: profileStore,
             worktreeManager: worktreeManager,
             projects: projects,
             projectQuickStart: quickStart,
             liveSessions: liveSessions,
             sessionRegistry: sessions);
-        cockpit.Workspaces.Settings = settings;
+        if (workspaceStore is null)
+        {
+            cockpit.Workspaces.Settings = settings;
+        }
         composingFor = cockpit;
 
         var trail = new RecordingSpawnTrail();

@@ -18,6 +18,8 @@ public interface ISessionDesks
     /// </summary>
     WorkspaceSettings Workspaces { get; }
 
+    Task<WorkspaceSettings> GetWorkspacesAsync() => RunExclusiveAsync(() => Workspaces);
+
     /// <summary>
     /// The pane id of the session the operator has selected on screen (AC-2187); read inside <see cref="RunExclusiveAsync{T}"/>.
     /// Null when nothing is selected, and always null without a frontend.
@@ -33,6 +35,12 @@ public interface ISessionDesks
     /// Creates a new Sessions desk named <paramref name="name"/>.
     /// </summary>
     Task<Workspace> CreateSessionsWorkspaceAsync(string name);
+
+    Task<Workspace> CreatePluginSessionsWorkspaceAsync(string pluginId, string name) =>
+        throw new NotSupportedException("This host cannot create plugin-owned desks.");
+
+    Task<bool> RenamePluginSessionsWorkspaceAsync(string pluginId, string workspaceId, string name) =>
+        throw new NotSupportedException("This host cannot rename plugin-owned desks.");
 
     /// <summary>
     /// Renames the desk with <paramref name="workspaceId"/>.

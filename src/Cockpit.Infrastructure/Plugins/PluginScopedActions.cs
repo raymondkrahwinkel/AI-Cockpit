@@ -55,6 +55,29 @@ public sealed class PluginScopedActions(string pluginId, string pluginName, ICoc
             result.PromptDelivered, result.McpServers, result.Error, result.McpServersConfirmed);
     }
 
+    public bool SupportsSessionDesks => services.GetService<ISessionLauncher>() is SessionLauncher;
+
+    public async Task<IReadOnlyList<PluginSessionDesk>> GetSessionDesksAsync()
+    {
+        var settings = await _LocalLauncher().GetWorkspacesAsync().ConfigureAwait(false);
+        return [.. settings.Workspaces.Select(_SessionDesk)];
+    }
+
+    public async Task<PluginSessionDesk> CreateSessionDeskAsync(string name)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        var desk = await _LocalLauncher().CreatePluginSessionsWorkspaceAsync(pluginId, name.Trim()).ConfigureAwait(false);
+        return _SessionDesk(desk);
+    }
+
+    public Task<bool> RenameSessionDeskAsync(string deskId, string name)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        return _LocalLauncher().RenamePluginSessionsWorkspaceAsync(pluginId, deskId, name.Trim());
+    }
+
+    private static PluginSessionDesk _SessionDesk(Workspace workspace) => new(workspace.Id, workspace.Name, workspace.Type.Id);
+
     public Task<bool> CloseSessionAsync(string paneId) => _LocalLauncher().ClosePluginSessionAsync(paneId, pluginId);
 
     public Task<PluginSessionMcpResult> AddSessionMcpServerAsync(string paneId, string serverName) =>

@@ -36,6 +36,21 @@ public interface ICockpitActions
     Task<PluginSessionStartResult> StartSessionAsync(PluginSessionStartRequest request) =>
         throw new NotSupportedException("This host cannot start plugin-owned sessions.");
 
+    /// <summary>Whether the host running this plugin backend supports session desk actions.</summary>
+    bool SupportsSessionDesks => false;
+
+    /// <summary>Lists the current desks with their stable IDs, names and type IDs.</summary>
+    Task<IReadOnlyList<PluginSessionDesk>> GetSessionDesksAsync() =>
+        throw new NotSupportedException("This host cannot list session desks.");
+
+    /// <summary>Creates a Sessions desk or returns this plugin's existing desk with the same name.</summary>
+    Task<PluginSessionDesk> CreateSessionDeskAsync(string name) =>
+        throw new NotSupportedException("This host cannot create session desks.");
+
+    /// <summary>Renames an existing Sessions desk owned by this plugin, returning false if the desk is absent or unowned by the caller.</summary>
+    Task<bool> RenameSessionDeskAsync(string deskId, string name) =>
+        throw new NotSupportedException("This host cannot rename session desks.");
+
     /// <summary>Closes a live session started by this plugin through the request-based start. Returns false if refused.</summary>
     /// <remarks>Set <c>minHostVersion</c> to 0.185.0. Ownership lasts for the live pane on the host running the plugin backend.</remarks>
     Task<bool> CloseSessionAsync(string paneId) =>
