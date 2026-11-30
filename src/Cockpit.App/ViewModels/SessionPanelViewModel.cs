@@ -705,7 +705,9 @@ public abstract partial class SessionPanelViewModel : ViewModelBase, IAsyncDispo
 
         foreach (var (declared, reading) in _lastReadings.Values)
         {
-            var threshold = _ResolveThreshold(declared);
+            var threshold = declared.Kind is PluginUsageSignalKind.Fill
+                ? _ResolveContextGuard(declared).ThresholdPercent ?? declared.DefaultThresholdPercent
+                : _ResolveThreshold(declared.Key, declared.DefaultThresholdPercent);
 
             if (declared.Kind is PluginUsageSignalKind.Fill)
             {
@@ -719,10 +721,14 @@ public abstract partial class SessionPanelViewModel : ViewModelBase, IAsyncDispo
 
             _thresholds[declared.Label] = threshold;
             described.Add(_DescribeReading(declared, reading));
-            _RaiseOrClearWarning(declared, reading, threshold);
+            if (declared.Kind is not PluginUsageSignalKind.Fill)
+            {
+                _RaiseOrClearWarning(declared, reading, threshold);
+            }
         }
 
         ContextUsedPercent = context;
+        _GuardTheContext();
 
         RateLimits.Clear();
         foreach (var window in windows)
@@ -732,6 +738,46 @@ public abstract partial class SessionPanelViewModel : ViewModelBase, IAsyncDispo
 
         LimitsTooltip = string.Join(Environment.NewLine, described);
     }
+
+    // AC-2414: the tokens in the context, as the last model request counted them; null while unknown.
+    public long? ContextTokens { get; private protected set; }
+
+    public void ReportContextTokens(long? tokens)
+    {
+        ContextTokens = tokens;
+        _GuardTheContext();
+    }
+
+    protected virtual PluginUsageSignal? DeclaredContextSignal =>
+        _declaredSignals.FirstOrDefault(signal => signal.Kind is PluginUsageSignalKind.Fill);
+
+    protected virtual SessionContextUsage ContextUsageForGuard => new(ContextUsedPercent, ContextTokens);
+
+    internal SessionContextGuard? ReadContextGuard() => this is TtyViewModel { IsTerminal: true }
+        ? null
+        : _ResolveContextGuard(DeclaredContextSignal);
+
+    private SessionContextGuard _ResolveContextGuard(PluginUsageSignal? fill) => UsageThresholdSettings.ResolveContextGuard(
+        UsageThresholds, UsageProviderId ?? ProviderId, ActiveProfileLabel, PaneId == AssistantIdentity.PaneId,
+        fill is null ? null : (fill.Key, fill.DefaultThresholdPercent), ContextUsageForGuard);
+
+    // AC-2414: percentage and token limit share one line, so one crossing; the Assistant compacts itself and shows none.
+    private void _GuardTheContext()
+    {
+        var guard = _ResolveContextGuard(DeclaredContextSignal);
+        var over = guard.Usage.UsedPercent >= ContextThreshold || guard.IsOverTokenThreshold;
+        var percent = guard.Usage.UsedPercent is { } used ? $"{Math.Round(used, MidpointRounding.AwayFromZero):0}%" : null;
+        var tokens = guard.Usage.UsedTokens is { } count ? $"{SessionUsageMeter.FormatTokens(count)} tokens" : null;
+        var figures = percent is not null && tokens is not null ? $"{percent} ({tokens})" : percent ?? tokens;
+
+        _RaiseOrClear(
+            ContextWarningKey,
+            over && PaneId != AssistantIdentity.PaneId ? $"Context {figures} — long contexts cost more per turn and lose detail." : null,
+            kind: PluginUsageSignalKind.Fill);
+        RebuildUsagePillItems();
+    }
+
+    private const string ContextWarningKey = "cockpit.context";
 
     // The last known reading per signal key, merged into by every `ApplyUsage` call (AC-761 F1).
     private readonly Dictionary<string, (PluginUsageSignal Signal, PluginUsageReading Reading)> _lastReadings = [];
@@ -743,6 +789,8 @@ public abstract partial class SessionPanelViewModel : ViewModelBase, IAsyncDispo
         _lastReadings.Clear();
         _thresholds.Clear();
         _declaredSignals = [];
+        ContextTokens = null;
+        _RaiseOrClear(ContextWarningKey, says: null);
     }
 
     // The threshold each rendered figure was measured against, by the label it renders under, so the pill and the
@@ -825,9 +873,9 @@ public abstract partial class SessionPanelViewModel : ViewModelBase, IAsyncDispo
     // Where this signal warns for this session (AC-233): what the operator set for the Assistant if this pane is
     // the Assistant, else for the profile, else for the provider, else what the provider itself declared. One
     // resolver, so the pill, the bar and the warning cannot end up judging the same figure by different numbers.
-    private double _ResolveThreshold(PluginUsageSignal signal) =>
-        UsageThresholds?.Resolve(UsageProviderId ?? string.Empty, ActiveProfileLabel, signal.Key, signal.DefaultThresholdPercent, PaneId == AssistantIdentity.PaneId)
-        ?? signal.DefaultThresholdPercent;
+    private double _ResolveThreshold(string signalKey, double declared) =>
+        UsageThresholds?.Resolve(UsageProviderId ?? string.Empty, ActiveProfileLabel, signalKey, declared, PaneId == AssistantIdentity.PaneId)
+        ?? declared;
 
     // The operator's own thresholds, handed in by the cockpit; null means every signal follows its provider's declaration.
     public UsageThresholdSettings? UsageThresholds { get; set; }
@@ -1354,6 +1402,14 @@ public abstract partial class SessionPanelViewModel : ViewModelBase, IAsyncDispo
         return elapsed.TotalHours >= 1 ? elapsed.ToString(@"hh\:mm\:ss") : elapsed.ToString(@"mm\:ss");
     }
 
+    // The renders' stand-in for a session that reported these totals.
+    internal void ShowUsageTotals(SessionUsageTotals totals)
+    {
+        _usage.Totals = totals;
+        HasUsage = _usage.HasData;
+        RebuildUsagePillItems();
+    }
+
     private protected void _RecordUsageSnapshot()
     {
         if (_usageHistory is null || !_usage.HasData)
@@ -1376,6 +1432,7 @@ public abstract partial class SessionPanelViewModel : ViewModelBase, IAsyncDispo
             OutputTokens = _usage.OutputTokens,
             CacheReadInputTokens = _usage.CacheReadInputTokens,
             CacheCreationInputTokens = _usage.CacheCreationInputTokens,
+            CacheCountedPromptTokens = _usage.Totals.CacheCountedPromptTokens,
             TotalCostUsd = _usage.TotalCostUsd,
             Turns = _usage.Turns,
         });
@@ -1431,15 +1488,18 @@ public abstract partial class SessionPanelViewModel : ViewModelBase, IAsyncDispo
     protected void RebuildUsagePillItems()
     {
         UsagePillItems.Clear();
+        _countingCachePill = null;
         foreach (var field in UsagePillVisibleFields)
         {
             foreach (var item in BuildUsagePillItems(field))
             {
                 // Every segment but the first carries a divider on its left, so they read as one pill.
-                UsagePillItems.Add(item with { ShowLeadingDivider = UsagePillItems.Count > 0 });
+                item.ShowLeadingDivider = UsagePillItems.Count > 0;
+                UsagePillItems.Add(item);
             }
         }
 
+        _RunCacheClock();
         UnreportedWindowsNotice = _DescribeUnreportedWindows();
 
         OnPropertyChanged(nameof(HasUsagePillRegion));
@@ -1455,12 +1515,22 @@ public abstract partial class SessionPanelViewModel : ViewModelBase, IAsyncDispo
         switch (field)
         {
             case UsagePillField.Context when ContextUsedPercent is { } percent:
-                yield return new UsagePillItem($"ctx {percent:0}%", UsageSeverity.BrushKeyFor(percent, _ThresholdFor("ctx")), $"Context window: {percent:0}% used");
+                var brush = UsageSeverity.BrushKeyFor(percent, _ThresholdFor("ctx"));
+                yield return new UsagePillItem(
+                    $"ctx {percent:0}%",
+                    _ResolveContextGuard(DeclaredContextSignal).IsOverTokenThreshold && brush == "CockpitTextSecondaryBrush"
+                        ? "CockpitStatusWaitingBrush"
+                        : brush,
+                    $"Context window: {percent:0}% used");
                 break;
 
             // Suppress cost here because this is its only rendering; deselecting usage must remove it, not move it.
             case UsagePillField.SessionUsage when HasUsage:
                 yield return new UsagePillItem(UsageSummary, "CockpitTextSecondaryBrush", UsageTooltip);
+                break;
+
+            case UsagePillField.CacheHitRate when HasUsage:
+                yield return _usage.CacheHitPill(_ResolveThreshold(Core.Sessions.UsageThresholdSettings.CacheSignalKey, Core.Sessions.UsageThresholdSettings.CacheDefaultThresholdPercent));
                 break;
 
             case UsagePillField.RateWindows:
@@ -1470,6 +1540,52 @@ public abstract partial class SessionPanelViewModel : ViewModelBase, IAsyncDispo
                 }
 
                 break;
+
+            // AC-2413: nothing while a turn runs, the clock of the previous one no longer holds then.
+            case UsagePillField.CacheTemperature when SessionStatus != SessionStatus.Busy
+                && _usage.CacheWarmth(DateTimeOffset.UtcNow, ContextTokens) is { } warmth:
+                _countingCachePill = warmth.IsWarm ? warmth.Pill : null;
+                yield return warmth.Pill;
+                break;
+        }
+    }
+
+    // AC-2413: the cache segment while it is shown and still warm, and the one clock per pane that counts it down.
+    private UsagePillItem? _countingCachePill;
+    private DispatcherTimer? _cacheClock;
+
+    private void _RunCacheClock()
+    {
+        if (_countingCachePill is null || _disposed)
+        {
+            _cacheClock?.Stop();
+            return;
+        }
+
+        if (_cacheClock is null)
+        {
+            _cacheClock = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+            _cacheClock.Tick += (_, _) => _TickCacheClock();
+        }
+
+        _cacheClock.Start();
+    }
+
+    // Writes into the segment on screen rather than rebuilding the list, which would close a tooltip under the pointer.
+    private void _TickCacheClock()
+    {
+        if (_countingCachePill is not { } pill || _usage.CacheWarmth(DateTimeOffset.UtcNow, ContextTokens) is not { } warmth)
+        {
+            _cacheClock?.Stop();
+            return;
+        }
+
+        pill.DisplayText = warmth.Pill.DisplayText;
+        pill.SeverityBrushKey = warmth.Pill.SeverityBrushKey;
+        pill.Tooltip = warmth.Pill.Tooltip;
+        if (!warmth.IsWarm)
+        {
+            _cacheClock?.Stop();
         }
     }
 
@@ -2037,6 +2153,11 @@ public abstract partial class SessionPanelViewModel : ViewModelBase, IAsyncDispo
         OnPropertyChanged(nameof(RequiresCloseConfirmation));
         OnPropertyChanged(nameof(RequestsAttention));
         OnPropertyChanged(nameof(RailSortKey));
+        if (UsagePillVisibleFields.Contains(UsagePillField.CacheTemperature))
+        {
+            RebuildUsagePillItems();
+        }
+
         DeliverHeldPrompt();
     }
 
@@ -2076,6 +2197,7 @@ public abstract partial class SessionPanelViewModel : ViewModelBase, IAsyncDispo
         }
 
         _disposed = true;
+        _cacheClock?.Stop();
         OnReadAloudInvalidated();
 
         if (_voicePlaybackQueue is not null && _playbackStoppedHandler is not null)

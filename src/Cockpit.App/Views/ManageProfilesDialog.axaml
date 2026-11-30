@@ -283,6 +283,15 @@
                                        ToolTip.Tip="How many sessions may run under this profile at once, open sessions and delegated tasks together. 0 means unlimited."/>
                     </StackPanel>
 
+                    <!-- Compact focus (AC-2420): only for a provider that compacts a conversation in place. -->
+                    <StackPanel Spacing="4" IsVisible="{Binding SupportsContextCompaction}">
+                        <TextBlock Text="Compact focus" FontSize="11"
+                                   Foreground="{DynamicResource CockpitTextSecondaryBrush}"/>
+                        <TextBox Text="{Binding CompactFocus}" PlaceholderText="Optional — what the summary must keep"/>
+                        <TextBlock Text="Sent along with Compact, so the summary keeps this. Empty compacts without a focus."
+                                   FontSize="11" TextWrapping="Wrap" Foreground="{DynamicResource CockpitTextFaintBrush}"/>
+                    </StackPanel>
+
                     <!-- Delegation (#67): whether another session may hand work to this profile, and what it may
                          be handed. Off by default — delegating spawns a process under this profile's login. -->
                     <StackPanel Spacing="11">
@@ -473,8 +482,9 @@
                         <ItemsControl ItemsSource="{Binding PluginOptionDefaults}">
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate x:DataType="vm:PluginTtyOptionSelectionViewModel">
-                                    <Grid ColumnDefinitions="120,*" RowDefinitions="Auto,Auto" Margin="0,0,0,6">
+                                    <Grid ColumnDefinitions="120,*" RowDefinitions="Auto,Auto,Auto" Margin="0,0,0,6">
                                         <TextBlock Grid.Column="0" Text="{Binding Label}" VerticalAlignment="Center" FontSize="12"
+                                                   Margin="0,0,8,0" TextWrapping="Wrap"
                                                    Foreground="{DynamicResource CockpitTextSecondaryBrush}"/>
                                         <StackPanel Grid.Column="1" Spacing="2" IsVisible="{Binding !IsFreeText}">
                                             <ComboBox ItemsSource="{Binding ChoiceItems}" Classes="policyChoices"
@@ -488,6 +498,9 @@
                                                  PlaceholderText="Not set — provider default"/>
                                         <TextBlock Grid.Row="1" Grid.ColumnSpan="2" Text="{Binding ValidationError}"
                                                    IsVisible="{Binding ValidationError, Converter={x:Static ObjectConverters.IsNotNull}}"
+                                                   TextWrapping="Wrap" Classes="optionsHint"/>
+                                        <TextBlock Grid.Row="2" Grid.ColumnSpan="2" Text="{Binding ChoiceHint}"
+                                                   IsVisible="{Binding ChoiceHint, Converter={x:Static ObjectConverters.IsNotNull}}"
                                                    TextWrapping="Wrap" Classes="optionsHint"/>
                                     </Grid>
                                 </DataTemplate>

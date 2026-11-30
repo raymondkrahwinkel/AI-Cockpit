@@ -175,7 +175,7 @@ File-source plugins can register `IFileSourceProvider` through `ICockpitHost.Add
 plugin's existing channel, including remote server relays. The initial channel limits file content to
 1 MiB. See the [file source contract](docs/plugins/FILE-SOURCES.md) for ownership and conflict semantics.
 
-From host 0.189.0, plugins can create Sessions desks and rename their own desks by id. The host
+From host 0.191.0, plugins can create Sessions desks and rename their own desks by id. The host
 stores the optional `Workspaces.Workspaces[].PluginOwnerId` field in `cockpit.json` so ownership
 survives restarts. The field is local host state. See [session desks](docs/plugins/API-REFERENCE.md#session-desks).
 

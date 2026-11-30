@@ -24,7 +24,8 @@ public sealed class PluginUiManager(ILogger<PluginUiManager> logger, PluginDiagn
     private readonly Dictionary<DiscoveredPlugin, ICockpitUiHost> _hosts = [];
 
     // AC-2024: the same reuse as PluginActivator, for a plugin that is only a UI part and so never passes through it.
-    private static readonly ConcurrentDictionary<(string FolderId, string Sha256), PluginLoadContext> _UiOnlyContexts = new();
+    // A UI-only context verifies assembly paths against the shadow folder it opened.
+    private static readonly ConcurrentDictionary<string, PluginLoadContext> _UiOnlyContexts = new(StringComparer.Ordinal);
 
     internal void RegisterRemoteFileWorkspaces(IRemoteServer server)
     {
@@ -207,7 +208,7 @@ public sealed class PluginUiManager(ILogger<PluginUiManager> logger, PluginDiagn
         {
             PluginLoadContext shared => shared.LoadAlongside(uiPath),
             { } other => _LoadVerified(other, shadow, uiPath),
-            null => _UiOnlyContexts.GetOrAdd((discovered.FolderId, discovered.Sha256), _ => new PluginLoadContext(uiPath, shadow: shadow)).LoadOnce(uiPath),
+            null => _UiOnlyContexts.GetOrAdd(shadow.Folder, _ => new PluginLoadContext(uiPath, shadow: shadow)).LoadOnce(uiPath),
         };
 
         var uiType = _ResolveUiEntryType(assembly, manifest.UiEntryType)

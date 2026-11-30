@@ -96,6 +96,8 @@ internal sealed class ClaudeTranscriptReader : IPluginTranscriptReader
         // content-block saves) — every repeat carries the identical stop_reason/usage as the first, so treating
         // a repeat as its own turn-complete/usage reading would double (sometimes 2-3x) count one real API call.
         string? lastAssistantMessageId = null;
+        // AC-2413: when the request now being answered started; used once, so a request without its own stays unknown.
+        DateTimeOffset? requestStartedAt = null;
 
         while (!cancellationToken.IsCancellationRequested)
         {
@@ -159,6 +161,16 @@ internal sealed class ClaudeTranscriptReader : IPluginTranscriptReader
                     {
                         lastAssistantMessageId = messageId;
                     }
+                }
+
+                if (ClaudeTranscriptLineParser.TryReadRequestStart(line, out var startedAt))
+                {
+                    requestStartedAt = startedAt;
+                }
+                else if (usage is not null)
+                {
+                    usage = usage with { CacheRequestStartedAt = requestStartedAt };
+                    requestStartedAt = null;
                 }
 
                 if (activity == PluginSessionActivity.TurnComplete)

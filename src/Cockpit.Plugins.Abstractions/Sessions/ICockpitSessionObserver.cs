@@ -79,6 +79,13 @@ public interface ICockpitSessionObserver
     string? GetWorkingDirectory(string paneId) => null;
 
     /// <summary>
+    /// The host's resolved context-guard thresholds and latest measurements for <paramref name="paneId"/>.
+    /// Returns null for unknown panes, plain terminals, and observers that use this default implementation.
+    /// A host SDK assembly predating this member does not have the method or its return type.
+    /// </summary>
+    PluginContextGuard? GetContextGuard(string paneId) => null;
+
+    /// <summary>
     /// The last <paramref name="count"/> transcript rows of <paramref name="paneId"/>, oldest first, with the total
     /// (AC-2256); SDK and readable TTY sessions alike. The host's own markers (turn end, divider) are left out, so
     /// <see cref="PluginTranscriptSlice.Entries"/> can hold fewer than asked. Null for an unknown pane, one without a

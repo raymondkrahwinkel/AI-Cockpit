@@ -331,17 +331,23 @@ public class CodexAppServerSessionDriverTests
     {
         var fake = new FakeCliSubprocess();
         await using var driver = new CodexAppServerSessionDriver(() => fake, _DefaultConfig(), "codex");
-        await _StartAsync(driver, fake);
+        await _StartAsync(driver, fake, resumeSessionId: "thread-1");
 
-        // Turn 1 reports usage. D3: it feeds the host token meter — reasoning output (30) folds into output (200),
-        // cached input (50) maps to cache-read, and Codex reports no cache-creation count.
+        // AC-2429: on resume Codex replays the earlier turn's last request, which this session must not count again.
+        await fake.PushStdoutAsync("""{"method":"thread/tokenUsage/updated","params":{"threadId":"thread-1","turnId":"turn-0","tokenUsage":{"last":{"inputTokens":369000,"cachedInputTokens":368000,"cacheWriteInputTokens":0,"outputTokens":500,"reasoningOutputTokens":100,"totalTokens":369500},"total":{"totalTokens":32627740},"modelContextWindow":950000}}}""");
+
+        // A real Codex turn (AC-2405): three requests added up, the third reported twice, cached input counted inside input.
         await driver.SendUserMessageAsync("one");
         await _WaitForRequestIdAsync(fake, "turn/start");
         await fake.PushStdoutAsync("""{"method":"turn/started","params":{"threadId":"thread-1","turn":{"id":"turn-1"}}}""");
-        await fake.PushStdoutAsync("""{"method":"thread/tokenUsage/updated","params":{"tokenUsage":{"last":{"inputTokens":1000,"outputTokens":200,"cachedInputTokens":50,"reasoningOutputTokens":30,"totalTokens":1280},"modelContextWindow":200000}}}""");
+        await fake.PushStdoutAsync("""{"method":"thread/tokenUsage/updated","params":{"tokenUsage":{"last":{"inputTokens":371052,"cachedInputTokens":370816,"cacheWriteInputTokens":0,"outputTokens":629,"reasoningOutputTokens":333,"totalTokens":371681},"total":{"totalTokens":32999421},"modelContextWindow":950000}}}""");
+        await fake.PushStdoutAsync("""{"method":"thread/tokenUsage/updated","params":{"tokenUsage":{"last":{"inputTokens":372713,"cachedInputTokens":371584,"cacheWriteInputTokens":0,"outputTokens":1947,"reasoningOutputTokens":1737,"totalTokens":374660},"total":{"totalTokens":33374081},"modelContextWindow":950000}}}""");
+        const string third = """{"method":"thread/tokenUsage/updated","params":{"tokenUsage":{"last":{"inputTokens":375191,"cachedInputTokens":374528,"cacheWriteInputTokens":0,"outputTokens":250,"reasoningOutputTokens":48,"totalTokens":375441},"total":{"totalTokens":33749522},"modelContextWindow":950000}}}""";
+        await fake.PushStdoutAsync(third);
+        await fake.PushStdoutAsync(third);
         await fake.PushStdoutAsync("""{"method":"turn/completed","params":{"threadId":"thread-1","turn":{"id":"turn-1","status":"completed"}}}""");
         var first = await _CollectUntilTurnCompletedAsync(driver);
-        Assert.Equal(new PluginTokenUsage(1000, 230, 50, 0), Assert.Single(first.OfType<PluginTurnCompleted>()).Usage);
+        Assert.Equal(new PluginTokenUsage(2028, 2826, 1116928, 0) { CacheReported = true }, Assert.Single(first.OfType<PluginTurnCompleted>()).Usage);
 
         // Turn 2 reports NO tokenUsage (e.g. an interrupted turn). Its usage must be null — not turn 1's total
         // leaking in, which the accumulating token meter would then double-count.
@@ -352,6 +358,17 @@ public class CodexAppServerSessionDriverTests
 
         var events = await _CollectUntilTurnCompletedAsync(driver);
         Assert.Null(Assert.Single(events.OfType<PluginTurnCompleted>()).Usage);
+
+        // The app-server dies mid-turn: the usage it already reported still reaches the host, as a failed turn.
+        await driver.SendUserMessageAsync("three");
+        await _WaitForRequestIdAsync(fake, "turn/start");
+        await fake.PushStdoutAsync("""{"method":"turn/started","params":{"threadId":"thread-1","turn":{"id":"turn-3"}}}""");
+        await fake.PushStdoutAsync("""{"method":"thread/tokenUsage/updated","params":{"tokenUsage":{"last":{"inputTokens":1000,"cachedInputTokens":800,"cacheWriteInputTokens":0,"outputTokens":50,"totalTokens":1050},"total":{"totalTokens":33750572},"modelContextWindow":950000}}}""");
+        fake.CompleteStdout(exitCode: 1);
+
+        var died = Assert.Single((await _CollectUntilTurnCompletedAsync(driver)).OfType<PluginTurnCompleted>());
+        Assert.True(died.IsError);
+        Assert.Equal(new PluginTokenUsage(200, 50, 800, 0) { CacheReported = true }, died.Usage);
     }
 
     // AC-1101: a Codex build too old to report `supportedReasoningEfforts`, or a listing the driver could not read
@@ -441,14 +458,14 @@ public class CodexAppServerSessionDriverTests
         throw new InvalidOperationException("The driver did not reach the expected status.");
     }
 
-    private static async Task _StartAsync(CodexAppServerSessionDriver driver, FakeCliSubprocess fake, string threadId = "thread-1")
+    private static async Task _StartAsync(CodexAppServerSessionDriver driver, FakeCliSubprocess fake, string threadId = "thread-1", string? resumeSessionId = null)
     {
-        var startTask = driver.StartAsync(null, Path.GetTempPath(), resumeSessionId: null, options: null, mcpServers: null, CancellationToken.None);
+        var startTask = driver.StartAsync(null, Path.GetTempPath(), resumeSessionId, options: null, mcpServers: null, CancellationToken.None);
         await _RespondAsync(fake, "initialize", "{}");
         // The driver lists the live-control models on the same connection right after the handshake (#45 D4); an
         // empty listing keeps the start moving without asserting on the models here.
         await _RespondAsync(fake, "model/list", """{"data":[]}""");
-        await _RespondAsync(fake, "thread/start", $$"""{"threadId":"{{threadId}}"}""");
+        await _RespondAsync(fake, resumeSessionId is null ? "thread/start" : "thread/resume", $$"""{"threadId":"{{threadId}}"}""");
         await startTask;
     }
 

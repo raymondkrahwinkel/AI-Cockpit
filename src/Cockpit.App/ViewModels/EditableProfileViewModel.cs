@@ -99,6 +99,10 @@ public partial class EditableProfileViewModel : ViewModelBase
     [ObservableProperty]
     private string _assistant;
 
+    // AC-2420: what a manual Compact asks the summary to keep; empty sends the plain compaction.
+    [ObservableProperty]
+    private string _compactFocus;
+
     // AC-1992: the shared brain picker over `Assistant`, shown instead of the text field once a source has brains.
     // A pick writes the reference here; None writes empty, which saves as null.
     public BrainPickerViewModel BrainPicker { get; }
@@ -254,6 +258,10 @@ public partial class EditableProfileViewModel : ViewModelBase
     [ObservableProperty]
     private bool _loadModelWithContext;
 
+    // AC-2421: stored inside `turnLimits`; 0 is never.
+    [ObservableProperty]
+    private int _restartAtPercent;
+
     // AC-1489: a local provider's context-guard bounds have no field of their own; kept so a save does not drop them.
     private readonly JsonElement? _turnLimits;
 
@@ -396,6 +404,12 @@ public partial class EditableProfileViewModel : ViewModelBase
         || (SelectedProvider.Value == SessionProvider.Plugin
             && SelectedProvider.PluginProviderId is { } autoApproveProviderId
             && _pluginProviderRegistry?.SessionProvider(autoApproveProviderId)?.Capabilities.SupportsPermissions == false);
+
+    // AC-2420: only a provider that compacts in place takes a focus; the Claude plugin is not `IsClaudeProvider`.
+    public bool SupportsContextCompaction =>
+        SelectedProvider.Value == SessionProvider.Plugin
+        && SelectedProvider.PluginProviderId is { } compactionProviderId
+        && _pluginProviderRegistry?.SessionProvider(compactionProviderId)?.Capabilities.SupportsContextCompaction == true;
 
     // The alias suggestions for the editable Claude model field (see `SessionOptionCatalog.ClaudeModelSuggestions`).
     public IReadOnlyList<string> ClaudeModelSuggestions => SessionOptionCatalog.ClaudeModelSuggestions;
@@ -588,6 +602,7 @@ public partial class EditableProfileViewModel : ViewModelBase
         OnPropertyChanged(nameof(DisplayLabel));
         OnPropertyChanged(nameof(BaseUrlPlaceholder));
         OnPropertyChanged(nameof(SupportsEnvVars));
+        OnPropertyChanged(nameof(SupportsContextCompaction));
         OnPropertyChanged(nameof(ShowAutoApproveTools));
         OnPropertyChanged(nameof(HasTtyProvider));
         OnPropertyChanged(nameof(IsDefaultKindEffectivelySdk));
@@ -611,6 +626,11 @@ public partial class EditableProfileViewModel : ViewModelBase
                 // AC-1102: a key the profile does not store stays blank, never borrowing the option's declared
                 // default — Apply would persist that as the operator's own choice and pin a value nobody picked.
                 var value = storedDefaults?.GetValueOrDefault(option.Key);
+                if (providerId == ClaudePluginProfile.ProviderId && option.Key == ClaudePluginProfile.PromptCacheLifetimeOptionKey)
+                {
+                    value ??= option.DefaultValue;
+                }
+
                 var editor = new PluginTtyOptionSelectionViewModel(option.Key, option.Label, option.Choices, value, option.ChoiceLabels, _orgPolicy);
                 if (option.Key == WellKnownPluginSessionOptions.Model)
                 {
@@ -696,6 +716,7 @@ public partial class EditableProfileViewModel : ViewModelBase
         _defaultWorkingDirectory = profile.DefaultWorkingDirectory ?? string.Empty;
         _profileSystemPrompt = profile.SystemPrompt ?? string.Empty;
         _assistant = profile.Assistant ?? string.Empty;
+        _compactFocus = profile.CompactFocus ?? string.Empty;
         BrainPicker = new BrainPickerViewModel(
             pluginProviderRegistry?.MemorySourceRegistrations ?? [],
             profile.Assistant,
@@ -775,6 +796,7 @@ public partial class EditableProfileViewModel : ViewModelBase
             LmStudioConfig lmStudio => lmStudio.TurnLimits,
             _ => null,
         };
+        _restartAtPercent = LocalModelContext.RestartPercent(_turnLimits);
         _InitializeLmStudioOptions(profile.ProviderConfig as LmStudioConfig);
         _localReasoningEffort = profile.ProviderConfig switch
         {
@@ -838,6 +860,7 @@ public partial class EditableProfileViewModel : ViewModelBase
             DefaultWorkingDirectory = string.IsNullOrWhiteSpace(DefaultWorkingDirectory) ? null : DefaultWorkingDirectory.Trim(),
             SystemPrompt = string.IsNullOrWhiteSpace(ProfileSystemPrompt) ? null : ProfileSystemPrompt.Trim(),
             Assistant = string.IsNullOrWhiteSpace(Assistant) ? null : Assistant.Trim(),
+            CompactFocus = string.IsNullOrWhiteSpace(CompactFocus) ? null : CompactFocus.Trim(),
             ImageInputMode = ImageInputMode,
             MemoryCapMegabytes = MemoryCapMegabytes is > 0 ? MemoryCapMegabytes : null,
             GuardrailMode = GuardrailMode,
@@ -865,6 +888,7 @@ public partial class EditableProfileViewModel : ViewModelBase
 
         var defaults = PluginOptionDefaults
             .Where(option => !string.IsNullOrWhiteSpace(option.Value))
+            .Where(option => option.Key != ClaudePluginProfile.PromptCacheLifetimeOptionKey || option.Value != "default")
             .ToDictionary(option => option.Key, option => option.Value!);
         return defaults.Count > 0 ? defaults : null;
     }
@@ -929,8 +953,8 @@ public partial class EditableProfileViewModel : ViewModelBase
 
         return SelectedProvider.Value switch
         {
-            SessionProvider.Ollama => new OllamaConfig(BaseUrl.Trim(), Model.Trim(), systemPrompt, _turnLimits, LocalModelContext.Normalize(ContextTokens), _LocalReasoningEffort()),
-            SessionProvider.LmStudio => new LmStudioConfig(BaseUrl.Trim(), Model.Trim(), string.IsNullOrWhiteSpace(ApiKey) ? null : ApiKey.Trim(), systemPrompt, _turnLimits, LocalModelContext.Normalize(ContextTokens), LoadModelWithContext, _LmStudioLoadOptions(), _ToggleValue(LmStudioThinking), _LocalReasoningEffort()),
+            SessionProvider.Ollama => new OllamaConfig(BaseUrl.Trim(), Model.Trim(), systemPrompt, LocalModelContext.WithRestartPercent(_turnLimits, RestartAtPercent), LocalModelContext.Normalize(ContextTokens), _LocalReasoningEffort()),
+            SessionProvider.LmStudio => new LmStudioConfig(BaseUrl.Trim(), Model.Trim(), string.IsNullOrWhiteSpace(ApiKey) ? null : ApiKey.Trim(), systemPrompt, LocalModelContext.WithRestartPercent(_turnLimits, RestartAtPercent), LocalModelContext.Normalize(ContextTokens), LoadModelWithContext, _LmStudioLoadOptions(), _ToggleValue(LmStudioThinking), _LocalReasoningEffort()),
             _ => new ClaudeConfig(ConfigDir.Trim(), string.IsNullOrWhiteSpace(ExecutablePath) ? null : ExecutablePath.Trim()),
         };
     }

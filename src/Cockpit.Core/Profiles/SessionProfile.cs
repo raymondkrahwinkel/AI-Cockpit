@@ -40,6 +40,10 @@ public sealed record SessionProfile(
     // question deterministically. Machine-local: a profile never travels with a shared project.
     public string? Assistant { get; init; }
 
+    // AC-2420: what a manual Compact asks the summary to keep, for a provider that compacts in place;
+    // null/blank asks for the plain compaction.
+    public string? CompactFocus { get; init; }
+
     // Which route (SDK/TTY) the New-session dialog pre-selects (AC-139); the operator can still override per session.
     // `null` (every pre-existing profile) falls back to TTY. Meaningless for a provider with no TTY route (local HTTP
     // model, or a plugin registering none) — such a profile always starts SDK, enforced by `SessionKindDefaults.ResolveDefaultKind`.
