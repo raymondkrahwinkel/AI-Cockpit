@@ -35,6 +35,8 @@ internal sealed class MobilePairing(
     private readonly Dictionary<string, IDisposable> _deviceEvents = new(StringComparer.Ordinal);
     private readonly Dictionary<(string Connection, string Device), _Stream> _streams = [];
     private readonly Dictionary<(string Connection, string Device), MobileAssistantChannel> _channels = [];
+    private readonly HashSet<string> _reconnecting = new(StringComparer.Ordinal);
+    private readonly CancellationTokenSource _life = new();
 
     public int NotifyOperatorPhone(Cockpit.Plugins.Abstractions.Notifications.OperatorPhoneNotification notification)
     {
@@ -82,7 +84,7 @@ internal sealed class MobilePairing(
                 }
             }
 
-            _ = _EnsureAsync(connection, CancellationToken.None);
+            _ConnectRelay(connection.Id);
         }
     }
 
@@ -309,6 +311,7 @@ internal sealed class MobilePairing(
     public async ValueTask DisposeAsync()
     {
         List<MobileRelay> relays;
+        await _life.CancelAsync().ConfigureAwait(false);
         lock (_gate)
         {
             foreach (var pending in _pending.Values)
@@ -381,7 +384,7 @@ internal sealed class MobilePairing(
             relay = new MobileRelay(connection, userId, () => hostHandler(connection),
                 (streamId, deviceId) => Opened(connection.Id, streamId, deviceId),
                 (streamId, deviceId, frame) => Frame(connection.Id, streamId, deviceId, frame),
-                (streamId, deviceId) => Closed(connection.Id, streamId, deviceId));
+                (streamId, deviceId) => Closed(connection.Id, streamId, deviceId), logger);
             lock (_gate)
             {
                 if (!_relays.TryAdd(connection.Id, relay))
@@ -423,8 +426,56 @@ internal sealed class MobilePairing(
                 logger?.LogInformation("Mobile relay disconnected for connection {ConnectionId}.", connectionId);
                 _relays.Remove(connectionId);
                 _DropStreams(connectionId);
+                _ConnectRelay(connectionId);
             }
         }
+    }
+
+    // AC-2440: Depot closes the relay itself (an abort, an expired token) and SignalR does not reconnect after that, so a
+    // closed or failed relay is connected again on the events hub's steps for as long as a phone or a code needs it.
+    private void _ConnectRelay(string connectionId)
+    {
+        lock (_gate)
+        {
+            if (_life.IsCancellationRequested || !_reconnecting.Add(connectionId))
+            {
+                return;
+            }
+        }
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                for (var attempt = 0; ; attempt++)
+                {
+                    await Task.Delay(DepotEventReconnect.Backoff[Math.Min(attempt, DepotEventReconnect.Backoff.Length - 1)], _time, _life.Token).ConfigureAwait(false);
+                    var connection = connections().FirstOrDefault(candidate => candidate.Id == connectionId);
+                    lock (_gate)
+                    {
+                        if (connection is null || _relays.ContainsKey(connectionId) || (!_pending.ContainsKey(connectionId) && _Phones(connectionId).Count == 0))
+                        {
+                            _reconnecting.Remove(connectionId);
+                            return;
+                        }
+                    }
+
+                    await _EnsureAsync(connection, _life.Token).ConfigureAwait(false);
+                }
+            }
+            catch (Exception exception)
+            {
+                lock (_gate)
+                {
+                    _reconnecting.Remove(connectionId);
+                }
+
+                if (!_life.IsCancellationRequested)
+                {
+                    logger?.LogWarning(exception, "Reconnecting the mobile relay for connection {ConnectionId} stopped.", connectionId);
+                }
+            }
+        });
     }
 
     private async Task _DropRelayAsync(string connectionId)
