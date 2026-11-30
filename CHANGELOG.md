@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- AC-2430: A session start can name the Claude Code plugins it loads, so a session carries less before its first turn. `start_agent` takes `options.plugins` (`name@marketplace`, comma-separated, or `none`), and plugins use `PluginSessionStartRequest.ProviderPlugins` (Plugin SDK 3.102.0, Cockpit 0.190.0, Claude provider 0.37.0). Profile hooks, the Cockpit guards and skills outside a plugin stay on, and no settings file is changed. Without the option nothing changes.
+
 - AC-2431: Plugins can list desks, create a Sessions desk by name, and rename their own desks by id. Ownership survives a Cockpit restart. Available in Plugin SDK 3.101.0 and Cockpit 0.189.0.
 
 - AC-2401: The window freezes less. Cockpit now writes file permissions only when they are wrong, instead of rewriting them over a whole folder tree on every save. Closing a session, saving settings, refreshing the swarm sidebar and showing a desktop notification no longer do their file and process work on the window's thread.

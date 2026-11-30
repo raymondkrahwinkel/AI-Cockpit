@@ -37,6 +37,9 @@ internal sealed class ClaudeTtyProvider(Func<string, string?>? managedResolver =
         hooks["PreToolUse"] = JsonSerializer.SerializeToNode(new[] { new { hooks = new[] { new { type = "command", command = guard, timeout = 5 } } } });
         settings["hooks"] = hooks;
         ClaudeSandbox.Apply(settings, context.BaseEnvironment);
+        var stateDirectory = ClaudeConfigPaths.ResolveStateDirectory(
+            config.ConfigDir, Environment.GetEnvironmentVariable(ClaudeConfigPaths.EnvironmentVariable), userHome);
+        ClaudePluginSelection.Apply(settings, context.Options.GetValueOrDefault(WellKnownPluginSessionOptions.ProviderPlugins), stateDirectory);
         statusLineSettings = settings.ToJsonString();
 
         // AC-408/AC-1091: the session id is the transcript from the CLI's own statusline snapshot,
@@ -44,8 +47,6 @@ internal sealed class ClaudeTtyProvider(Func<string, string?>? managedResolver =
         // exists, so the fallback never reports another session's file.
         if (context.ReportConversationId is { } reportConversationId)
         {
-            var stateDirectory = ClaudeConfigPaths.ResolveStateDirectory(
-                config.ConfigDir, Environment.GetEnvironmentVariable(ClaudeConfigPaths.EnvironmentVariable), userHome);
             var knownAtLaunch = new ClaudeTranscriptReader().SnapshotTranscripts(context.ConfigJson);
             _ = WatchConversationIdAsync(stateDirectory, knownAtLaunch, reportConversationId, statusFile);
         }
