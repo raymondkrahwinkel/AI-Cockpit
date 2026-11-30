@@ -380,7 +380,10 @@ public class CodexAppServerSessionDriverTests
     {
         var fake = new FakeCliSubprocess();
         await using var driver = new CodexAppServerSessionDriver(() => fake, _DefaultConfig(), "codex");
-        await _StartAsync(driver, fake);
+        await _StartAsync(driver, fake, """{"threadId":"thread-1","approvalPolicy":"never","sandbox":{"type":"dangerFullAccess"}}""",
+            new Dictionary<string, string> { [CodexAppServerSessionDriver.ApprovalOptionKey] = "never" });
+        // AC-2433: the gateway's call_tool follows what Codex reports in force, here a thread that never prompts.
+        Assert.True(driver.MayCallWithoutPrompt("mcp__company__company_hello", "{}"));
 
         // D4 inc2b: the sandbox override rides turn/start as the tagged-union SandboxPolicy object, keyed by its
         // camelCase type — the kebab choice "danger-full-access" becomes { "type": "dangerFullAccess" }.
@@ -392,6 +395,12 @@ public class CodexAppServerSessionDriverTests
         var turn = await _WaitForRequestAsync(fake, "turn/start");
         Assert.Equal("dangerFullAccess", turn.GetProperty("params").GetProperty("sandboxPolicy").GetProperty("type").GetString());
         Assert.Equal("never", turn.GetProperty("params").GetProperty("approvalPolicy").GetString());
+
+        // Codex keeps a turn's override for later turns, so a narrower one closes the fallback again: a launch with
+        // `never` is no proof, because a per-tool approval_mode in the Codex config still prompts outside full access.
+        await driver.SetLiveOptionAsync("sandbox", "read-only");
+        await driver.SendUserMessageAsync("narrower");
+        Assert.False(driver.MayCallWithoutPrompt("mcp__company__company_hello", "{}"));
     }
 
     // AC-1852: Codex drops an MCP server that fails to start and says nothing in the thread; the app-server reports it
@@ -458,14 +467,14 @@ public class CodexAppServerSessionDriverTests
         throw new InvalidOperationException("The driver did not reach the expected status.");
     }
 
-    private static async Task _StartAsync(CodexAppServerSessionDriver driver, FakeCliSubprocess fake, string threadId = "thread-1", string? resumeSessionId = null)
+    private static async Task _StartAsync(CodexAppServerSessionDriver driver, FakeCliSubprocess fake, string threadReply = """{"threadId":"thread-1"}""", IReadOnlyDictionary<string, string>? options = null, string? resumeSessionId = null)
     {
-        var startTask = driver.StartAsync(null, Path.GetTempPath(), resumeSessionId, options: null, mcpServers: null, CancellationToken.None);
+        var startTask = driver.StartAsync(null, Path.GetTempPath(), resumeSessionId, options, mcpServers: null, CancellationToken.None);
         await _RespondAsync(fake, "initialize", "{}");
         // The driver lists the live-control models on the same connection right after the handshake (#45 D4); an
         // empty listing keeps the start moving without asserting on the models here.
         await _RespondAsync(fake, "model/list", """{"data":[]}""");
-        await _RespondAsync(fake, resumeSessionId is null ? "thread/start" : "thread/resume", $$"""{"threadId":"{{threadId}}"}""");
+        await _RespondAsync(fake, resumeSessionId is null ? "thread/start" : "thread/resume", threadReply);
         await startTask;
     }
 

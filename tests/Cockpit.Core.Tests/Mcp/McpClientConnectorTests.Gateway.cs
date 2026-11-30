@@ -46,6 +46,14 @@ public partial class McpClientConnectorTests
         Assert.Equal("mcp__a_b__read", names.ToCanonical(first));
         Assert.Equal(first, names.InBrief("mcp__a_b__read", localTools: true));
         Assert.Equal("mcp__a_b_2__read", names.ToCanonical("mcp__cockpit__" + second));
+        // AC-2433: Codex's per-tool rules match the raw MCP name, so two tools it reads alike keep theirs.
+        var hyphen = names.ForTool("c-d", "read");
+        var underscore = names.ForTool("c_d", "read");
+        Assert.Equal("c_d__read", underscore);
+        // No call name when two visible tools read alike: any name given could reach the other one.
+        Assert.Null(McpToolNames.CodexName(underscore, [hyphen, underscore]));
+        Assert.Null(McpToolNames.CodexName(hyphen, [hyphen, underscore]));
+        Assert.Equal("c_d__read", McpToolNames.CodexName(hyphen, [hyphen]));
         Assert.Equal("Read", names.ToCanonical("Read"));
         Assert.Equal("mcp__depot__read", names.ToCanonical("mcp__depot__read"));
         var boundary = "mcp__" + new string('x', 50);
