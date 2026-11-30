@@ -24,6 +24,8 @@ public sealed partial class WorkspacesViewModel : ObservableObject, ISingletonSe
     private readonly IWidgetRegistry? _widgets;
     private readonly IWorkspaceTypeRegistry? _workspaceTypes;
     private readonly ToastHostViewModel? _toasts;
+    private readonly SemaphoreSlim _workspaceSaves = new(1, 1);
+    private Task? _initialization;
 
     // The built body of each plugin workspace, kept by workspace id so switching away and back shows the same
     // surface — and the same embedded session — rather than building a second one. Cleared for a workspace when
@@ -290,8 +292,11 @@ public sealed partial class WorkspacesViewModel : ObservableObject, ISingletonSe
         }
     }
 
-    // AC-1013: Loads the saved workspaces. Called once at startup; a no-op without a store (design time).
-    public async Task InitializeAsync(CancellationToken cancellationToken = default)
+    // AC-2431: plugin initialization can ask for desks before the startup restore reaches them.
+    public Task InitializeAsync(CancellationToken cancellationToken = default) =>
+        _initialization ??= _LoadAsync(cancellationToken);
+
+    private async Task _LoadAsync(CancellationToken cancellationToken)
     {
         if (_store is null)
         {
@@ -348,10 +353,18 @@ public sealed partial class WorkspacesViewModel : ObservableObject, ISingletonSe
 
     internal async Task<Workspace> CreateWorkspaceAsync(Workspace workspace)
     {
-        var created = workspace with { Id = Guid.NewGuid().ToString("n"), Name = workspace.Name.Trim(), Panes = [], IsFloating = false };
+        var created = workspace with { Id = Guid.NewGuid().ToString("n"), Name = workspace.Name.Trim(), Panes = [], IsFloating = false, PluginOwnerId = null };
         await _ApplyAsync(Settings.WithWorkspace(created));
         return created;
     }
+
+    internal async Task<Workspace> CreatePluginSessionsWorkspaceAsync(string pluginId, string name) =>
+        (await _ApplyPluginDeskAsync(settings => settings.GetOrCreatePluginSessionsWorkspace(pluginId, name)))!;
+
+    internal async Task<bool> RenamePluginSessionsWorkspaceAsync(string pluginId, string workspaceId, string name) =>
+        await _ApplyPluginDeskAsync(settings => settings.FindPluginSessionsWorkspace(pluginId, workspaceId) is { } desk
+            ? desk with { Name = name }
+            : null) is not null;
 
     internal Task UpdateWorkspaceAsync(Workspace workspace) =>
         Settings.Workspaces.FirstOrDefault(current => current.Id == workspace.Id) is { } current
@@ -891,9 +904,10 @@ public sealed partial class WorkspacesViewModel : ObservableObject, ISingletonSe
             return;
         }
 
+        await _workspaceSaves.WaitAsync();
         try
         {
-            await _store.SaveAsync(settings);
+            await _store.SaveAsync(Settings);
         }
         catch (Exception exception)
         {
@@ -905,6 +919,59 @@ public sealed partial class WorkspacesViewModel : ObservableObject, ISingletonSe
                 ToastSeverity.Error,
                 actionLabel: null,
                 onAction: null);
+        }
+        finally
+        {
+            _workspaceSaves.Release();
+        }
+    }
+
+    private async Task<Workspace?> _ApplyPluginDeskAsync(Func<WorkspaceSettings, Workspace?> change)
+    {
+        await InitializeAsync();
+        await _workspaceSaves.WaitAsync();
+        try
+        {
+            if (_loadFailed || _remoteLauncher is not null)
+            {
+                throw new InvalidOperationException("This desktop cannot persist plugin-owned desks.");
+            }
+
+            if (change(Settings) is not { } desk)
+            {
+                return null;
+            }
+
+            var previous = Settings.Workspaces.FirstOrDefault(workspace => workspace.Id == desk.Id);
+            if (previous != desk)
+            {
+                if (_store is not null)
+                {
+                    await _store.SaveAsync(_ApplyDesk(Settings));
+                }
+
+                Settings = _ApplyDesk(Settings);
+            }
+
+            return desk;
+
+            // Operator changes made during the save take precedence in the next snapshot.
+            WorkspaceSettings _ApplyDesk(WorkspaceSettings settings)
+            {
+                if (previous is null)
+                {
+                    return settings.WithWorkspace(desk, activate: false);
+                }
+
+                var current = settings.Workspaces.FirstOrDefault(workspace => workspace.Id == desk.Id);
+                return current is not null && current.Name == previous.Name
+                    ? settings.WithUpdated(current with { Name = desk.Name })
+                    : settings;
+            }
+        }
+        finally
+        {
+            _workspaceSaves.Release();
         }
     }
 

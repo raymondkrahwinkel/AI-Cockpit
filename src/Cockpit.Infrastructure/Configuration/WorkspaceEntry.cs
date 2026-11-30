@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using Cockpit.Core.Workspaces;
 
 namespace Cockpit.Infrastructure.Configuration;
@@ -25,6 +26,9 @@ internal sealed class WorkspaceEntry
     // Absent for a workspace opened without a key, so most workspaces carry neither.
     public string? InstanceKey { get; set; }
 
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? PluginOwnerId { get; set; }
+
     public bool? IsPreview { get; set; }
 
     public bool? IsFloating { get; set; }
@@ -45,6 +49,7 @@ internal sealed class WorkspaceEntry
         FocusRailWeight = workspace.Type == WorkspaceType.Sessions ? workspace.FocusRailWeight : null,
         Panes = [.. workspace.Panes.Select(WorkspacePaneEntry.FromDomain)],
         InstanceKey = workspace.InstanceKey,
+        PluginOwnerId = workspace.Type == WorkspaceType.Sessions ? workspace.PluginOwnerId : null,
         IsPreview = workspace.IsPreview ? true : null,
         IsFloating = workspace.IsFloating ? true : null,
     };
@@ -66,6 +71,7 @@ internal sealed class WorkspaceEntry
             FocusRailWeight = type == WorkspaceType.Sessions ? FocusRailWeight : null,
             Panes = [.. Panes.Select(pane => pane.ToDomain()).Where(pane => WorkspaceTypeRules.Accepts(type, pane.Kind))],
             InstanceKey = InstanceKey,
+            PluginOwnerId = type == WorkspaceType.Sessions ? PluginOwnerId : null,
             IsPreview = IsPreview == true,
             IsFloating = IsFloating == true,
         };

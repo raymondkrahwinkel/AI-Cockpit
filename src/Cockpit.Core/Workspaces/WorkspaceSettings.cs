@@ -78,10 +78,28 @@ public sealed record WorkspaceSettings
 
     // These settings with `workspace` appended and made active. Adding a second projects
     // overview is refused — there is one, always, and a second tab onto the same list is not a second desk.
-    public WorkspaceSettings WithWorkspace(Workspace workspace) =>
-        workspace.Type == WorkspaceType.Projects && Workspaces.Any(existing => existing.Type == WorkspaceType.Projects)
-            ? this
-            : (this with { Workspaces = [.. Workspaces, workspace] }).WithActive(workspace.Id);
+    public WorkspaceSettings WithWorkspace(Workspace workspace) => WithWorkspace(workspace, activate: true);
+
+    public WorkspaceSettings WithWorkspace(Workspace workspace, bool activate)
+    {
+        if (workspace.Type == WorkspaceType.Projects && Workspaces.Any(existing => existing.Type == WorkspaceType.Projects))
+        {
+            return this;
+        }
+
+        var updated = this with { Workspaces = [.. Workspaces, workspace] };
+        return activate ? updated.WithActive(workspace.Id) : updated;
+    }
+
+    public Workspace GetOrCreatePluginSessionsWorkspace(string pluginId, string name) =>
+        Workspaces.FirstOrDefault(workspace => workspace.Type == WorkspaceType.Sessions
+            && workspace.PluginOwnerId == pluginId
+            && string.Equals(workspace.Name, name, StringComparison.OrdinalIgnoreCase))
+        ?? (Workspace.Create(name, WorkspaceType.Sessions) with { PluginOwnerId = pluginId });
+
+    public Workspace? FindPluginSessionsWorkspace(string pluginId, string workspaceId) =>
+        Workspaces.FirstOrDefault(workspace => workspace.Id == workspaceId
+            && workspace.Type == WorkspaceType.Sessions && workspace.PluginOwnerId == pluginId);
 
     // These settings with `workspaceId` removed. Removing the active one selects its neighbour (next, else
     // previous), matching how closing a session picks the next selection. Removing the last workspace, or the

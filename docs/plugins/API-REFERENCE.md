@@ -1581,6 +1581,10 @@ public interface ICockpitActions
                                    string? workingDirectory = null);                         // default throws
     Task<string> StartSessionAsync(string profileLabel, string? prompt,
                                    string? workingDirectory, string? sessionName);           // default throws
+    bool SupportsSessionDesks { get; }                                                      // default false
+    Task<IReadOnlyList<PluginSessionDesk>> GetSessionDesksAsync();
+    Task<PluginSessionDesk> CreateSessionDeskAsync(string name);
+    Task<bool> RenameSessionDeskAsync(string deskId, string name);
     Task<string> DelegateAsync(string profileLabel, string prompt,
                                string? workingDirectory = null, TimeSpan? timeout = null);   // default throws
     Task<string> DelegateAsync(string profileLabel, string prompt, string? workingDirectory,
@@ -1651,6 +1655,46 @@ That protects an old plugin on a new host. The other direction is on you: plugin
 and bind to the host's copy, so a host older than this member loads an SDK that does not have it and the call fails
 before any default body runs. **A plugin calling this overload must raise its manifest's `minHostVersion`** — no
 interface default can stand in for that.
+
+### Session desks {#session-desks}
+
+SDK 3.101.0 and host 0.189.0 add desk actions through `ICockpitHost.Actions` on the host running the plugin backend.
+`GetSessionDesksAsync` returns the current desks with their stable `Id`, display `Name` and `TypeId`
+(`Sessions`, `Dashboard`, `Projects` or a plugin workspace type id).
+
+`CreateSessionDeskAsync` trims the name and rejects blank names. Concurrent calls from the same plugin with the same
+current name, compared case-insensitively, get the same desk id. A desk owned by the operator or another plugin can
+have the same display name. Creating a desk leaves the active desk selected.
+
+`RenameSessionDeskAsync` trims the name and returns true only for an existing Sessions desk owned by the caller.
+Ownership survives a host restart. Desk creation and renaming require no additional consent. The operator controls
+deletion. Check the current list by id before starting a session and create a replacement if the id is gone.
+An operator rename keeps the id. If the desk disappears between lookup and start, the explicit id is refused.
+
+Set `minHostVersion` to `0.189.0` if your plugin requires desk actions. For optional support on earlier hosts that
+already support request-based session start, probe the loaded interface by name. Put typed desk calls in a separate
+non-inlined method so older hosts can compile the fallback without resolving the new members or types.
+
+```csharp
+using System.Runtime.CompilerServices;
+using Cockpit.Plugins.Abstractions;
+using Cockpit.Plugins.Abstractions.Sessions;
+
+static Task<PluginSessionStartResult> StartAsync(ICockpitActions actions, string profileLabel, string deskName) =>
+    typeof(ICockpitActions).GetProperty("SupportsSessionDesks")?.GetValue(actions) is true
+        ? StartOnDeskAsync(actions, profileLabel, deskName)
+        : actions.StartSessionAsync(new PluginSessionStartRequest(profileLabel));
+
+[MethodImpl(MethodImplOptions.NoInlining)]
+static async Task<PluginSessionStartResult> StartOnDeskAsync(ICockpitActions actions, string profileLabel, string deskName)
+{
+    var desk = await actions.CreateSessionDeskAsync(deskName);
+    return await actions.StartSessionAsync(new PluginSessionStartRequest(profileLabel, DeskId: desk.Id));
+}
+```
+
+When tracking a desk across starts, keep the returned id and look it up before using the create-by-name recovery.
+Without a `DeskId`, the request-based start uses the active Sessions desk or the first Sessions desk.
 
 ### `Task SetClipboardTextAsync(string text)` {#task-setclipboardtextasyncstring-text}
 Puts `text` on the system clipboard. Use as a fallback when there is no active session to inject into.
