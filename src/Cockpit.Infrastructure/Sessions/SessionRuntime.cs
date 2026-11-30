@@ -39,6 +39,7 @@ internal sealed class SessionRuntime : ISessionRuntime
     private readonly Lock _eventsLock = new();
 
     private ISessionDriver? _driver;
+    private SessionContextUsage _contextUsage;
     private readonly IModelImageInput? _imageInput;
     private readonly ISessionProfileStore? _profiles;
     private string? _model;
@@ -298,7 +299,35 @@ internal sealed class SessionRuntime : ISessionRuntime
     // The process this session runs in, once its driver started one (#78) — null for a provider that is an HTTP call rather than a process.
     public int? ProcessId => _driver?.ProcessId;
 
-    public SessionStatusFeed? CurrentStatus => _driver?.CurrentStatus;
+    public SessionStatusFeed? CurrentStatus
+    {
+        get
+        {
+            lock (_eventsLock)
+            {
+                var status = _driver?.CurrentStatus;
+                if (status is { HasAny: true })
+                {
+                    // A provider can clear its token count after a compaction. A missing feed changes neither field.
+                    _contextUsage = new SessionContextUsage(status.ContextUsedPercent ?? _contextUsage.UsedPercent, status.ContextTokens);
+                }
+
+                return status;
+            }
+        }
+    }
+
+    public SessionContextUsage ContextUsage
+    {
+        get
+        {
+            lock (_eventsLock)
+            {
+                _ = CurrentStatus;
+                return _contextUsage;
+            }
+        }
+    }
 
     public IReadOnlyList<SessionLiveOption> LiveOptions => _driver?.LiveOptions ?? [];
 
@@ -734,6 +763,11 @@ internal sealed class SessionRuntime : ISessionRuntime
     private void _Publish(SessionEvent evt)
     {
         _Append(evt);
+        if (evt is TurnCompleted { ParentToolUseId: null })
+        {
+            _ = CurrentStatus;
+        }
+
         EventAppended?.Invoke(evt);
     }
 

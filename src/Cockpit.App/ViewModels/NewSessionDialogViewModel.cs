@@ -1522,7 +1522,12 @@ public sealed partial class PluginTtyOptionSelectionViewModel : ObservableObject
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ValidationError))]
+    [NotifyPropertyChangedFor(nameof(ChoiceHint))]
     private string? _value;
+
+    public string? ChoiceHint => Key == ClaudePluginProfile.PromptCacheLifetimeOptionKey && Value == "1h"
+        ? "Cache writes cost 2× instead of 1.25×; pays off when you pause longer than 5 minutes."
+        : null;
 
     public string? ValidationError => Key == Cockpit.Plugins.OpenAiCompat.StreamSilenceTimeout.Key
         && !Cockpit.Plugins.OpenAiCompat.StreamSilenceTimeout.IsValid(Value)

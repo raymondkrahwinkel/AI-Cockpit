@@ -53,6 +53,9 @@ public sealed class ClaudeProviderPlugin : ICockpitPlugin
                     { ChoiceLabels = ClaudeOptionChoices.ModelLabels },
                 new PluginTtyLaunchOption(ClaudeTtyProvider.EffortKey, "Effort", ClaudeOptionChoices.EffortLevels)
                     { ChoiceLabels = ClaudeOptionChoices.EffortLabels },
+                new PluginTtyLaunchOption(ClaudePromptCacheLifetime.OptionKey, ClaudePromptCacheLifetime.Label,
+                    ClaudePromptCacheLifetime.Choices, ClaudePromptCacheLifetime.ProviderDefault)
+                    { ChoiceLabels = ClaudePromptCacheLifetime.ChoiceLabels },
             ])
         {
             // The provider-specific behaviours the host used to hold in-tree, now owned here (weg A) and reached
@@ -120,6 +123,9 @@ public sealed class ClaudeProviderPlugin : ICockpitPlugin
                     { ChoiceLabels = ClaudeOptionChoices.ModelLabels, CostEstimatesCheapestFirst = ClaudeOptionChoices.ModelCostEstimatesCheapestFirst },
                 new PluginSessionLaunchOption(ClaudeSdkSessionDriver.EffortOptionKey, "Effort", ClaudeOptionChoices.EffortLevels, "medium")
                     { ChoiceLabels = ClaudeOptionChoices.EffortLabels },
+                new PluginSessionLaunchOption(ClaudePromptCacheLifetime.OptionKey, ClaudePromptCacheLifetime.Label,
+                    ClaudePromptCacheLifetime.Choices, ClaudePromptCacheLifetime.ProviderDefault)
+                    { ChoiceLabels = ClaudePromptCacheLifetime.ChoiceLabels },
             ],
 
             // The same three things a Claude session runs out of, whichever route it opened through — an SDK

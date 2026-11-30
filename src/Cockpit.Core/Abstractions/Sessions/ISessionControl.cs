@@ -222,6 +222,8 @@ public interface ISessionControl : IAsyncDisposable
     /// </summary>
     SessionStatusFeed? ReadUsageStatus(ProviderConfig? config);
 
+    SessionContextUsage? ContextUsage => null;
+
     /// <summary>
     /// The rows as they stand, for a consumer that missed some of their upserts.
     /// </summary>

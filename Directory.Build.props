@@ -474,7 +474,8 @@
     <!-- 0.188.2 (AC-2424): Apply in Options no longer waits on its own batch's write gate; no API change. -->
     <!-- 0.188.3 (AC-2401): fewer UI freezes from ACL, file and process work on the UI thread; no API change. -->
     <!-- 0.189.0 (AC-2405): one cache model for every provider, cache hit rate in the usage tooltip (SDK 3.101.0). -->
-    <VersionPrefix>0.189.0</VersionPrefix>
+    <!-- 0.190.0: AC-2436 exposes each session's resolved context guard to plugins. -->
+    <VersionPrefix>0.190.0</VersionPrefix>
 
     <Authors>Raymond Krahwinkel</Authors>
     <Company>Krahwinkel-IT</Company>

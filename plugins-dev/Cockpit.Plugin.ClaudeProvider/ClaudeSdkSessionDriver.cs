@@ -235,6 +235,7 @@ internal sealed class ClaudeSdkSessionDriver : IPluginSessionDriver, IPluginMcpT
         _systemPromptPath = ClaudePrivateTempFile.WriteSystemPrompt(appendSystemPrompt);
         var arguments = ClaudeSdkArguments.BuildArguments(permissionMode, effectiveModel, resumeSessionId, continueMostRecent: false, appendSystemPromptPath: _systemPromptPath, mcpConfigPath: _mcpConfigPath, strictMcpConfig: unattended, environment: _profileEnvironment);
         var environment = _BuildEnvironment(userHome);
+        ClaudePromptCacheLifetime.Apply(options, environment);
 
         // AC-13: hand the agent its own session id as COCKPIT_PANE_ID, so it can name its own session to the
         // cockpit-session MCP server's set_status tool. The host sets this option per session; a session started

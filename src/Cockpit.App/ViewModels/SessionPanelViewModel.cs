@@ -705,7 +705,9 @@ public abstract partial class SessionPanelViewModel : ViewModelBase, IAsyncDispo
 
         foreach (var (declared, reading) in _lastReadings.Values)
         {
-            var threshold = _ResolveThreshold(declared.Key, declared.DefaultThresholdPercent);
+            var threshold = declared.Kind is PluginUsageSignalKind.Fill
+                ? _ResolveContextGuard(declared).ThresholdPercent ?? declared.DefaultThresholdPercent
+                : _ResolveThreshold(declared.Key, declared.DefaultThresholdPercent);
 
             if (declared.Kind is PluginUsageSignalKind.Fill)
             {
@@ -746,15 +748,26 @@ public abstract partial class SessionPanelViewModel : ViewModelBase, IAsyncDispo
         _GuardTheContext();
     }
 
-    private bool _IsOverContextTokens =>
-        _ResolveThreshold(Core.Sessions.UsageThresholdSettings.ContextTokensSignalKey, 0) is > 0 and var limit && ContextTokens >= limit;
+    protected virtual PluginUsageSignal? DeclaredContextSignal =>
+        _declaredSignals.FirstOrDefault(signal => signal.Kind is PluginUsageSignalKind.Fill);
+
+    protected virtual SessionContextUsage ContextUsageForGuard => new(ContextUsedPercent, ContextTokens);
+
+    internal SessionContextGuard? ReadContextGuard() => this is TtyViewModel { IsTerminal: true }
+        ? null
+        : _ResolveContextGuard(DeclaredContextSignal);
+
+    private SessionContextGuard _ResolveContextGuard(PluginUsageSignal? fill) => UsageThresholdSettings.ResolveContextGuard(
+        UsageThresholds, UsageProviderId ?? ProviderId, ActiveProfileLabel, PaneId == AssistantIdentity.PaneId,
+        fill is null ? null : (fill.Key, fill.DefaultThresholdPercent), ContextUsageForGuard);
 
     // AC-2414: percentage and token limit share one line, so one crossing; the Assistant compacts itself and shows none.
     private void _GuardTheContext()
     {
-        var over = ContextUsedPercent >= ContextThreshold || _IsOverContextTokens;
-        var percent = ContextUsedPercent is { } used ? $"{Math.Round(used, MidpointRounding.AwayFromZero):0}%" : null;
-        var tokens = ContextTokens is { } count ? $"{SessionUsageMeter.FormatTokens(count)} tokens" : null;
+        var guard = _ResolveContextGuard(DeclaredContextSignal);
+        var over = guard.Usage.UsedPercent >= ContextThreshold || guard.IsOverTokenThreshold;
+        var percent = guard.Usage.UsedPercent is { } used ? $"{Math.Round(used, MidpointRounding.AwayFromZero):0}%" : null;
+        var tokens = guard.Usage.UsedTokens is { } count ? $"{SessionUsageMeter.FormatTokens(count)} tokens" : null;
         var figures = percent is not null && tokens is not null ? $"{percent} ({tokens})" : percent ?? tokens;
 
         _RaiseOrClear(
@@ -1505,7 +1518,9 @@ public abstract partial class SessionPanelViewModel : ViewModelBase, IAsyncDispo
                 var brush = UsageSeverity.BrushKeyFor(percent, _ThresholdFor("ctx"));
                 yield return new UsagePillItem(
                     $"ctx {percent:0}%",
-                    _IsOverContextTokens && brush == "CockpitTextSecondaryBrush" ? "CockpitStatusWaitingBrush" : brush,
+                    _ResolveContextGuard(DeclaredContextSignal).IsOverTokenThreshold && brush == "CockpitTextSecondaryBrush"
+                        ? "CockpitStatusWaitingBrush"
+                        : brush,
                     $"Context window: {percent:0}% used");
                 break;
 

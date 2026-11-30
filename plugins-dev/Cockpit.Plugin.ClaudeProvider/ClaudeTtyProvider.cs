@@ -29,6 +29,7 @@ internal sealed class ClaudeTtyProvider(Func<string, string?>? managedResolver =
         ClaudeWorkspaceTrust.MarkWorkingDirectoryTrusted(configJsonDirectory, workingDirectory);
 
         var environmentOverlay = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        ClaudePromptCacheLifetime.Apply(context.Options, environmentOverlay);
         var (statusFile, statusLineSettings) = ClaudeStatusLine.Install(configJsonDirectory, environmentOverlay);
         var settings = JsonNode.Parse(statusLineSettings ?? "{}") as JsonObject ?? new JsonObject();
         var hooks = statusFile is null ? new JsonObject() : JsonSerializer.SerializeToNode(TtyChildHooks.Settings(statusFile, "claude", environmentOverlay))!.AsObject();
