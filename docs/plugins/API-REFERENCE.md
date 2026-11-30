@@ -1426,6 +1426,36 @@ offers your `SignInAsync` and retries) or `.Failed(reason)`; never throw. Leave 
 source as read-only: it is not offered anywhere a note could be captured. Setting it raises your manifest's
 `minHostVersion` to `0.31.0`.
 
+**Sessionless memory files (AC-2434).** `ReadAsync(location, path, ct)` and
+`WriteAsync(location, path, content, baseChecksum, ct)` are optional delegates from SDK 3.104.0 and host 0.192.0.
+Use the registration for the location's connection. Depot takes one `organization/project` address and a
+relative path within it. For a brain value `organization/project@server`, select the registration for that
+server and pass `organization/project` as the location. Calls use the connection's existing Depot sign-in and
+Depot applies its project and file permissions.
+
+- `ReadAsync` returns `Success` with the full `Content` and its `Checksum` from the same version. Other outcomes
+  are `NotFound`, `Forbidden`, `AuthorizationRequired`, and `Unavailable`. An incomplete or ambiguous reply
+  gives `Unavailable`. Depot may conceal a restricted path by reporting it missing.
+- `WriteAsync` sends an empty `baseChecksum` to create only if the file is absent. Pass a checksum from a read
+  or confirmed write to replace only that version. `Written` carries the new checksum. `Conflict` also covers
+  an existing file on create and a deleted file on update. Other outcomes are `Forbidden`,
+  `AuthorizationRequired`, and `Unavailable`. Re-read before deciding how to retry a conflict or an unconfirmed
+  write. Both operations propagate caller cancellation.
+
+If the delegates are required, set `minHostVersion` to `0.192.0`. For optional support on older hosts, probe the
+loaded registration by property name. Both an absent getter and a null value mean the capability is unavailable.
+
+```csharp
+static Delegate? MemoryFileCapability(ProjectMemorySourceRegistration registration, string property) =>
+    typeof(ProjectMemorySourceRegistration).GetProperty(property)?.GetValue(registration) as Delegate;
+
+var canRead = MemoryFileCapability(registration, "ReadAsync") is not null;
+var canWrite = MemoryFileCapability(registration, "WriteAsync") is not null;
+```
+
+Keep the typed getter, call, and result handling in a separate non-inlined method called only after the probe.
+Keep that method's signature on types already available in the older host so it can resolve the fallback.
+
 **Optional brain roles (SDK 3.73.0, host 0.162.0).** Alongside `ListBrainsAsync` and `BrainInstruction`, a source
 can set `ListRolesAsync(brainValue, ct)` and `LoadRoleAsync(brainValue, role, ct)`. Their results use
 `RoleSourceOutcome.Success`, `NoRoles` or `Unavailable`; a list carries `SessionRole(Name, Description)` rows,
