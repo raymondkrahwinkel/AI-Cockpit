@@ -10,6 +10,7 @@ public static class ClaudePluginProfile
 {
     // The id the bundled Claude provider plugin registers its session and TTY routes under.
     public const string ProviderId = "claude";
+    public const string PromptCacheLifetimeOptionKey = "prompt-cache-lifetime";
 
     // Builds the plugin config for a Claude profile from the two settings its in-tree `ClaudeConfig` carried.
     public static PluginProviderConfig Create(string? configDir, string? executablePath) =>

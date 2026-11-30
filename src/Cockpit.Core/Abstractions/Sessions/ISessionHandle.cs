@@ -84,6 +84,10 @@ public interface ISessionHandle
     /// </summary>
     string? ProviderId => null;
 
+    SessionContextUsage ContextUsage => default;
+
+    SessionContextGuard? ReadContextGuard() => null;
+
     /// <summary>
     /// True when the assistant started this session rather than the operator (AC-1300); what AC-1706's stall nudge is limited to.
     /// </summary>

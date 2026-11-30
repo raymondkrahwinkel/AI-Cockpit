@@ -33,10 +33,10 @@ public sealed class BitwardenPlugin : ICockpitPlugin
         _registrations.Add(host.Channel.Handle(BitwardenChannel.Status, async (_, ct) => _Reply(await provider.StatusAsync(ct).ConfigureAwait(false))));
         _registrations.Add(host.Channel.Handle(BitwardenChannel.Test, async (payload, ct) => _Reply(await provider.TestAsync(_Token(payload), ct).ConfigureAwait(false))));
         _registrations.Add(host.Channel.Handle(BitwardenChannel.Connect, async (payload, ct) => _Reply(await provider.ConnectAsync(_Token(payload), ct).ConfigureAwait(false))));
-        _registrations.Add(host.Channel.Handle(BitwardenChannel.Disconnect, (_, _) =>
+        _registrations.Add(host.Channel.Handle(BitwardenChannel.Disconnect, async (_, ct) =>
         {
-            provider.Disconnect();
-            return Task.FromResult(_Reply(true));
+            await provider.DisconnectAsync(ct).ConfigureAwait(false);
+            return _Reply(true);
         }));
         _registrations.Add(host.Channel.Handle(BitwardenChannel.OpenSecurity, (_, _) =>
         {

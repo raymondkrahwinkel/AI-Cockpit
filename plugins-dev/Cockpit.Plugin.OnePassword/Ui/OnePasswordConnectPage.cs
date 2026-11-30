@@ -27,8 +27,14 @@ internal sealed class OnePasswordConnectPage : UserControl
     private readonly Button _test = new() { Content = "Test connection" };
     private readonly Button _connect = new() { IsVisible = false };
     private readonly Button _disconnect = new() { Content = "Disconnect", IsVisible = false };
+    private readonly Button _retest = new() { Content = "Retest connection", IsVisible = false };
     private readonly StackPanel _result = new() { Spacing = 6 };
     private readonly TextBlock _connected = _Text(string.Empty, 12.5);
+    private readonly TextBlock _calls = _Text(string.Empty, 12.5);
+    private readonly StackPanel _limits = new() { Spacing = 4 };
+    private IDisposable? _statusSubscription;
+    private IDisposable? _statusForeground;
+    private bool _retesting;
     private TestReply? _tested;
 
     public OnePasswordConnectPage(ICockpitUiHost host)
@@ -49,6 +55,7 @@ internal sealed class OnePasswordConnectPage : UserControl
         tokenRow.Children.Add(_test);
         _connect.Classes.Add("Accent");
         _test.Click += async (_, _) => await _TestAsync();
+        _retest.Click += async (_, _) => await _RetestAsync();
         _retryCli.Click += async (_, _) => await _PrepareCliAsync();
         _installFallback.Click += async (_, _) =>
         {
@@ -69,6 +76,15 @@ internal sealed class OnePasswordConnectPage : UserControl
             _connect.IsVisible = false;
         };
         _context.AvailabilityChanged += (_, _) => Dispatcher.UIThread.Post(_ApplyAvailability);
+        AttachedToVisualTree += (_, _) =>
+        {
+            _statusSubscription = channel.Subscribe(OnePasswordChannel.StatusChanged, _ => Dispatcher.UIThread.Post(async () => await _RefreshAsync()));
+        };
+        DetachedFromVisualTree += (_, _) =>
+        {
+            _statusSubscription?.Dispose();
+            _statusSubscription = null;
+        };
 
         // No ScrollViewer: the host dialog already wraps every settings view in one.
         Content = new StackPanel
@@ -89,8 +105,10 @@ internal sealed class OnePasswordConnectPage : UserControl
                 _Text("Created in 1Password under Developer › Service accounts. Stored encrypted with your other credentials (Options › Security); agents and the vault MCP can never read it. Needs the 1Password CLI (op) 2.23.0 or later.", 11),
                 _Heading("2. WHICH VAULT IT READS"),
                 _connected,
+                _calls,
+                _limits,
                 _result,
-                new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { _connect, _disconnect } },
+                new WrapPanel { ItemSpacing = 8, LineSpacing = 6, Children = { _connect, _retest, _disconnect } },
             },
         };
         _ = _InitializeAsync();
@@ -139,21 +157,48 @@ internal sealed class OnePasswordConnectPage : UserControl
 
     private async Task _RefreshAsync()
     {
-        if (await _CallAsync<StatusReply>(OnePasswordChannel.Status, null) is not { } status)
+        if (await _CallAsync<StatusReply>(OnePasswordChannel.Status, null) is { } status)
         {
-            return;
+            _ApplyStatus(status);
         }
+    }
 
+    private void _ApplyStatus(StatusReply status)
+    {
         _context.Availability = Enum.TryParse<VaultAvailability>(status.Availability, out var availability) ? availability : VaultAvailability.EncryptionOff;
         _ApplyAvailability();
-        var isConnected = status.State == "Connected";
-        _disconnect.IsVisible = isConnected;
+        _disconnect.IsVisible = status.Vault is not null;
+        _retest.IsVisible = status.Vault is not null;
         _connected.Text = status.State switch
         {
             "Connected" => $"Connected · service account · reads one vault: {status.Vault}",
             "Error" => $"Error: {status.Error}",
             _ => "Not connected. Test the connection to see which vaults a token can read; nothing is saved until you connect.",
         };
+        _statusForeground?.Dispose();
+        var brush = status.Error is null ? "CockpitTextPrimaryBrush" : "CockpitStatusErrorBrush";
+        _statusForeground = _connected.Bind(TextBlock.ForegroundProperty, _connected.GetResourceObservable(brush));
+        _calls.IsVisible = status.Usage is not null;
+        _limits.Children.Clear();
+        if (status.Usage is { } usage)
+        {
+            _calls.Text = $"CLI calls from Cockpit · last hour {usage.CallsLastHour} · last 24 hours {usage.CallsLastDay}";
+            _limits.Children.Add(_Text(usage.CheckedAt is { } checkedAt
+                ? $"1Password usage as of {checkedAt.ToLocalTime():g}"
+                : "Retest the connection to check 1Password usage.", 12.5));
+            foreach (var limit in usage.Limits ?? [])
+            {
+                var reset = limit.ResetsAt is { } resetAt ? $" · resets by {resetAt.ToLocalTime():g}" : string.Empty;
+                var warning = limit.NearLimit ? " · at least 80% used" : string.Empty;
+                var line = _Text($"{limit.Window} · {limit.Used:N0} / {limit.Limit:N0}{warning}{reset}", 12.5);
+                if (limit.NearLimit)
+                {
+                    line.Bind(TextBlock.ForegroundProperty, line.GetResourceObservable("CockpitStatusWaitingBrush"));
+                }
+
+                _limits.Children.Add(line);
+            }
+        }
     }
 
     private void _ApplyAvailability()
@@ -163,6 +208,25 @@ internal sealed class OnePasswordConnectPage : UserControl
         _test.IsEnabled = open;
         _connect.IsEnabled = open;
         _disconnect.IsEnabled = open;
+        _retest.IsEnabled = open && !_retesting;
+    }
+
+    private async Task _RetestAsync()
+    {
+        _retesting = true;
+        _ApplyAvailability();
+        try
+        {
+            if (await _CallAsync<StatusReply>(OnePasswordChannel.Retest, null) is { } status)
+            {
+                _ApplyStatus(status);
+            }
+        }
+        finally
+        {
+            _retesting = false;
+            _ApplyAvailability();
+        }
     }
 
     private async Task _TestAsync()

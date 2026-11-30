@@ -1427,7 +1427,7 @@ source as read-only: it is not offered anywhere a note could be captured. Settin
 `minHostVersion` to `0.31.0`.
 
 **Sessionless memory files (AC-2434).** `ReadAsync(location, path, ct)` and
-`WriteAsync(location, path, content, baseChecksum, ct)` are optional delegates from SDK 3.104.0 and host 0.192.0.
+`WriteAsync(location, path, content, baseChecksum, ct)` are optional delegates from SDK 3.110.0 and host 0.191.0.
 Use the registration for the location's connection. Depot takes one `organization/project` address and a
 relative path within it. For a brain value `organization/project@server`, select the registration for that
 server and pass `organization/project` as the location. Calls use the connection's existing Depot sign-in and
@@ -1442,7 +1442,7 @@ Depot applies its project and file permissions.
   `AuthorizationRequired`, and `Unavailable`. Re-read before deciding how to retry a conflict or an unconfirmed
   write. Both operations propagate caller cancellation.
 
-If the delegates are required, set `minHostVersion` to `0.192.0`. For optional support on older hosts, probe the
+If the delegates are required, set `minHostVersion` to `0.191.0`. For optional support on older hosts, probe the
 loaded registration by property name. Both an absent getter and a null value mean the capability is unavailable.
 
 ```csharp
@@ -1688,7 +1688,7 @@ interface default can stand in for that.
 
 ### Session desks {#session-desks}
 
-SDK 3.101.0 and host 0.189.0 add desk actions through `ICockpitHost.Actions` on the host running the plugin backend.
+SDK 3.110.0 and host 0.191.0 add desk actions through `ICockpitHost.Actions` on the host running the plugin backend.
 `GetSessionDesksAsync` returns the current desks with their stable `Id`, display `Name` and `TypeId`
 (`Sessions`, `Dashboard`, `Projects` or a plugin workspace type id).
 
@@ -1701,7 +1701,7 @@ Ownership survives a host restart. Desk creation and renaming require no additio
 deletion. Check the current list by id before starting a session and create a replacement if the id is gone.
 An operator rename keeps the id. If the desk disappears between lookup and start, the explicit id is refused.
 
-Set `minHostVersion` to `0.189.0` if your plugin requires desk actions. For optional support on earlier hosts that
+Set `minHostVersion` to `0.191.0` if your plugin requires desk actions. For optional support on earlier hosts that
 already support request-based session start, probe the loaded interface by name. Put typed desk calls in a separate
 non-inlined method so older hosts can compile the fallback without resolving the new members or types.
 
@@ -1728,11 +1728,11 @@ Without a `DeskId`, the request-based start uses the active Sessions desk or the
 
 ### Plugins per session start {#session-start-plugins}
 
-SDK 3.103.0 and host 0.191.0 add `PluginSessionStartRequest.ProviderPlugins`: the provider's own plugins this start
+SDK 3.110.0 and host 0.191.0 add `PluginSessionStartRequest.ProviderPlugins`: the provider's own plugins this start
 loads. Null keeps the profile's plugins, and an empty list loads none of them. The same choice is the `plugins` option
 of `start_agent` (a comma-separated list, or `none`).
 
-The Claude provider (0.37.0) takes `name@marketplace` ids and applies the choice on both the SDK and the terminal
+The Claude provider (0.42.0) takes `name@marketplace` ids and applies the choice on both the SDK and the terminal
 route. It switches each other plugin enabled in the profile's `settings.json` off for that one process, with its skills,
 hooks, commands and MCP servers. It never enables a plugin the profile has off, and it writes no settings file. The
 profile's own hooks, the Cockpit guards, user skills outside a plugin and plugins enabled only by project or managed

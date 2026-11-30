@@ -47,15 +47,15 @@ public sealed class VaultHubTests : IDisposable
         Assert.NotNull(context);
         await hub.EvaluateAsync();
         Assert.Equal(VaultAvailability.EncryptionOff, context.Availability);
-        Assert.False(context.TryStoreCredential(Canary));
-        Assert.Null(context.ReadCredential());
+        Assert.False(await context.TryStoreCredentialAsync(Canary, CancellationToken.None));
+        Assert.Null(await context.ReadCredentialAsync(CancellationToken.None));
 
         var written = await File.ReadAllTextAsync(ConfigPath);
         Assert.DoesNotContain("Vault", written, StringComparison.Ordinal);
         Assert.DoesNotContain(Canary, written, StringComparison.Ordinal);
 
         await protection.EnableAsync("vault-test-password");
-        Assert.True(context.TryStoreCredential(Canary));
+        Assert.True(await context.TryStoreCredentialAsync(Canary, CancellationToken.None));
         var stored = await File.ReadAllTextAsync(ConfigPath);
 
         // The 2026-11-14 incident: a status read that lands mid-swap reports encryption off while it is on.
@@ -65,8 +65,8 @@ public sealed class VaultHubTests : IDisposable
         var blind = blindHub.Register("plugin-a", new Provider())!;
         await blindHub.EvaluateAsync();
         Assert.Equal(VaultAvailability.EncryptionOff, blind.Availability);
-        Assert.Null(blind.ReadCredential());
-        Assert.False(blind.TryStoreCredential("other"));
+        Assert.Null(await blind.ReadCredentialAsync(CancellationToken.None));
+        Assert.False(await blind.TryStoreCredentialAsync("other", CancellationToken.None));
 
         Assert.Equal(stored, await File.ReadAllTextAsync(ConfigPath));
 
@@ -74,7 +74,7 @@ public sealed class VaultHubTests : IDisposable
         var aside = ConfigPath + ".swapping";
         var gate = await CockpitConfigWriteGate.AcquireAsync(ConfigPath, CancellationToken.None);
         File.Move(ConfigPath, aside);
-        var read = Task.Run(context.ReadCredential);
+        var read = Task.Run(() => context.ReadCredentialAsync(CancellationToken.None));
         var answeredMidSwap = await Task.WhenAny(read, Task.Delay(500)) == read;
 
         // Also category C (AC-2390): a plugin's availability check inside TryStart, mid-swap, answers at once. It used to
@@ -102,10 +102,10 @@ public sealed class VaultHubTests : IDisposable
 
         // AC-2333 S1: a plugin that takes over a provider id does not inherit the owner's stored credential.
         var owner = new Provider(Canary);
-        Assert.True(hub.Register("plugin-a", owner)!.TryStoreCredential(Canary));
+        Assert.True(await hub.Register("plugin-a", owner)!.TryStoreCredentialAsync(Canary, CancellationToken.None));
         hub.Unregister(owner);
         var connected = new Provider(Canary);
-        Assert.Null(hub.Register("plugin-b", connected)!.ReadCredential());
+        Assert.Null(await hub.Register("plugin-b", connected)!.ReadCredentialAsync(CancellationToken.None));
         var consent = Substitute.For<IConsentBroker>();
         consent.RequestConsentAsync(Arg.Any<ConsentRequest>(), Arg.Any<CancellationToken>()).Returns(
             new ConsentDecision(ConsentOutcome.Approved, Remembered: false) { Chosen = new Dictionary<string, IReadOnlyList<string>> { ["scope"] = ["session"] } });

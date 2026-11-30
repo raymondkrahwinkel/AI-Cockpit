@@ -196,6 +196,15 @@
                                        ToolTip.Tip="How many sessions may run under this profile at once, open sessions and delegated tasks together. 0 means unlimited."/>
                     </StackPanel>
 
+                    <!-- Compact focus (AC-2420): only for a provider that compacts a conversation in place. -->
+                    <StackPanel Spacing="4" IsVisible="{Binding SupportsContextCompaction}">
+                        <TextBlock Text="Compact focus" FontSize="11"
+                                   Foreground="{DynamicResource CockpitTextSecondaryBrush}"/>
+                        <TextBox Text="{Binding CompactFocus}" PlaceholderText="Optional — what the summary must keep"/>
+                        <TextBlock Text="Sent along with Compact, so the summary keeps this. Empty compacts without a focus."
+                                   FontSize="11" TextWrapping="Wrap" Foreground="{DynamicResource CockpitTextFaintBrush}"/>
+                    </StackPanel>
+
                     <!-- Claude-CLI provider fields — no header of their own, they follow Identity directly. -->
                     <StackPanel Spacing="4" IsVisible="{Binding IsClaudeProvider}">
                         <TextBlock Text="Config directory (CLAUDE_CONFIG_DIR)" FontSize="11"
@@ -271,6 +280,16 @@
                                        Foreground="{DynamicResource CockpitTextSecondaryBrush}"/>
                             <NumericUpDown Value="{Binding ContextTokens}" Minimum="1024" Maximum="1048576"
                                            Increment="1024" FormatString="0"/>
+                        </StackPanel>
+
+                        <StackPanel Spacing="4">
+                            <TextBlock Text="Start fresh at (% of context)" FontSize="11"
+                                       Foreground="{DynamicResource CockpitTextSecondaryBrush}"/>
+                            <NumericUpDown Name="RestartAtPercent" Value="{Binding RestartAtPercent}" Minimum="0"
+                                           Maximum="75"
+                                           Increment="5" FormatString="0"/>
+                            <TextBlock Text="A local model does not compact. Past this line the next message starts a fresh conversation: the model no longer sees earlier messages, and the transcript says so. 0 = never. The Assistant uses its own setting instead."
+                                       TextWrapping="Wrap" FontSize="11" Foreground="{DynamicResource CockpitTextFaintBrush}"/>
                         </StackPanel>
 
                         <CheckBox Content="Model zelf laden met deze context"
@@ -440,21 +459,25 @@
                         <ItemsControl ItemsSource="{Binding PluginOptionDefaults}">
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate x:DataType="vm:PluginTtyOptionSelectionViewModel">
-                                    <Grid ColumnDefinitions="120,*" RowDefinitions="Auto,Auto" Margin="0,0,0,6">
+                                    <Grid ColumnDefinitions="120,*" RowDefinitions="Auto,Auto,Auto" Margin="0,0,0,6">
                                         <TextBlock Grid.Column="0" Text="{Binding Label}" VerticalAlignment="Center" FontSize="12"
+                                                   Margin="0,0,8,0" TextWrapping="Wrap"
                                                    Foreground="{DynamicResource CockpitTextSecondaryBrush}"/>
                                         <StackPanel Grid.Column="1" Spacing="2" IsVisible="{Binding !IsFreeText}">
                                             <ComboBox ItemsSource="{Binding ChoiceItems}" Classes="policyChoices"
-                                                      SelectedValueBinding="{Binding Value}" SelectedValue="{Binding Value, Mode=TwoWay}"
+                                                      SelectedValueBinding="{Binding Value}" SelectedValue="{Binding ChoiceValue, Mode=TwoWay}"
                                                       DisplayMemberBinding="{Binding Label}"
                                                       IsVisible="{Binding !IsFreeText}" HorizontalAlignment="Stretch"
                                                       PlaceholderText="Not set — provider default"/>
                                             <TextBlock Text="{Binding ManagedLabel}" IsVisible="{Binding ManagedLabel, Converter={x:Static ObjectConverters.IsNotNull}}" Classes="optionsHint"/>
                                         </StackPanel>
-                                        <TextBox Grid.Column="1" Text="{Binding Value}" IsVisible="{Binding IsFreeText}"
+                                        <TextBox Grid.Column="1" Text="{Binding Value, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" IsVisible="{Binding IsFreeText}"
                                                  PlaceholderText="Not set — provider default"/>
                                         <TextBlock Grid.Row="1" Grid.ColumnSpan="2" Text="{Binding ValidationError}"
                                                    IsVisible="{Binding ValidationError, Converter={x:Static ObjectConverters.IsNotNull}}"
+                                                   TextWrapping="Wrap" Classes="optionsHint"/>
+                                        <TextBlock Grid.Row="2" Grid.ColumnSpan="2" Text="{Binding ChoiceHint}"
+                                                   IsVisible="{Binding ChoiceHint, Converter={x:Static ObjectConverters.IsNotNull}}"
                                                    TextWrapping="Wrap" Classes="optionsHint"/>
                                     </Grid>
                                 </DataTemplate>

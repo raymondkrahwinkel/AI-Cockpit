@@ -63,8 +63,8 @@ public sealed class PluginShadow
         {
             var shadow = _prepared.GetOrAdd(key, _ => new Lazy<PluginShadow>(() => _Prepare(discovered))).Value;
 
-            // A copy that is gone (a state root removed under a process that made another, as a test host does) is made again.
-            if (!Directory.Exists(shadow.Folder))
+            // A copy that is gone or half removed (a test host drops a state root; an open file keeps its folder) is made again.
+            if (!shadow.Files.Keys.All(File.Exists))
             {
                 _prepared.TryRemove(key, out _);
                 shadow = _prepared.GetOrAdd(key, _ => new Lazy<PluginShadow>(() => _Prepare(discovered))).Value;
