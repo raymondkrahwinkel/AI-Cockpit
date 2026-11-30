@@ -7,7 +7,7 @@
   "uiAssembly": "Cockpit.Plugin.Ssh.UI.dll",
   "uiEntryType": "Cockpit.Plugin.Ssh.UI.SshUi",
   "abstractionsVersion": 3,
-  "minHostVersion": "0.190.0",
+  "minHostVersion": "0.191.0",
   "description": "Reuse one local OpenSSH connection per host and session through cockpit-ssh.",
   "author": "Cockpit"
 }

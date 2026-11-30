@@ -143,6 +143,33 @@ internal static class ClaudeTranscriptLineParser
         return true;
     }
 
+    // AC-2413: a main-conversation `user` record (a prompt or a tool result) is what the CLI sends the next model
+    // request on, so its time is where that request's cache lifetime counts from. Never later than the real start.
+    public static bool TryReadRequestStart(string transcriptLine, out DateTimeOffset startedAt)
+    {
+        startedAt = default;
+        if (string.IsNullOrWhiteSpace(transcriptLine))
+        {
+            return false;
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(transcriptLine);
+            var root = document.RootElement;
+            return root.ValueKind == JsonValueKind.Object
+                && root.TryGetProperty("type", out var type) && type.ValueKind == JsonValueKind.String
+                && type.GetString() == "user"
+                && !(root.TryGetProperty("isSidechain", out var sidechain) && sidechain.ValueKind == JsonValueKind.True)
+                && root.TryGetProperty("timestamp", out var stamp) && stamp.ValueKind == JsonValueKind.String
+                && stamp.TryGetDateTimeOffset(out startedAt);
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
     // Extracts the `usage` object off an assistant transcript line (AC-398). `messageId` (`message.id`) is
     // needed because the CLI can write more than one line for the same API response, each repeating the
     // identical usage figure — the caller must dedupe on this id before summing, or double-counts a call (AC-481).
@@ -188,21 +215,8 @@ internal static class ClaudeTranscriptLineParser
                 ? idElement.GetString()
                 : null;
 
-            usage = new PluginTokenUsage(
-                _ReadTokenCount(usageElement, "input_tokens"),
-                _ReadTokenCount(usageElement, "output_tokens"),
-                _ReadTokenCount(usageElement, "cache_read_input_tokens"),
-                _ReadTokenCount(usageElement, "cache_creation_input_tokens"));
+            usage = ClaudeUsageJson.Parse(usageElement);
             return true;
         }
     }
-
-    // TryGetInt32 rather than GetInt32: a non-integral or out-of-range Number (unlikely, but not this parser's
-    // contract to assume) must read as "none", not throw and kill the tail's async iterator.
-    private static int _ReadTokenCount(JsonElement usage, string propertyName) =>
-        usage.TryGetProperty(propertyName, out var value)
-            && value.ValueKind == JsonValueKind.Number
-            && value.TryGetInt32(out var count)
-            ? count
-            : 0;
 }

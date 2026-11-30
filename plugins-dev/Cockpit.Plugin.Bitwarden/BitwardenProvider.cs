@@ -37,7 +37,7 @@ internal sealed class BitwardenProvider(BitwardenCli cli, Func<bool> allowAgentW
 
     public async Task<VaultItemVersion> GetVersionAsync(string reference, CancellationToken cancellationToken)
     {
-        Connection connection = _Connection() ?? throw new BitwardenException("not configured");
+        Connection connection = await _ConnectionAsync(cancellationToken).ConfigureAwait(false) ?? throw new BitwardenException("not configured");
         var secrets = BitwardenCli.ParseSecrets(await cli.RunAsync(connection.Token, ["secret", "list", connection.ProjectId], cancellationToken).ConfigureAwait(false));
         var (id, _) = _Target(reference, connection, secrets);
         using var document = JsonDocument.Parse(await cli.RunAsync(connection.Token, ["secret", "get", id], cancellationToken).ConfigureAwait(false));
@@ -63,7 +63,7 @@ internal sealed class BitwardenProvider(BitwardenCli cli, Func<bool> allowAgentW
                 throw new UnauthorizedAccessException("Agent writes are disabled.");
             }
 
-            Connection connection = _Connection() ?? throw new BitwardenException("not configured");
+            Connection connection = await _ConnectionAsync(cancellationToken).ConfigureAwait(false) ?? throw new BitwardenException("not configured");
             var secrets = BitwardenCli.ParseSecrets(await cli.RunAsync(connection.Token, ["secret", "list", connection.ProjectId], cancellationToken).ConfigureAwait(false));
             if (reference is null && secrets.Any(secret => secret.Name == name))
             {
@@ -162,7 +162,7 @@ internal sealed class BitwardenProvider(BitwardenCli cli, Func<bool> allowAgentW
 
     public async Task<VaultProviderStatus> GetStatusAsync(CancellationToken cancellationToken)
     {
-        if (_Connection() is not { } connection)
+        if (await _ConnectionAsync(cancellationToken).ConfigureAwait(false) is not { } connection)
         {
             return new VaultProviderStatus(VaultProviderState.NotConfigured);
         }
@@ -183,7 +183,7 @@ internal sealed class BitwardenProvider(BitwardenCli cli, Func<bool> allowAgentW
     // Only the multi-field writer sets the public note flag; scalar contents never define metadata.
     public async Task<IReadOnlyList<VaultItem>> ListItemsAsync(CancellationToken cancellationToken)
     {
-        var connection = _Connection() ?? throw new BitwardenException("not configured");
+        var connection = await _ConnectionAsync(cancellationToken).ConfigureAwait(false) ?? throw new BitwardenException("not configured");
         string json = await cli.RunAsync(connection.Token, ["secret", "list", connection.ProjectId], cancellationToken).ConfigureAwait(false);
         return ItemsIn(json, connection);
     }
@@ -218,7 +218,7 @@ internal sealed class BitwardenProvider(BitwardenCli cli, Func<bool> allowAgentW
 
     public async Task<string> ResolveAsync(string reference, CancellationToken cancellationToken)
     {
-        var connection = _Connection() ?? throw new BitwardenException("not configured");
+        var connection = await _ConnectionAsync(cancellationToken).ConfigureAwait(false) ?? throw new BitwardenException("not configured");
         var secrets = BitwardenCli.ParseSecrets(await cli.RunAsync(connection.Token, ["secret", "list", connection.ProjectId], cancellationToken).ConfigureAwait(false));
         var (id, field) = _Target(reference, connection, secrets);
         string json = await cli.RunAsync(connection.Token, ["secret", "get", id], cancellationToken).ConfigureAwait(false);
@@ -328,7 +328,7 @@ internal sealed class BitwardenProvider(BitwardenCli cli, Func<bool> allowAgentW
                 return new StatusReply(availability.ToString(), "Error", null, projects.Count == 0 ? "token reads no project" : "token reads more than one project");
             }
 
-            var stored = _context.TryStoreCredential(JsonSerializer.Serialize(new Connection(token, only.Id, only.Name)));
+            var stored = await _context.TryStoreCredentialAsync(JsonSerializer.Serialize(new Connection(token, only.Id, only.Name)), cancellationToken).ConfigureAwait(false);
             return stored
                 ? new StatusReply(availability.ToString(), "Connected", only.Name, null)
                 : new StatusReply(_context.Availability.ToString(), "NotConfigured", null, null);
@@ -339,12 +339,12 @@ internal sealed class BitwardenProvider(BitwardenCli cli, Func<bool> allowAgentW
         }
     }
 
-    public void Disconnect() => _context.ClearCredential();
+    public Task DisconnectAsync(CancellationToken cancellationToken) => _context.ClearCredentialAsync(cancellationToken);
 
     public async Task<StatusReply> StatusAsync(CancellationToken cancellationToken)
     {
         var status = await GetStatusAsync(cancellationToken).ConfigureAwait(false);
-        var project = status.State == VaultProviderState.Connected ? _Connection()?.ProjectName : null;
+        var project = status.State == VaultProviderState.Connected ? (await _ConnectionAsync(cancellationToken).ConfigureAwait(false))?.ProjectName : null;
         return new StatusReply(_context.Availability.ToString(), status.State.ToString(), project, status.Error);
     }
 
@@ -369,9 +369,9 @@ internal sealed class BitwardenProvider(BitwardenCli cli, Func<bool> allowAgentW
             : null;
     }
 
-    private Connection? _Connection()
+    private async Task<Connection?> _ConnectionAsync(CancellationToken cancellationToken)
     {
-        if (_context.ReadCredential() is not { Length: > 0 } stored)
+        if (await _context.ReadCredentialAsync(cancellationToken).ConfigureAwait(false) is not { Length: > 0 } stored)
         {
             return null;
         }

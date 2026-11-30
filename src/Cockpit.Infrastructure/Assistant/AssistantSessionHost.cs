@@ -17,6 +17,7 @@ using Cockpit.Infrastructure.Sessions;
 using Cockpit.Plugins.Abstractions.Sessions;
 using Cockpit.Core.Swarm;
 using Cockpit.Infrastructure.Swarm;
+using Cockpit.Infrastructure.Usage;
 
 namespace Cockpit.Infrastructure.Assistant;
 
@@ -45,9 +46,11 @@ public sealed class AssistantSessionHost : IAssistantSessionHost, ISingletonServ
     private readonly SwarmTakeoverCoordinator? _takeover;
     private readonly IProjectMemorySourceRegistry? _memorySources;
     private readonly Func<SessionStartComposer>? _startComposer;
+    private readonly AssistantContextEventLog? _contextEvents;
     internal Task StandbyPublication { get; private set; } = Task.CompletedTask;
     internal Task LeadershipTransition { get; private set; } = Task.CompletedTask;
     private double _contextCompactionPercent = AssistantSettings.DefaultCompactionPercent;
+    private int _compactionsBeforeRestart = AssistantSettings.DefaultCompactionsBeforeRestart;
 
     private async Task<string?> _BrainAndRoleAsync(AssistantProfileSlot slot, CancellationToken cancellationToken)
     {
@@ -119,8 +122,10 @@ public sealed class AssistantSessionHost : IAssistantSessionHost, ISingletonServ
         SwarmTakeoverCoordinator? takeover = null,
         IProjectMemorySourceRegistry? memorySources = null,
         ISessionProfileStore? speechProfiles = null,
-        Func<SessionStartComposer>? startComposer = null)
+        Func<SessionStartComposer>? startComposer = null,
+        AssistantContextEventLog? contextEvents = null)
     {
+        _contextEvents = contextEvents;
         _sessions = sessions;
         _presence = presence;
         _settings = settings;
@@ -499,6 +504,7 @@ public sealed class AssistantSessionHost : IAssistantSessionHost, ISingletonServ
     {
         var settings = await _settings.LoadAsync(cancellationToken).ConfigureAwait(true);
         _contextCompactionPercent = _ContextCompactionPercent(settings);
+        _compactionsBeforeRestart = AssistantSettings.NormalizeCompactionsBeforeRestart(settings.CompactionsBeforeRestart);
 
         // AC-1013: Re-applies everything the start path applies from these settings, so a save reaches the running
         // assistant. Reuses the start path's own call rather than hand-picking fields — hand-picking is what
@@ -571,6 +577,7 @@ public sealed class AssistantSessionHost : IAssistantSessionHost, ISingletonServ
     {
         var settings = await _settings.LoadAsync(cancellationToken).ConfigureAwait(true);
         _contextCompactionPercent = _ContextCompactionPercent(settings);
+        _compactionsBeforeRestart = AssistantSettings.NormalizeCompactionsBeforeRestart(settings.CompactionsBeforeRestart);
         if (!settings.IsEnabled)
         {
             // Criterion 1: with the feature off the hotkey does nothing — and says why, rather than being a key
@@ -700,7 +707,15 @@ public sealed class AssistantSessionHost : IAssistantSessionHost, ISingletonServ
 
         // A new instance has a new context, and a provider that reports no fill until its first turn would otherwise
         // never take the below-the-line reset — leaving the ask spent before this conversation had used anything.
-        _RunExclusive(() => _askedTheProviderToCompact = false);
+        _RunExclusive(() =>
+        {
+            _askedTheProviderToCompact = _askedForTheNote = false;
+            // AC-2418: a resume carries the conversation and its compactions on; every other start begins a new one.
+            if (resume.Mode != SessionResumeMode.BySessionId)
+            {
+                _compactions = 0;
+            }
+        });
         Session = session;
         if (standby is not null)
         {
@@ -748,6 +763,9 @@ public sealed class AssistantSessionHost : IAssistantSessionHost, ISingletonServ
         {
             StandbyPublication = _takeover.PublishAsync();
         }
+        // Before the relief, so a compaction that did not help is on record ahead of its restart.
+        _CompleteCompactionMeasurement(session, sessionEnds: false);
+
         var relieve = _RunExclusive(() =>
         {
             _SyncActivityWithSession(reading);
@@ -872,9 +890,14 @@ public sealed class AssistantSessionHost : IAssistantSessionHost, ISingletonServ
         // Once a compaction has been asked for, only a fresh reading may decide anything: its turn ends with the
         // pre-compaction fill still standing, and judged there the hand-over would throw away the very conversation
         // the compaction had just saved.
-        if (_askedTheProviderToCompact && !fillWasJustRead)
+        if (_askedTheProviderToCompact)
         {
-            return false;
+            // AC-2418: the compaction turn's own reading can arrive while still busy, so it stays good until idle.
+            _compactionWasRead |= fillWasJustRead && reading.Turns > _turnsBeforeCompaction;
+            if (!fillWasJustRead && !_compactionWasRead)
+            {
+                return false;
+            }
         }
 
         // A fill that came back under the line re-arms the ask: this is the only place that can tell a compaction
@@ -882,11 +905,104 @@ public sealed class AssistantSessionHost : IAssistantSessionHost, ISingletonServ
         if (reading.ContextUsedPercent < _contextCompactionPercent)
         {
             _askedTheProviderToCompact = false;
+            _askedForTheNote = false;
             return false;
         }
 
-        // AC-1321: a compaction is a turn too; under a controller it waits for the next reading, like everything else.
-        return reading.CanTakeAPrompt && ShouldHandOver(reading.ContextUsedPercent, reading.IsBusy, reading.IsWaitingOnOperator, _contextCompactionPercent);
+        // One relief at a time: two readings at the same idle moment would otherwise start over twice.
+        if (ReferenceEquals(session, _relievingSession) || !_MayResetNow(session, reading))
+        {
+            return false;
+        }
+
+        _relievingSession = session;
+        return true;
+    }
+
+    // Under `_gate`. AC-1321: a compaction is a turn too; under a controller it waits, like everything else.
+    private bool _MayResetNow(IAssistantSession session, SessionReading reading) =>
+        ReferenceEquals(session, Session)
+        && reading.CanTakeAPrompt
+        && ShouldHandOver(reading.ContextUsedPercent, reading.IsBusy, reading.IsWaitingOnOperator, _contextCompactionPercent);
+
+    // AC-2417: the state note is asked for once per crossing.
+    private bool _askedForTheNote;
+    private IAssistantSession? _relievingSession;
+
+    private static readonly TimeSpan NoteStateTimeout = TimeSpan.FromMinutes(3);
+    private static readonly TimeSpan NoteStatePoll = TimeSpan.FromMilliseconds(250);
+
+    // False puts this reset off: the idle rule raises it again later, without asking for a second note.
+    private async Task<bool> _NoteStateBeforeResetAsync(IAssistantSession session)
+    {
+        // The reading arrives from inside the previous turn's end, which still clears busy and sends what was queued.
+        await Task.Yield();
+        if (!ReferenceEquals(session, Session))
+        {
+            return false;
+        }
+
+        var reading = SessionReading.Of(session);
+        var (proceed, ask) = _RunExclusive(() =>
+        {
+            var may = _MayResetNow(session, reading);
+            var first = may && !_askedForTheNote;
+            _askedForTheNote |= first;
+            return (may, first);
+        });
+        return ask ? await _TakeTheNoteTurnAsync(session).ConfigureAwait(true) : proceed;
+    }
+
+    private async Task<bool> _TakeTheNoteTurnAsync(IAssistantSession session)
+    {
+        var workArrived = false;
+        void OnRow(TranscriptRowUpsert upsert) =>
+            workArrived |= upsert is { Version: 1, Row: { ParentRowId: null, Kind: "UserText" or "Inbox" or "Status" } }
+                && upsert.Row.Text != AssistantSystemPrompt.NoteStatePrompt;
+
+        // Work or a question for the operator goes first; a replaced session is not read again.
+        bool Interrupted() => !ReferenceEquals(session, Session) || workArrived || session.IsWaitingOnOperator;
+
+        _logger.LogInformation(
+            "The assistant's context is {Fill:0}% full; asking for its state note before the reset.",
+            session.ContextUsedPercent);
+        var turnsBefore = session.UsageTotals?.Turns;
+        session.RowUpserted += OnRow;
+        try
+        {
+            using var timeout = new CancellationTokenSource(NoteStateTimeout);
+            await session.SubmitForTheAgentAsync(AssistantSystemPrompt.NoteStatePrompt).WaitAsync(timeout.Token).ConfigureAwait(true);
+
+            // The turn count, not busy: busy can read false while the turn still runs.
+            while (!(session.UsageTotals?.Turns > turnsBefore))
+            {
+                await Task.Delay(NoteStatePoll, timeout.Token).ConfigureAwait(true);
+                if (Interrupted())
+                {
+                    return false;
+                }
+            }
+
+            if (Interrupted())
+            {
+                return false;
+            }
+
+            var after = SessionReading.Of(session);
+            return _RunExclusive(() => _MayResetNow(session, after));
+        }
+        catch (Exception exception)
+        {
+            // Nobody awaits the relief: a note that timed out or could not be asked for must not cost the reset.
+            _logger.LogWarning(
+                exception, "The assistant's state note was not finished within {Minutes} minutes or could not be asked for; resetting anyway.",
+                NoteStateTimeout.TotalMinutes);
+            return !Interrupted();
+        }
+        finally
+        {
+            session.RowUpserted -= OnRow;
+        }
     }
 
     // Whether the provider has already been asked to compact this fill. Without it, every property change above the
@@ -894,18 +1010,61 @@ public sealed class AssistantSessionHost : IAssistantSessionHost, ISingletonServ
     // the ask is what makes the fill move, so the condition that triggered it is still true when the reply lands.
     private bool _askedTheProviderToCompact;
 
+    // AC-2418: this conversation's compactions, and what tells whether the last one's turn has been read.
+    private int _compactions;
+    private int? _turnsBeforeCompaction;
+    private bool _compactionWasRead;
+
     private async Task _RelieveTheFullContextAsync(IAssistantSession session)
     {
-        // AC-1382: checked and set in one section, so two readings over the line cannot both ask.
-        var canCompact = session.SupportsContextCompaction;
-        var ask = _RunExclusive(() =>
+        try
         {
-            var first = canCompact && !_askedTheProviderToCompact;
-            _askedTheProviderToCompact |= first;
-            return first;
+            await _CompactOrStartOverAsync(session).ConfigureAwait(true);
+        }
+        finally
+        {
+            _RunExclusive(() =>
+            {
+                if (ReferenceEquals(_relievingSession, session))
+                {
+                    _relievingSession = null;
+                }
+            });
+        }
+    }
+
+    private async Task _CompactOrStartOverAsync(IAssistantSession session)
+    {
+        // Ahead of the trigger's figures, so the note's age is that of the note just written.
+        if (!await _NoteStateBeforeResetAsync(session).ConfigureAwait(true))
+        {
+            return;
+        }
+
+        var canCompact = session.SupportsContextCompaction;
+        var before = session.UsageTotals;
+        // AC-1382: checked and set in one section. No reason to start over means: compact.
+        var (startOverBecause, compactions) = _RunExclusive(() =>
+        {
+            var because = !canCompact ? AssistantContextEvent.NoCompactionSupport
+                : _askedTheProviderToCompact ? AssistantContextEvent.CompactionIneffective
+                : _compactionsBeforeRestart > 0 && _compactions >= _compactionsBeforeRestart ? AssistantContextEvent.CompactionLimit
+                : null;
+            if (because is null)
+            {
+                _askedTheProviderToCompact = true;
+                _turnsBeforeCompaction = before?.Turns;
+                _compactionWasRead = false;
+            }
+
+            return (because, _compactions);
         });
 
-        if (ask)
+        var atTrigger = new AssistantContextEvent(
+            DateTimeOffset.Now, AssistantContextEvent.Compact, AssistantContextEvent.Threshold,
+            session.ContextUsedPercent, session.ContextTokens, CompactInput: null, CompactOutput: null, _NoteStateAgeMinutes());
+
+        if (startOverBecause is null)
         {
             _logger.LogInformation(
                 "The assistant's context is {Fill:0}% full; asking the provider to compact it.",
@@ -913,12 +1072,17 @@ public sealed class AssistantSessionHost : IAssistantSessionHost, ISingletonServ
 
             try
             {
-                if (await session.CompactContextAsync().ConfigureAwait(true))
+                if (await session.CompactContextAsync(AssistantSystemPrompt.CompactionFocus).ConfigureAwait(true))
                 {
                     // AC-638's divider, for the case that keeps the conversation. A compaction is otherwise invisible
                     // here — the provider reports it as a system line the transcript does not render — so the
                     // assistant's memory of the early part would quietly thin out with nothing to say that it had.
-                    session.AddDivider("Context was full — the conversation so far was summarised and continues here");
+                    session.AddDivider(atTrigger.Describe());
+                    _RunExclusive(() =>
+                    {
+                        _compactions += ReferenceEquals(session, Session) ? 1 : 0;
+                        _compaction = new CompactionMeasurement(session, atTrigger, before);
+                    });
                     return;
                 }
             }
@@ -929,20 +1093,94 @@ public sealed class AssistantSessionHost : IAssistantSessionHost, ISingletonServ
             }
         }
 
-        if (session.SupportsContextCompaction)
+        var restart = atTrigger with
         {
-            _logger.LogInformation(
-                "The assistant's context is {Fill:0}% full and compacting did not relieve it; restarting it on a fresh conversation.",
-                session.ContextUsedPercent);
+            Kind = AssistantContextEvent.Restart,
+            Reason = startOverBecause ?? AssistantContextEvent.CompactFailed,
+        };
+        _logger.LogInformation(
+            "The assistant's context is {Fill:0}% full; restarting it on a fresh conversation ({Reason}).",
+            session.ContextUsedPercent, restart.Reason);
+        await _StartOrReplaceAsync(
+            replaceALiveInstance: true, startFresh: true, CancellationToken.None, startFreshBecause: restart.Describe(compactions)).ConfigureAwait(true);
+
+        // After the restart, so the log cannot delay it; a held line replaces nothing and writes nothing.
+        if (_contextEvents is not null && !ReferenceEquals(session, Session))
+        {
+            await _contextEvents.RecordAsync(restart).ConfigureAwait(true);
         }
-        else
+    }
+
+    // AC-2419: a compaction's line waits for its turn to end, which is when the usage over it is known.
+    private sealed record CompactionMeasurement(IAssistantSession Session, AssistantContextEvent AtTrigger, SessionUsageTotals? Before);
+
+    private CompactionMeasurement? _compaction;
+
+    internal Task ContextEventWrite { get; private set; } = Task.CompletedTask;
+
+    private void _CompleteCompactionMeasurement(IAssistantSession session, bool sessionEnds)
+    {
+        if (_RunExclusive(() => ReferenceEquals(_compaction?.Session, session) ? _compaction : null) is not { } measurement)
         {
-            _logger.LogInformation(
-                "The assistant's context is {Fill:0}% full and this provider cannot compact; restarting it on a fresh conversation.",
-                session.ContextUsedPercent);
+            return;
         }
 
-        await _StartOrReplaceAsync(replaceALiveInstance: true, startFresh: true, CancellationToken.None).ConfigureAwait(true);
+        var after = session.UsageTotals;
+        var counted = after?.Turns > measurement.Before?.Turns;
+        // Not on busy/idle: the triggering turn clears busy after the ask. ponytail: a turn without a result books the next.
+        if (!counted && !sessionEnds)
+        {
+            return;
+        }
+
+        // Taken in one step, so two state changes cannot both write it.
+        var taken = _RunExclusive(() =>
+        {
+            var mine = ReferenceEquals(_compaction, measurement);
+            if (mine)
+            {
+                _compaction = null;
+            }
+
+            return mine;
+        });
+        if (!taken || _contextEvents is null)
+        {
+            return;
+        }
+
+        long? input = null;
+        long? output = null;
+        if (counted && after is not null && measurement.Before is { } before)
+        {
+            input = _PromptTokens(after) - _PromptTokens(before);
+            output = (long)after.OutputTokens - before.OutputTokens;
+        }
+
+        // No tokens counted is unknown; zero would read as free.
+        var measured = input > 0 || output > 0;
+        ContextEventWrite = _contextEvents.RecordAsync(measurement.AtTrigger with
+        {
+            CompactInput = measured ? input : null,
+            CompactOutput = measured ? output : null,
+        });
+
+        static long _PromptTokens(SessionUsageTotals totals) =>
+            (long)totals.InputTokens + totals.CacheReadInputTokens + totals.CacheCreationInputTokens;
+    }
+
+    private int? _NoteStateAgeMinutes()
+    {
+        try
+        {
+            var changedAt = (_memory as AssistantMemoryFile)?.NoteStateChangedAt() ?? DateTimeOffset.MinValue;
+            return changedAt == DateTimeOffset.MinValue ? null : (int)(DateTimeOffset.UtcNow - changedAt).TotalMinutes;
+        }
+        catch (Exception exception)
+        {
+            _logger.LogWarning(exception, "The age of the assistant's state note could not be read.");
+            return null;
+        }
     }
 
     // The rule itself, as a pure function so it can be asserted directly — the same shape as ActivityFor above.
@@ -1180,10 +1418,11 @@ public sealed class AssistantSessionHost : IAssistantSessionHost, ISingletonServ
     // AC-1382: what a section decides on, read off the session before it is entered. The headless session's getters
     // take its own lock, which it holds while it raises rows into this host; read under `_gate`, that deadlocks.
     private readonly record struct SessionReading(
-        bool IsBusy, bool IsWaitingOnOperator, double? ContextUsedPercent, bool CanTakeAPrompt)
+        bool IsBusy, bool IsWaitingOnOperator, double? ContextUsedPercent, bool CanTakeAPrompt, int? Turns)
     {
         public static SessionReading Of(IAssistantSession session) =>
-            new(session.IsBusy, session.IsWaitingOnOperator, session.ContextUsedPercent, session.CanTakeAPrompt);
+            new(session.IsBusy, session.IsWaitingOnOperator, session.ContextUsedPercent, session.CanTakeAPrompt,
+                session.UsageTotals?.Turns);
     }
 
     // AC-1382: the F1 pattern (`SessionLauncher.RunExclusiveAsync`), private since nothing outside decides here. The
@@ -1224,6 +1463,9 @@ public sealed class AssistantSessionHost : IAssistantSessionHost, ISingletonServ
     // thrown at a hotkey handler.
     private async Task _DisposeQuietlyAsync(IAssistantSession session)
     {
+        // While its totals can still be read.
+        _CompleteCompactionMeasurement(session, sessionEnds: true);
+
         // Before the dispose, and outside the try: the host wired this session up when it minted it, and that
         // wiring has to come off whether or not the runtime tears down cleanly — a dispose that throws would
         // otherwise leave the dead session subscribed for the life of the process.

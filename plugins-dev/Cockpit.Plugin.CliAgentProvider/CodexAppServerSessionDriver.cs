@@ -89,11 +89,14 @@ internal sealed class CodexAppServerSessionDriver : IPluginSessionDriver
     // consistent value. Context and rate-limits arrive in separate notifications, so each is kept and recombined.
     private volatile PluginSessionStatus? _status;
     private double? _contextUsedPercent;
+    private long? _contextTokens;
     private IReadOnlyList<PluginRateLimitWindow> _rateLimits = [];
 
-    // The most recent turn's token breakdown (#45 D3), attached to the next turn/completed so the host's token
-    // meter folds it in. Updated by thread/tokenUsage/updated, which arrives around the end of the turn.
-    private PluginTokenUsage? _lastTurnUsage;
+    // AC-2405: this turn's model requests added up (#45 D3); each thread/tokenUsage/updated reports only one of them.
+    private PluginTokenUsage? _turnUsage;
+
+    // The thread total counted last, so a repeated notification does not count its request twice.
+    private long? _countedThreadTokens;
 
     // AC-126: turn/completed carries no "final text" field, unlike Claude's stream-json result — the answer
     // arrives only as item/agentMessage/delta chunks, folded here so LastAssistantText/Result aren't null.
@@ -233,7 +236,10 @@ internal sealed class CodexAppServerSessionDriver : IPluginSessionDriver
             environmentVariables[key] = value;
         }
 
-        var configArguments = new List<string>(mcpLaunch.ConfigArgs);
+        var modelWindow = CodexContextWindow.Read(environmentVariables.GetValueOrDefault("CODEX_HOME"), effectiveModel);
+        var compaction = _config.CompactionArguments(modelWindow);
+        _logger?.LogInformation("Codex model {Model}: context window {Window}, compaction override {Override}.", effectiveModel, modelWindow, string.Join(' ', compaction));
+        var configArguments = new List<string>([.. mcpLaunch.ConfigArgs, .. compaction]);
         if (_writableRoots is not null)
         {
             configArguments.AddRange(CodexSandbox.ConfigArguments(_writableRoots));
@@ -412,6 +418,12 @@ internal sealed class CodexAppServerSessionDriver : IPluginSessionDriver
         }
         finally
         {
+            // AC-2429: an app-server that dies mid-turn sends no turn/completed, so close the turn here to keep its usage.
+            if (_currentTurnId is not null && _turnUsage is not null)
+            {
+                _HandleTurnCompleted(JsonSerializer.SerializeToElement(new { turn = new { status = "failed" } }));
+            }
+
             _events.TryComplete();
         }
     }
@@ -445,7 +457,7 @@ internal sealed class CodexAppServerSessionDriver : IPluginSessionDriver
                 // A new turn clears leftover usage so one that reports no tokenUsage carries none, rather than
                 // double-counting the previous turn's totals. Same reason for resetting the text accumulator
                 // (AC-126): a pure tool-use turn must not inherit the previous turn's answer as its Result.
-                _lastTurnUsage = null;
+                _turnUsage = null;
                 _turnText.Clear();
                 if (_TryGetNestedString(notification.Params, "turn", "id", out var turnId))
                 {
@@ -570,6 +582,8 @@ internal sealed class CodexAppServerSessionDriver : IPluginSessionDriver
         _events.Publish(new PluginSessionError { SessionId = sessionId, Message = $"MCP server '{displayName}' did not start, so this session has none of its tools: {reason}" });
     }
 
+    internal const string CompactedNote = "(cockpit) Codex compacted this conversation: earlier turns are now a summary.\n\n";
+
     private void _HandleToolItem(JsonElement parameters, bool completed)
     {
         if (!parameters.TryGetProperty("item", out var item)
@@ -619,6 +633,13 @@ internal sealed class CodexAppServerSessionDriver : IPluginSessionDriver
 
         switch (itemType)
         {
+            // AC-2421: Codex compacts on its own and says nothing else, so the transcript names the moment.
+            case "contextCompaction" when completed && !isChild:
+                _contextTokens = null;
+                _PublishStatus();
+                _events.Publish(new PluginAssistantTextDelta { SessionId = sessionId, BlockIndex = 0, Text = CompactedNote });
+                break;
+
             case "commandExecution" when !completed:
                 _events.Publish(new PluginToolUseRequested { SessionId = sessionId, ParentToolUseId = parentTool, ToolUseId = itemId, ToolName = "shell", InputJson = _RawOrEmpty(item, "command") });
                 break;
@@ -719,18 +740,17 @@ internal sealed class CodexAppServerSessionDriver : IPluginSessionDriver
             Result = _turnText.Length > 0 ? _turnText.ToString() : null,
             IsError = isError,
             StopReason = isInterrupted ? "interrupt" : null,
-            Usage = _lastTurnUsage,
+            Usage = _turnUsage,
         });
         _currentTurnId = null;
 
         // Belt-and-braces alongside the turn/started reset above: a missed turn/started (an app-server build that
         // skips it, a resume replay) or a duplicate turn/completed must not hand this turn's text to the next one.
         _turnText.Clear();
+        _turnUsage = null;
     }
 
-    // thread/tokenUsage/updated carries how full the context window is: the last turn's footprint (falling back to
-    // the thread total) over the model's window. "last" is the most recent turn's usage, which is the running
-    // context going into the next turn — the closest analogue to Claude's context_window.used_percentage.
+    // Context fill, as Claude's used_percentage: the last request's footprint (or the thread total) over the model's window.
     private void _HandleTokenUsage(JsonElement parameters)
     {
         // Guard the entry, not just the nested reads: a notification with no "params" reaches here as
@@ -741,8 +761,17 @@ internal sealed class CodexAppServerSessionDriver : IPluginSessionDriver
             return;
         }
 
-        // The last turn's breakdown feeds the host's token meter (#45 D3); kept for the next turn/completed to carry.
-        _lastTurnUsage = _ParseTurnUsage(_ObjectOrDefault(usage, "last")) ?? _lastTurnUsage;
+        // Each request adds to the turn's usage, which the next turn/completed carries to the host's token meter.
+        var threadTokens = _TryGetLong(_ObjectOrDefault(usage, "total"), "totalTokens");
+        if ((threadTokens is null || threadTokens != _countedThreadTokens)
+            && _ParseRequestUsage(_ObjectOrDefault(usage, "last")) is { } request)
+        {
+            _countedThreadTokens = threadTokens;
+            _turnUsage = _turnUsage is { } sum ? _Add(sum, request) : request;
+            // AC-2414: this one request is the context; the estimate Codex sends after a compaction has no input.
+            var prompt = (long)request.InputTokens + request.CacheReadInputTokens + request.CacheCreationInputTokens;
+            _contextTokens = prompt > 0 ? prompt : null;
+        }
 
         var contextWindow = _TryGetLong(usage, "modelContextWindow");
         var usedTokens = _TryGetLong(_ObjectOrDefault(usage, "last"), "totalTokens")
@@ -751,25 +780,37 @@ internal sealed class CodexAppServerSessionDriver : IPluginSessionDriver
         if (contextWindow is > 0 && usedTokens is not null)
         {
             _contextUsedPercent = Math.Clamp((double)usedTokens.Value / contextWindow.Value * 100, 0, 100);
-            _PublishStatus();
         }
+
+        _PublishStatus();
     }
 
-    // Codex's TokenUsageBreakdown → the host's per-turn token counts. Reasoning output is folded into output
-    // tokens (it is completion the turn produced); cached input maps to the cache-read bucket; Codex reports no
-    // cache-creation count, so that stays zero.
-    private static PluginTokenUsage? _ParseTurnUsage(JsonElement breakdown)
+    // AC-2405: Codex counts cached and cache-write tokens inside inputTokens, and reasoning inside outputTokens.
+    private static PluginTokenUsage? _ParseRequestUsage(JsonElement breakdown)
     {
         if (breakdown.ValueKind != JsonValueKind.Object)
         {
             return null;
         }
 
-        var input = _TryGetInt(breakdown, "inputTokens") ?? 0;
-        var output = (_TryGetInt(breakdown, "outputTokens") ?? 0) + (_TryGetInt(breakdown, "reasoningOutputTokens") ?? 0);
-        var cachedInput = _TryGetInt(breakdown, "cachedInputTokens") ?? 0;
-        return new PluginTokenUsage(input, output, cachedInput, 0);
+        var cacheRead = _TryGetInt(breakdown, "cachedInputTokens");
+        var cacheWrite = _TryGetInt(breakdown, "cacheWriteInputTokens") ?? 0;
+        var uncached = Math.Max(0, (_TryGetInt(breakdown, "inputTokens") ?? 0) - (cacheRead ?? 0) - cacheWrite);
+        return new PluginTokenUsage(uncached, _TryGetInt(breakdown, "outputTokens") ?? 0, cacheRead ?? 0, cacheWrite)
+        {
+            CacheReported = cacheRead is not null,
+        };
     }
+
+    private static PluginTokenUsage _Add(PluginTokenUsage left, PluginTokenUsage right) =>
+        new(
+            left.InputTokens + right.InputTokens,
+            left.OutputTokens + right.OutputTokens,
+            left.CacheReadInputTokens + right.CacheReadInputTokens,
+            left.CacheCreationInputTokens + right.CacheCreationInputTokens)
+        {
+            CacheReported = left.CacheReported || right.CacheReported,
+        };
 
     // account/rateLimits/updated carries the whole snapshot, so primary/secondary are replaced wholesale rather
     // than merged: a window the snapshot no longer reports is a window that no longer applies.
@@ -805,7 +846,7 @@ internal sealed class CodexAppServerSessionDriver : IPluginSessionDriver
 
     private void _PublishStatus()
     {
-        var status = new PluginSessionStatus(_contextUsedPercent, _rateLimits);
+        var status = new PluginSessionStatus(_contextUsedPercent, _rateLimits) { ContextTokens = _contextTokens };
         _status = status.HasAny ? status : null;
     }
 
