@@ -703,7 +703,9 @@
     <!-- 3.105.0 (AC-2420): IPluginSessionDriver.CompactContextAsync with a focus (default: the plain compaction); an older host keeps calling the old overload, contract stays 3. -->
     <!-- 3.106.0 (AC-2413): PluginTokenUsage.CacheRequestStartedAt; requires host 0.189.0, contract stays 3. -->
     <!-- 3.107.0 (AC-2436): ICockpitSessionObserver.GetContextGuard reads the host's context limits and measurements; contract stays 3. -->
-    <Version>3.107.0</Version>
+    <!-- 3.108.0 (AC-2400): classified vault failures and direct vault references; requires host 0.190.0. -->
+    <!-- 3.109.0 (AC-2391): async credential members on IVaultProviderContext (the sync ones are obsolete) and DescribeReferenceAsync; requires host 0.190.0, contract stays 3. -->
+    <Version>3.109.0</Version>
     <AssemblyVersion>1.17.0.0</AssemblyVersion>
     <PackageId>Cockpit.Plugins.Abstractions</PackageId>
     <Title>Cockpit Plugin SDK</Title>
