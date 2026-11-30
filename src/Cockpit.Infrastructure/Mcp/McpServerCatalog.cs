@@ -20,11 +20,15 @@ internal sealed class McpServerCatalog(
     ILogger<McpServerCatalog> logger)
     : IMcpServerCatalog, ISingletonService
 {
-    public async Task<IReadOnlyList<McpServerConfig>> GetServersForProjectAsync(string? projectId, CancellationToken cancellationToken = default) =>
-        (await _ScopedAsync(projectId, withBrain: true, cancellationToken).ConfigureAwait(false)).Servers;
+    public async Task<IReadOnlyList<McpServerConfig>> GetServersForProjectAsync(string? projectId, CancellationToken cancellationToken = default)
+    {
+        var (project, servers) = await _ScopedAsync(projectId, withBrain: true, cancellationToken).ConfigureAwait(false);
+        return project?.McpOverlay.ApplyTo(servers) ?? servers;
+    }
 
     public async Task<IReadOnlyList<string>> GetMemoryServerNamesAsync(string projectId, CancellationToken cancellationToken = default)
     {
+        // Ahead of the overlay: a replacement drops ProjectLinked, and the told session takes no overlay anyway.
         var (project, servers) = await _ScopedAsync(projectId, withBrain: false, cancellationToken).ConfigureAwait(false);
         return project is null ? [] : [.. McpServerRegistryFilter.OfferedToOperator(servers)
             .Where(server => server.ProjectLinked && project.McpOverlay.IsSelectedByDefault(server))
@@ -41,7 +45,7 @@ internal sealed class McpServerCatalog(
         var internalServers = internalProviders.SelectMany(_ServersOf).ToList();
 
         // Loaded once, ahead of both places this session's project matters below: which Memory-role scheme(s) it
-        // carries (AC-504) and, further down, its McpOverlay. Null when there is no projectId or nothing in the
+        // carries (AC-504) and, in the callers, its McpOverlay. Null when there is no projectId or nothing in the
         // store answers to it — the same "no project" case the overlay step always treated as a no-op.
         var projects = await projectStore.LoadAsync(cancellationToken).ConfigureAwait(false);
         Project? project = string.IsNullOrEmpty(projectId) ? null : projects.Find(projectId);
@@ -77,8 +81,7 @@ internal sealed class McpServerCatalog(
             .Select(server => schemeless?.Contains(server.Name) == false ? server with { ProjectLinked = true } : server)
             .ToList();
 
-        var servers = Merge(registry, [.. internalServers, .. pluginServers]);
-        return (project, project?.McpOverlay.ApplyTo(servers) ?? servers);
+        return (project, Merge(registry, [.. internalServers, .. pluginServers]));
     }
 
     public Task<IReadOnlyList<McpServerConfig>> GetServersAsync(CancellationToken cancellationToken = default) =>
