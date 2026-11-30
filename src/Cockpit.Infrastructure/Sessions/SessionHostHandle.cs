@@ -474,6 +474,8 @@ public sealed class SessionHostHandle : IHostedSession, IAssistantSession
     // ponytail: no usage feed reaches a headless session yet, so its fill is unknown and it never hands over for it.
     public double? ContextUsedPercent => null;
 
+    public SessionContextUsage ContextUsage => _host.Runtime?.ContextUsage ?? default;
+
     public bool SupportsContextCompaction => _host.Runtime?.Capabilities is { SupportsContextCompaction: true };
 
     public SessionUsageTotals? UsageTotals => LiveState.Usage;

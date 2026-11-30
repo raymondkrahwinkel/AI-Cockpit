@@ -866,6 +866,8 @@ public sealed partial class SessionHost : ISessionTurnGate, ISessionTranscript, 
         return true;
     }
 
+    public SessionContextUsage? ContextUsage => Runtime?.ContextUsage;
+
     // AC-775: the runtime's own reading when it has one, shared with sessions on the same credential; otherwise what
     // such a session last published.
     public SessionStatusFeed? ReadUsageStatus(ProviderConfig? config)

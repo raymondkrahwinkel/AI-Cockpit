@@ -1,5 +1,6 @@
 using Cockpit.Core.Abstractions.Sessions;
 using Cockpit.Core.Abstractions.Voice;
+using Cockpit.Core.Sessions;
 using Cockpit.Plugins.Abstractions.Sessions;
 
 namespace Cockpit.Infrastructure.Plugins;
@@ -9,6 +10,9 @@ namespace Cockpit.Infrastructure.Plugins;
 // unlike there the assistant counts, since OpenSessions lists it.
 public static class PluginSessionReads
 {
+    public static PluginContextGuard DescribeContextGuard(SessionContextGuard guard) =>
+        new(guard.ThresholdPercent, guard.ThresholdTokens, guard.Usage.UsedPercent, guard.Usage.UsedTokens);
+
     public static OpenCockpitSession Describe(ISessionHandle handle) =>
         new(handle.PaneId, handle.Title, handle.ActiveProfileLabel, handle.SessionStatus.ToString())
         {

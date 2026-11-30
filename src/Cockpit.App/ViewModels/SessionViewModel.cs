@@ -3545,6 +3545,12 @@ public partial class SessionViewModel : SessionPanelViewModel, ITransientService
 
     private const double _FallbackAllowanceThresholdPercent = 90;
 
+    protected override PluginUsageSignal? DeclaredContextSignal => ProviderId is { } providerId
+        ? _usageSignals?.UsageSignalsOf(providerId)?.FirstOrDefault(signal => signal.Kind is PluginUsageSignalKind.Fill)
+        : null;
+
+    protected override SessionContextUsage ContextUsageForGuard => _control.ContextUsage ?? base.ContextUsageForGuard;
+
     // Routed through the shared ApplyUsage (AC-761) instead of setting ContextUsedPercent/RateLimits directly, so a
     // merge survives an incomplete snapshot and gets a threshold (AC-660, AC-775).
     private void _RefreshLimits()
