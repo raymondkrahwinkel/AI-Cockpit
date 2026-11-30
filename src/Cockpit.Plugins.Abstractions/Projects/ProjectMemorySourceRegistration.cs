@@ -74,6 +74,12 @@ public sealed record ProjectMemorySourceRegistration(string Scheme, string Title
     /// </remarks>
     public Func<string, string, CancellationToken, Task<ProjectMemoryAppendResult>>? AppendNoteAsync { get; init; }
 
+    /// <summary>Reads a relative text file and the checksum of that version from a location owned by this source.</summary>
+    public Func<string, string, CancellationToken, Task<ProjectMemoryReadResult>>? ReadAsync { get; init; }
+
+    /// <summary>Writes a relative text file only at the supplied checksum, or only if absent when the checksum is empty.</summary>
+    public Func<string, string, string, string, CancellationToken, Task<ProjectMemoryWriteResult>>? WriteAsync { get; init; }
+
     /// <summary>
     /// Which <see cref="ProjectMemorySourceFamily.Key"/> this instance belongs to (AC-499), grouping however many
     /// connections a plugin has configured under one entry in the picker instead of one row per connection.
