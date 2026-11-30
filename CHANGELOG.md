@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- AC-2437: Plugins can read reported quota windows for a configured profile and list a project's repositories and YouTrack, GitHub and Depot links without starting a session (Plugin SDK 3.111.0, Cockpit 0.191.0).
+
 - AC-2433: A Codex session no longer stops on its first MCP tool call through the Cockpit bridge. An SDK session that never asks and has full access runs the call right away. Every other session is told at once to call the tool directly, with its exact name unless another tool reads the same to Codex (Codex provider 0.17.2).
 
 - AC-2434: Plugins can read a text file with its checksum and conditionally create or update it through a Depot memory source without starting a session. Available in Plugin SDK 3.110.0 and Cockpit 0.191.0.

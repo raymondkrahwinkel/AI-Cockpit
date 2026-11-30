@@ -16,4 +16,13 @@ public sealed record PluginProjectInfo(string Id, string Name)
     /// names a folder on that server. Null for a project without a source folder, or from a host before 0.153.0.
     /// </summary>
     public string? SourceDirectory { get; init; }
+
+    /// <summary>Declared repositories in storage order, or null when the host does not provide them.</summary>
+    public IReadOnlyList<PluginProjectRepository>? Repositories { get; init; }
+
+    /// <summary>Declared YouTrack, GitHub and Depot links, or null when the host does not provide them.</summary>
+    public IReadOnlyList<PluginProjectLink>? Links { get; init; }
 }
+
+/// <summary>A project's external id, with kind <c>youtrack</c>, <c>github</c> or <c>depot</c>.</summary>
+public sealed record PluginProjectLink(string Kind, string Id);

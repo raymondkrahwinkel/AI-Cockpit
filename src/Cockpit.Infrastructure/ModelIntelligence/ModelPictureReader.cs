@@ -42,6 +42,12 @@ internal sealed class ModelPictureReader(
         return new ModelPicture(now, rows);
     }
 
+    internal async Task<IReadOnlyList<PluginQuotaState>> ReadQuotaAsync(string label, CancellationToken cancellationToken)
+    {
+        var reading = await _ReadProviderAsync(label, _clock.GetUtcNow(), cancellationToken).ConfigureAwait(false);
+        return reading?.Quota.ToArray() ?? [];
+    }
+
     private async Task<PluginModelIntelligence?> _ReadProviderAsync(string label, DateTimeOffset now, CancellationToken cancellationToken)
     {
         if (_cache.TryGetValue(label, out var cached) && now - cached.At < ProviderCacheFor)
