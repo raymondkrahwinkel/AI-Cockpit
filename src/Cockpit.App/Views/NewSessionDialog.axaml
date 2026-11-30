@@ -354,7 +354,7 @@
                                      number picked for Claude's: at 90px "Permission mode" drew over the dropdown beside
                                      it (AC-417). The shared size group keeps the rows one column, and the cap plus
                                      trimming keeps a plugin with a sentence for a label from squeezing the control away. -->
-                                <Grid Margin="0,0,0,4">
+                                <Grid RowDefinitions="Auto,Auto" Margin="0,0,0,4">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="Auto" MinWidth="90" MaxWidth="180" SharedSizeGroup="PluginOptionLabel"/>
                                         <ColumnDefinition Width="*"/>
@@ -372,6 +372,9 @@
                                     </StackPanel>
                                     <TextBox Grid.Column="1" Text="{Binding Value}" IsVisible="{Binding IsFreeText}"
                                              PlaceholderText="(CLI default)"/>
+                                    <TextBlock Grid.Row="1" Grid.ColumnSpan="2" Text="{Binding ChoiceHint}"
+                                               IsVisible="{Binding ChoiceHint, Converter={x:Static ObjectConverters.IsNotNull}}"
+                                               TextWrapping="Wrap" Classes="optionsHint"/>
                                 </Grid>
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>
@@ -389,7 +392,7 @@
                             <DataTemplate x:DataType="vm:PluginTtyOptionSelectionViewModel">
                                 <!-- Same row as the TTY route above, and it carried the same 90px defect (AC-417). The
                                      two templates stay separate only because the placeholder wording differs. -->
-                                <Grid Margin="0,0,0,4">
+                                <Grid RowDefinitions="Auto,Auto" Margin="0,0,0,4">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="Auto" MinWidth="90" MaxWidth="180" SharedSizeGroup="PluginOptionLabel"/>
                                         <ColumnDefinition Width="*"/>
@@ -407,6 +410,9 @@
                                     </StackPanel>
                                     <TextBox Grid.Column="1" Text="{Binding Value}" IsVisible="{Binding IsFreeText}"
                                              PlaceholderText="(provider default)"/>
+                                    <TextBlock Grid.Row="1" Grid.ColumnSpan="2" Text="{Binding ChoiceHint}"
+                                               IsVisible="{Binding ChoiceHint, Converter={x:Static ObjectConverters.IsNotNull}}"
+                                               TextWrapping="Wrap" Classes="optionsHint"/>
                                 </Grid>
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>
