@@ -476,6 +476,10 @@ public sealed class SessionHostHandle : IHostedSession, IAssistantSession
 
     public bool SupportsContextCompaction => _host.Runtime?.Capabilities is { SupportsContextCompaction: true };
 
+    public SessionUsageTotals? UsageTotals => LiveState.Usage;
+
+    public Task SubmitForTheAgentAsync(string text) => SendPromptAsync(text);
+
     // AC-1442: the process the backend's stop ends by its tree when the stop itself does not end in time.
     internal int? ProcessId => _host.Runtime?.ProcessId;
 
@@ -756,7 +760,7 @@ public sealed class SessionHostHandle : IHostedSession, IAssistantSession
         }
     }
 
-    public async Task<bool> CompactContextAsync()
+    public async Task<bool> CompactContextAsync(string? focus)
     {
         if (_host.Runtime is not { IsRunning: true } runtime || TurnsHeldBecause is not null || !SupportsContextCompaction)
         {
@@ -765,7 +769,7 @@ public sealed class SessionHostHandle : IHostedSession, IAssistantSession
 
         try
         {
-            await runtime.CompactContextAsync().ConfigureAwait(false);
+            await runtime.CompactContextAsync(focus).ConfigureAwait(false);
             return true;
         }
         catch (Exception)

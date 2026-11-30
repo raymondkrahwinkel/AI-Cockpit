@@ -35,6 +35,7 @@ internal sealed class OpenAiCompatPluginSessionDriver(IChatClient chatClient, st
 
     private string? _sessionId;
     private string _model = defaultModel;
+    private ChatTurnLimits _turnLimits = turnLimits ?? ChatTurnLimits.Default;
     private readonly TimeSpan _defaultStreamIdleTimeout = streamIdleTimeout ?? ChatTurnLoop.StreamIdleTimeout;
     private TimeSpan? _streamIdleTimeout = streamIdleTimeout;
     private CancellationTokenSource? _turnCancellation;
@@ -51,6 +52,19 @@ internal sealed class OpenAiCompatPluginSessionDriver(IChatClient chatClient, st
 
     public IAsyncEnumerable<PluginSessionEvent> Events => _events.Events;
 
+    // AC-2421: only a profile that states its window gets a fill figure; the default window is a guess, not a measurement.
+    public PluginSessionStatus? Status
+    {
+        get
+        {
+            var guard = _agent?.GetService<ContextGuardChatClient>();
+            double? fill = _turnLimits.RestartAtPercent is not null && guard?.FillPercent is { } measured ? Math.Round(measured) : null;
+            return fill is null && guard?.ContextTokens is null
+                ? null
+                : new PluginSessionStatus(fill, []) { ContextTokens = guard?.ContextTokens };
+        }
+    }
+
     public Task StartAsync(string? model = null, CancellationToken cancellationToken = default)
     {
         if (!string.IsNullOrWhiteSpace(model))
@@ -66,7 +80,7 @@ internal sealed class OpenAiCompatPluginSessionDriver(IChatClient chatClient, st
                 _toolLoop = client;
                 client.AdditionalTools = [.. _additionalTools];
             })
-            .Use(inner => new ContextGuardChatClient(inner, turnLimits ?? ChatTurnLimits.Default, logger, preservePrefix))
+            .Use(inner => new ContextGuardChatClient(inner, _turnLimits, logger, preservePrefix))
             .Build();
         _events.Publish(new PluginSessionInitialized { SessionId = _sessionId, Tools = _reachableToolNames });
         return Task.CompletedTask;
@@ -77,6 +91,12 @@ internal sealed class OpenAiCompatPluginSessionDriver(IChatClient chatClient, st
     public Task StartAsync(string? model, string? workingDirectory, string? resumeSessionId, IReadOnlyDictionary<string, string>? options, IReadOnlyList<PluginMcpServer>? mcpServers, CancellationToken cancellationToken)
     {
         _streamIdleTimeout = StreamSilenceTimeout.Resolve(options?.GetValueOrDefault(StreamSilenceTimeout.Key), _defaultStreamIdleTimeout);
+        // AC-2421: the Assistant (the host's fixed pane id) starts fresh on its own line, after noting its state.
+        if (options?.GetValueOrDefault(WellKnownPluginSessionOptions.PaneId) == "cockpit-assistant" && _turnLimits.RestartAtPercent is not null)
+        {
+            _turnLimits = _turnLimits with { RestartAtPercent = 0 };
+        }
+
         var appendSystemPrompt = options is not null
             && options.TryGetValue(WellKnownPluginSessionOptions.AppendSystemPrompt, out var value)
             && !string.IsNullOrWhiteSpace(value)
@@ -158,17 +178,17 @@ internal sealed class OpenAiCompatPluginSessionDriver(IChatClient chatClient, st
                 cancellationToken,
                 _streamIdleTimeout).ConfigureAwait(false);
 
-            _events.Publish(new PluginTurnCompleted { SessionId = _sessionId, Subtype = "success", Result = assistant.ToString(), IsError = false });
+            _events.Publish(new PluginTurnCompleted { SessionId = _sessionId, Subtype = "success", Result = assistant.ToString(), IsError = false, Usage = _TurnUsage() });
         }
         catch (OperationCanceledException)
         {
-            _events.Publish(new PluginTurnCompleted { SessionId = _sessionId, Subtype = "interrupted", Result = assistant.ToString(), IsError = false, StopReason = "interrupt" });
+            _events.Publish(new PluginTurnCompleted { SessionId = _sessionId, Subtype = "interrupted", Result = assistant.ToString(), IsError = false, StopReason = "interrupt", Usage = _TurnUsage() });
         }
         catch (ChatStreamIdleTimeoutException ex) when (!cancellationToken.IsCancellationRequested)
         {
             logger?.LogWarning(ex, "{Provider} model {Model} stream went idle in session {SessionId}.", providerName, _model, _sessionId);
             _events.Publish(new PluginSessionError { SessionId = _sessionId, Message = ex.Message, Kind = PluginSessionErrorKind.ServiceUnavailable, RetryAfter = null });
-            _events.Publish(new PluginTurnCompleted { SessionId = _sessionId, Subtype = "error", Result = null, IsError = true });
+            _events.Publish(new PluginTurnCompleted { SessionId = _sessionId, Subtype = "error", Result = null, IsError = true, Usage = _TurnUsage() });
         }
         // AC-1344: the SDK retries a NetworkTimeout up to 4x, wrapping every attempt in one AggregateException —
         // readable message instead of the raw dump. IsCancellationRequested excludes an interrupt landing right
@@ -184,7 +204,7 @@ internal sealed class OpenAiCompatPluginSessionDriver(IChatClient chatClient, st
                 Kind = PluginSessionErrorKind.ServiceUnavailable,
                 RetryAfter = null,
             });
-            _events.Publish(new PluginTurnCompleted { SessionId = _sessionId, Subtype = "error", Result = null, IsError = true });
+            _events.Publish(new PluginTurnCompleted { SessionId = _sessionId, Subtype = "error", Result = null, IsError = true, Usage = _TurnUsage() });
         }
         catch (Exception ex)
         {
@@ -195,9 +215,11 @@ internal sealed class OpenAiCompatPluginSessionDriver(IChatClient chatClient, st
                 Kind = _ClassifyError(ex),
                 RetryAfter = _RetryAfterFrom(ex),
             });
-            _events.Publish(new PluginTurnCompleted { SessionId = _sessionId, Subtype = "error", Result = null, IsError = true });
+            _events.Publish(new PluginTurnCompleted { SessionId = _sessionId, Subtype = "error", Result = null, IsError = true, Usage = _TurnUsage() });
         }
     }
+
+    private PluginTokenUsage? _TurnUsage() => _agent?.GetService<ContextGuardChatClient>()?.Turn.Usage;
 
     // AC-1344: a NetworkTimeout is the only failure the SDK reports this way — every retry attempt's own
     // TaskCanceledException, batched into one AggregateException instead of a single exception.

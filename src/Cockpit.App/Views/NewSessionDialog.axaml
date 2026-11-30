@@ -427,6 +427,13 @@
                                                  RefreshCommand="{Binding RefreshMcpTokensCommand}"/>
                 </Grid>
 
+                <!-- AC-2411: the preloaded tool schemas take over a tenth of the model's context window — a non-blocking
+                     amber hint in the same inline style as the sign-in hint below. -->
+                <TextBlock Text="{Binding McpPrefixWarningText}"
+                           FontSize="11" TextWrapping="Wrap" Margin="72,0,0,0"
+                           Foreground="{DynamicResource CockpitStatusWaitingBrush}"
+                           IsVisible="{Binding ShowMcpPrefixWarning}"/>
+
                 <!-- AC-355: a selected server the cockpit already knows needs a sign-in — said up front, same
                      non-blocking inline-hint style as the login hint below; Start stays enabled either way. -->
                 <TextBlock Text="{Binding McpAuthorizationHintText}"

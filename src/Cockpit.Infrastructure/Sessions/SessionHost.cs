@@ -831,7 +831,7 @@ public sealed partial class SessionHost : ISessionTurnGate, ISessionTranscript, 
         Runtime?.ReadChildTranscriptAsync(agentId, runId, cursor, cancellationToken)
         ?? Task.FromResult(ChildTranscriptPage.Unavailable("owner has stopped"));
 
-    public Task CompactContextAsync() => Runtime?.CompactContextAsync() ?? Task.CompletedTask;
+    public Task CompactContextAsync(string? focus = null) => Runtime?.CompactContextAsync(focus) ?? Task.CompletedTask;
 
     public Task RespondToPermissionAsync(string toolUseId, bool allow, string? answersJson)
     {

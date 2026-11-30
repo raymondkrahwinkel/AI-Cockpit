@@ -58,6 +58,9 @@ internal sealed class SessionProfileEntry
     // AC-2026: at most this many sessions under the profile at once; absent or 0 means unlimited.
     public int? MaxParallelSessions { get; set; }
 
+    // AC-2420: what a manual Compact asks the summary to keep; absent/blank is the plain compaction.
+    public string? CompactFocus { get; set; }
+
     public static SessionProfileEntry FromDomain(SessionProfile profile) => new()
     {
         Label = profile.Label,
@@ -84,6 +87,7 @@ internal sealed class SessionProfileEntry
         GuardrailMode = profile.GuardrailMode.ToString(),
         GuardrailAllowedPaths = profile.GuardrailAllowedPaths.Count > 0 ? [.. profile.GuardrailAllowedPaths] : null,
         MaxParallelSessions = profile.MaxParallelSessions > 0 ? profile.MaxParallelSessions : null,
+        CompactFocus = string.IsNullOrWhiteSpace(profile.CompactFocus) ? null : profile.CompactFocus,
     };
 
     public SessionProfile ToDomain()
@@ -120,6 +124,7 @@ internal sealed class SessionProfileEntry
                 ? guardMode : ExistingProfileGuardrailMode,
             GuardrailAllowedPaths = GuardrailAllowedPaths ?? [],
             MaxParallelSessions = Math.Max(0, MaxParallelSessions ?? 0),
+            CompactFocus = string.IsNullOrWhiteSpace(CompactFocus) ? null : CompactFocus,
         };
     }
 }

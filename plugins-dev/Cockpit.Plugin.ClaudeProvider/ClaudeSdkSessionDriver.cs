@@ -227,6 +227,11 @@ internal sealed class ClaudeSdkSessionDriver : IPluginSessionDriver, IPluginMcpT
                 : $"{appendSystemPrompt}\n\n{ClaudeSdkArguments.UnattendedPluginMcpNotice}";
         }
 
+        if (resumeSessionId is not null)
+        {
+            _usage.ObserveResume();
+        }
+
         _systemPromptPath = ClaudePrivateTempFile.WriteSystemPrompt(appendSystemPrompt);
         var arguments = ClaudeSdkArguments.BuildArguments(permissionMode, effectiveModel, resumeSessionId, continueMostRecent: false, appendSystemPromptPath: _systemPromptPath, mcpConfigPath: _mcpConfigPath, strictMcpConfig: unattended, environment: _profileEnvironment);
         var environment = _BuildEnvironment(userHome);
@@ -316,6 +321,7 @@ internal sealed class ClaudeSdkSessionDriver : IPluginSessionDriver, IPluginMcpT
         };
 
         _awaitingResult = true;
+        _usage.ObserveUserMessageSent();
         await _WriteLineAsync(JsonSerializer.Serialize(payload), cancellationToken).ConfigureAwait(false);
     }
 
@@ -372,9 +378,6 @@ internal sealed class ClaudeSdkSessionDriver : IPluginSessionDriver, IPluginMcpT
         }
     }
 
-    // AC-664: the CLI summarises the conversation and carries on under the same session id. It rides the user-message
-    // line because the control protocol has no compaction subtype (claude.exe 2.1.226) — the CLI parses `/compact`
-    // out of the stream-json input itself; measured against a live spawn in this mode, see the ticket.
     public Task<PluginChildTranscriptPage> ReadChildTranscriptAsync(string agentId, string? runId, string? cursor, CancellationToken cancellationToken = default)
     {
         if (_sessionId is not { } owner || _childWorkingDirectory is not { } cwd
@@ -388,7 +391,13 @@ internal sealed class ClaudeSdkSessionDriver : IPluginSessionDriver, IPluginMcpT
     }
 
     public Task CompactContextAsync(CancellationToken cancellationToken = default) =>
-        _SendUserMessageAsync("/compact", images: null, cancellationToken);
+        CompactContextAsync(null, cancellationToken);
+
+    // AC-664: the CLI summarises the conversation and carries on under the same session id. It rides the user-message
+    // line because the control protocol has no compaction subtype (claude.exe 2.1.226): the CLI parses `/compact` and
+    // its focus (AC-2420, measured on 2.1.332) out of the stream-json input itself.
+    public Task CompactContextAsync(string? focus, CancellationToken cancellationToken) =>
+        _SendUserMessageAsync(string.IsNullOrWhiteSpace(focus) ? "/compact" : $"/compact {focus.Trim()}", images: null, cancellationToken);
 
     public Task RespondToPermissionAsync(string toolUseId, bool allow, CancellationToken cancellationToken = default) =>
         RespondToPermissionAsync(toolUseId, allow, answersJson: null, cancellationToken);
@@ -525,6 +534,7 @@ internal sealed class ClaudeSdkSessionDriver : IPluginSessionDriver, IPluginMcpT
             // and what carries the context window size, and the host reads Status off the back of the resulting
             // TurnCompleted — observing first is what makes that read see this turn rather than the previous one.
             _usage.Observe(root);
+            var compactionUsage = _usage.ObserveCompaction(root);
 
             var type = root.ValueKind == JsonValueKind.Object && root.TryGetProperty("type", out var typeProp) && typeProp.ValueKind == JsonValueKind.String
                 ? typeProp.GetString()
@@ -537,7 +547,7 @@ internal sealed class ClaudeSdkSessionDriver : IPluginSessionDriver, IPluginMcpT
             if (string.Equals(type, "result", StringComparison.Ordinal))
             {
                 _awaitingResult = false;
-                _pendingResultPublish = _PollUsageThenPublishAsync(line);
+                _pendingResultPublish = _PollUsageThenPublishAsync(line, compactionUsage, _usage.TakeCacheRequestStart());
                 return;
             }
 
@@ -716,7 +726,7 @@ internal sealed class ClaudeSdkSessionDriver : IPluginSessionDriver, IPluginMcpT
     // `get_context_usage` (what `/context` prints) — then publishes the turn's events. Replaces AC-549's
     // `claude -p "/usage"` subprocess and its `.claude.json` cache, which on 2.1.226 became a 35.8s assistant
     // turn that refreshed nothing.
-    private async Task _PollUsageThenPublishAsync(string line)
+    private async Task _PollUsageThenPublishAsync(string line, PluginTokenUsage? compactionUsage, DateTimeOffset? cacheRequestStartedAt)
     {
         try
         {
@@ -729,7 +739,10 @@ internal sealed class ClaudeSdkSessionDriver : IPluginSessionDriver, IPluginMcpT
 
         foreach (var evt in ClaudeStreamJson.ParseLine(line))
         {
-            _events.Publish(evt);
+            // A compaction's summed usage names no single request, so it carries no start.
+            _events.Publish(evt is PluginTurnCompleted turn
+                ? turn with { Usage = compactionUsage ?? (turn.Usage is { } reported ? reported with { CacheRequestStartedAt = cacheRequestStartedAt } : null) }
+                : evt);
         }
     }
 
