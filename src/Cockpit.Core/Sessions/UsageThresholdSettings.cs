@@ -12,6 +12,18 @@ public sealed class UsageThresholdSettings
     // AC-2414: the context guard's token limit, a count rather than a percentage; absent or 0 is off.
     public const string ContextTokensSignalKey = "context-tokens";
 
+    public static SessionContextGuard ResolveContextGuard(
+        UsageThresholdSettings? settings, string? providerId, string? profileLabel, bool isAssistant,
+        (string Key, double DefaultThreshold)? fill, SessionContextUsage usage)
+    {
+        var provider = providerId ?? string.Empty;
+        double? percent = fill is { } signal
+            ? settings?.Resolve(provider, profileLabel, signal.Key, signal.DefaultThreshold, isAssistant) ?? signal.DefaultThreshold
+            : null;
+        var tokens = settings?.Resolve(provider, profileLabel, ContextTokensSignalKey, 0, isAssistant);
+        return new SessionContextGuard(percent, tokens is > 0 and < (double)long.MaxValue ? (long)Math.Ceiling(tokens.Value) : null, usage);
+    }
+
     // Per provider id, the signal keys that provider's sessions warn at differently from its own declaration.
     public Dictionary<string, Dictionary<string, double>> ByProvider { get; init; } = [];
 

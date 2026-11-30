@@ -61,6 +61,10 @@ public interface ISessionRuntime : IAsyncDisposable
     /// </summary>
     SessionStatusFeed? CurrentStatus => null;
 
+    SessionContextUsage ContextUsage => CurrentStatus is { } status
+        ? new(status.ContextUsedPercent, status.ContextTokens)
+        : default;
+
     /// <summary>
     /// The generic mid-session controls the running driver reports (#45 D4) — a plugin's model/effort, passed
     /// through without host-side vocabulary. Empty for a driver the host drives via typed members (Claude) or

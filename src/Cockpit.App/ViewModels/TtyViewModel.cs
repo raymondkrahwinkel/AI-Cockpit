@@ -1051,6 +1051,10 @@ public partial class TtyViewModel : SessionPanelViewModel, ITransientService
         return text.Length - 1;
     }
 
+    private PluginUsageSignal? _declaredContextSignal;
+
+    protected override PluginUsageSignal? DeclaredContextSignal => _declaredContextSignal ?? base.DeclaredContextSignal;
+
     // AC-1013: Starts reading this session's usage from the file the provider plugin's statusline writes,...
     public void TrackLimits(
         string? statusFile,
@@ -1061,6 +1065,7 @@ public partial class TtyViewModel : SessionPanelViewModel, ITransientService
         // what the transcript reader identifies its record by, and that matters just as much for a provider that
         // declares no usage signals as for one that does.
         StatusFile = statusFile;
+        _declaredContextSignal = signals.FirstOrDefault(signal => signal.Kind is PluginUsageSignalKind.Fill);
 
         if (string.IsNullOrWhiteSpace(statusFile) || readUsage is null || signals.Count == 0)
         {
