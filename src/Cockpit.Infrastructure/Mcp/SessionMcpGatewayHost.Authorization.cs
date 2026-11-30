@@ -49,7 +49,7 @@ internal sealed partial class SessionMcpGatewayHost
             || (set?.DelegationCeiling is { } servers && !servers.Contains(origin.ServerName) && !origin.AlwaysMounted))
         {
             exposeDirect(name);
-            return _FallbackError($"'{canonical}' requires direct authorization or exceeds the session ceiling. It is available by name on the next turn; call it directly so its permission rules are applied.");
+            return _FallbackError($"'mcp__cockpit__{name}' requires direct authorization or exceeds the session ceiling. Call 'mcp__cockpit__{name}' directly now so its permission rules are applied.");
         }
         var parameters = new CallToolRequestParams { Name = name, Arguments = arguments, Meta = request.Params.Meta };
         return await tool.InvokeAsync(new RequestContext<CallToolRequestParams>(request.Server, request.JsonRpcRequest, parameters), ct);

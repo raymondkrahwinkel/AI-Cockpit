@@ -10,7 +10,7 @@ namespace Cockpit.Plugin.CliAgentProvider;
 // `IPluginSessionDriver` for Codex over the persistent `codex app-server` JSON-RPC protocol (#45 phase 3),
 // replacing the headless `CliSubprocessPluginSessionDriver`. Unlike `codex exec`, the app-server sends a
 // request per shell command/file edit and blocks the turn for the operator's answer — hence `SupportsPermissions`.
-internal sealed class CodexAppServerSessionDriver : IPluginSessionDriver
+internal sealed class CodexAppServerSessionDriver : IPluginSessionDriver, IPluginMcpToolAuthorization
 {
     private const string _ClientName = "cockpit";
     private const string _ClientVersion = "1.0.0";
@@ -72,6 +72,14 @@ internal sealed class CodexAppServerSessionDriver : IPluginSessionDriver
     private IReadOnlyList<string>? _writableRoots;
     private IReadOnlyDictionary<string, string>? _profileEnvironment;
 
+    // AC-2433: whether a tool call runs without a Codex prompt — the launch approved the gateway's tools, or the
+    // thread's approval policy and sandbox in force never ask. Anything Codex did not report stays false. Only the
+    // volatile verdict is read from the gateway's thread.
+    private bool _approvesGatewayTools;
+    private string? _effectiveApproval;
+    private string? _effectiveSandboxType;
+    private volatile bool _mayCallWithoutPrompt;
+
     // The controls this session can switch mid-conversation (#45 D4), built once at start from the model listing
     // and the effective model. Set on the starting thread before StartAsync returns and only read afterwards, so
     // it needs no synchronisation of its own — the same publish-on-start shape the host reads Capabilities with.
@@ -128,6 +136,8 @@ internal sealed class CodexAppServerSessionDriver : IPluginSessionDriver
     public IReadOnlyList<PluginSessionLaunchOption> LiveOptions => _liveOptions;
 
     public IAsyncEnumerable<PluginSessionEvent> Events => _events.Events;
+
+    public bool MayCallWithoutPrompt(string canonicalName, string argumentsJson) => _mayCallWithoutPrompt;
 
     public async Task<PluginChildTranscriptPage> ReadChildTranscriptAsync(string agentId, string? runId, string? cursor, CancellationToken cancellationToken = default)
     {
@@ -215,6 +225,7 @@ internal sealed class CodexAppServerSessionDriver : IPluginSessionDriver
         // rides the process environment, never the command line (see CodexMcpConfig).
         var mcpLaunch = CodexMcpConfig.Build(mcpServers, options);
         _passedMcpServers = mcpLaunch.ServerNames;
+        _approvesGatewayTools = CodexMcpConfig.ApprovesGatewayTools(options);
         var environmentVariables = _config.BuildEnvironmentVariables();
 
         // The profile's own variables (AC-22) lay under everything the driver sets itself: the config's auth
@@ -261,6 +272,7 @@ internal sealed class CodexAppServerSessionDriver : IPluginSessionDriver
         {
             var resumed = await _connection.SendRequestAsync("thread/resume", new { threadId = resumeSessionId, cwd, sandbox = _strictGuardrails ? sandbox : null }, cancellationToken).ConfigureAwait(false);
             _model = _TryGetString(resumed, "model", out var resumedModel) ? _NullIfBlank(resumedModel) ?? _model : _model;
+            _ReadEffectivePermissions(resumed);
             threadId = _ExtractThreadId(resumed) ?? resumeSessionId;
         }
         else
@@ -271,6 +283,7 @@ internal sealed class CodexAppServerSessionDriver : IPluginSessionDriver
             var developerInstructions = _NullIfBlank(CliAgentConfig.ResolveOption(options, WellKnownPluginSessionOptions.AppendSystemPrompt, null));
             var started = await _connection.SendRequestAsync("thread/start", new { cwd, sandbox = _NullIfBlank(sandbox), model = _NullIfBlank(effectiveModel), developerInstructions }, cancellationToken).ConfigureAwait(false);
             _model = _TryGetString(started, "model", out var startedModel) ? _NullIfBlank(startedModel) ?? _model : _model;
+            _ReadEffectivePermissions(started);
 
             // The thread id may ride the reply or only the thread/started notification — take whichever arrives,
             // so the driver does not depend on which of the two carries it in a given Codex version.
@@ -307,6 +320,11 @@ internal sealed class CodexAppServerSessionDriver : IPluginSessionDriver
             }
         }
 
+        // Codex keeps a turn's override for later turns; set before the write so no call in this turn sees the old one.
+        _effectiveApproval = _NullIfBlank(_approval) ?? _effectiveApproval;
+        _effectiveSandboxType = CodexSandbox.ToPolicyType(_sandbox) ?? _effectiveSandboxType;
+        _UpdateMayCallWithoutPrompt();
+
         Task<JsonElement> reply = await _connection.WriteRequestAsync("turn/start", new
         {
             threadId,
@@ -318,6 +336,18 @@ internal sealed class CodexAppServerSessionDriver : IPluginSessionDriver
         }, cancellationToken).ConfigureAwait(false);
         _turnReply = _ObserveTurnReplyAsync(reply);
     }
+
+    // A `thread/start` or `thread/resume` reply: `approvalPolicy` is a string (the granular object form is not
+    // "never") and `sandbox` an object with its `type`.
+    private void _ReadEffectivePermissions(JsonElement thread)
+    {
+        _effectiveApproval = _TryGetString(thread, "approvalPolicy", out var approval) ? approval : null;
+        _effectiveSandboxType = _TryGetNestedString(thread, "sandbox", "type", out var sandboxType) ? sandboxType : null;
+        _UpdateMayCallWithoutPrompt();
+    }
+
+    private void _UpdateMayCallWithoutPrompt() => _mayCallWithoutPrompt = _approvesGatewayTools
+        || (_effectiveApproval == "never" && _effectiveSandboxType is "dangerFullAccess" or "externalSandbox");
 
     private async Task _ObserveTurnReplyAsync(Task<JsonElement> reply)
     {

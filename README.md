@@ -388,8 +388,10 @@ If the gateway cannot start or its launch configuration cannot be prepared, the 
 failure and Cockpit logs the cause. There is no direct-server fallback.
 Live refresh and MCP-set restore use the gateway. The gateway's `call_tool`
 uses the provider's canonical-name authorization and the session ceiling; calls needing permission
-are refused and exposed by name for the next turn. Providers can implement `IPluginMcpToolAuthorization`
-to authorize fallback calls without a prompt. Unknown provider policies refuse fallback execution.
+are refused and exposed at once under their `mcp__cockpit__` name for a direct call. Providers can implement
+`IPluginMcpToolAuthorization` to authorize fallback calls without a prompt; Codex does so for the profiles
+above, and in SDK sessions also when the thread runs `never` with `danger-full-access` or an external sandbox.
+Unknown provider policies refuse fallback execution.
 Stdio servers also run behind the gateway, with a separate process per session and the
 session's working directory, profile variables and scratch directory. Host-controlled credentials are
 removed. Windows uses a kill-on-close Job Object; Linux uses util-linux `setpriv` and `setsid`

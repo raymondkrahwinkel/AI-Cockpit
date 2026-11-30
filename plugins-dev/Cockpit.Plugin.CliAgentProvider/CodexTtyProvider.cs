@@ -25,8 +25,14 @@ namespace Cockpit.Plugin.CliAgentProvider;
 // `--sandbox`) has no field on `CliAgentConfig` to carry a per-profile default, so only
 // sandbox — the one Codex knob the config already models — is wired through here; see the plugin's design
 // doc for approval-policy as a follow-up rather than something invented in this pass.
-internal sealed class CodexTtyProvider(Func<string, string?>? managedResolver = null, ILogger? logger = null) : IPluginTtyProvider
+internal sealed class CodexTtyProvider(Func<string, string?>? managedResolver = null, ILogger? logger = null) : IPluginTtyProvider, IPluginMcpToolAuthorization
 {
+    // AC-2433: launch-time only — what a Codex TUI switches to afterwards, or takes from its own config.toml, is not
+    // something the cockpit can read back, so those calls stay refused.
+    private bool _approvesGatewayTools;
+
+    public bool MayCallWithoutPrompt(string canonicalName, string argumentsJson) => _approvesGatewayTools;
+
     // The option key the New-session dialog stores Codex's chosen sandbox policy under — Codex's own word
     // for the knob (`--sandbox &lt;read-only|workspace-write|danger-full-access&gt;`), not Claude's
     // `permission-mode`: see `TtyLaunchOption`'s own remark that a provider speaks its own
@@ -53,6 +59,7 @@ internal sealed class CodexTtyProvider(Func<string, string?>? managedResolver = 
         // line. Claude's TTY provider does the equivalent via --mcp-config; without this the Codex TUI only ever
         // sees its own ~/.codex servers, never the cockpit's. Empty when the session resolved no servers.
         var mcpLaunch = CodexMcpConfig.Build(context.McpServers, context.Options);
+        _approvesGatewayTools = CodexMcpConfig.ApprovesGatewayTools(context.Options);
         string statusFile = Path.Combine(Path.GetTempPath(), "cockpit-codex-" + Guid.NewGuid().ToString("N") + ".json");
         if (context.Resume?.SessionId is { Length: > 0 } ownerId)
         {
