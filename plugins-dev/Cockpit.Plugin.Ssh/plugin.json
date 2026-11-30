@@ -1,0 +1,13 @@
+{
+  "id": "ssh",
+  "name": "SSH",
+  "version": "0.1.0",
+  "entryAssembly": "Cockpit.Plugin.Ssh.dll",
+  "entryType": "Cockpit.Plugin.Ssh.SshPlugin",
+  "uiAssembly": "Cockpit.Plugin.Ssh.UI.dll",
+  "uiEntryType": "Cockpit.Plugin.Ssh.UI.SshUi",
+  "abstractionsVersion": 3,
+  "minHostVersion": "0.189.0",
+  "description": "Reuse one local OpenSSH connection per host and session through cockpit-ssh.",
+  "author": "Cockpit"
+}
