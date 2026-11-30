@@ -13,19 +13,13 @@ public sealed class McpToolNames
     private readonly Dictionary<string, string> _canonical = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _gateway = new(StringComparer.Ordinal);
 
-    // AC-2433: how Codex names a gateway tool among the ones it sees (rust-v0.172.0, `normalize_tools_for_model`):
-    // outside [A-Za-z0-9_] reads `_`, and tools that then read alike each get a hash of their server and raw name.
-    // Its per-tool rules match the raw name, so the gateway never renames a tool to avoid this.
-    public static string CodexName(string name, IEnumerable<string> visible)
+    // AC-2433: Codex reads anything outside [A-Za-z0-9_] as `_`. Null when another visible tool then reads alike:
+    // how Codex tells those apart is its own business, and a guess could point the caller at the other tool.
+    public static string? CodexName(string name, IEnumerable<string> visible)
     {
         static string Sanitize(string value) => new(value.Select(character => char.IsAsciiLetterOrDigit(character) ? character : '_').ToArray());
         var sanitized = Sanitize(name);
-        if (!visible.Any(other => other != name && Sanitize(other) == sanitized))
-        {
-            return sanitized;
-        }
-        var identity = Encoding.UTF8.GetBytes($"cockpit\0cockpit\0\0{name}\0{name}");
-        return $"{sanitized}_{Convert.ToHexString(SHA1.HashData(identity))[..12].ToLowerInvariant()}";
+        return visible.Any(other => other != name && Sanitize(other) == sanitized) ? null : sanitized;
     }
 
     public static string Alias(string serverName, ISet<string> used)

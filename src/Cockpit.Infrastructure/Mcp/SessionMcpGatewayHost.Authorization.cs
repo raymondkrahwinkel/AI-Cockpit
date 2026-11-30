@@ -51,8 +51,10 @@ internal sealed partial class SessionMcpGatewayHost
         {
             var visible = exposeDirect(name);
             var codex = request.Server.ClientInfo?.Name.Contains("codex", StringComparison.OrdinalIgnoreCase) == true;
-            var callable = "mcp__cockpit__" + (codex ? McpToolNames.CodexName(name, visible) : name);
-            return _FallbackError($"'{callable}' requires direct authorization or exceeds the session ceiling. Call '{callable}' directly now so its permission rules are applied.");
+            var local = codex ? McpToolNames.CodexName(name, visible) : name;
+            return _FallbackError(local is null
+                ? "This tool requires direct authorization or exceeds the session ceiling. Find the tool by name and call it directly now so its permission rules are applied."
+                : $"'mcp__cockpit__{local}' requires direct authorization or exceeds the session ceiling. Call 'mcp__cockpit__{local}' directly now so its permission rules are applied.");
         }
         var parameters = new CallToolRequestParams { Name = name, Arguments = arguments, Meta = request.Params.Meta };
         return await tool.InvokeAsync(new RequestContext<CallToolRequestParams>(request.Server, request.JsonRpcRequest, parameters), ct);

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- AC-2433: A Codex session no longer stops on its first MCP tool call through the Cockpit bridge. An SDK session that never asks and has full access runs the call right away. Every other session gets the exact name of the tool to call directly, at once (Codex provider 0.14.1).
+- AC-2433: A Codex session no longer stops on its first MCP tool call through the Cockpit bridge. An SDK session that never asks and has full access runs the call right away. Every other session is told at once to call the tool directly, with its exact name unless another tool reads the same to Codex (Codex provider 0.14.1).
 
 - AC-2434: Plugins can read a text file with its checksum and conditionally create or update it through a Depot memory source without starting a session. Available in Plugin SDK 3.104.0 and Cockpit 0.192.0.
 

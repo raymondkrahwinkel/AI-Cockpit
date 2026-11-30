@@ -50,9 +50,9 @@ public partial class McpClientConnectorTests
         var hyphen = names.ForTool("c-d", "read");
         var underscore = names.ForTool("c_d", "read");
         Assert.Equal("c_d__read", underscore);
-        // The suffix is sha1("cockpit\0cockpit\0\0<name>\0<name>"), the raw identity Codex hashes.
-        Assert.Equal("c_d__read_46b1afe1e2b5", McpToolNames.CodexName(underscore, [hyphen, underscore]));
-        Assert.Equal("c_d__read_b95d38d8c5ef", McpToolNames.CodexName(hyphen, [hyphen, underscore]));
+        // No call name when two visible tools read alike: any name given could reach the other one.
+        Assert.Null(McpToolNames.CodexName(underscore, [hyphen, underscore]));
+        Assert.Null(McpToolNames.CodexName(hyphen, [hyphen, underscore]));
         Assert.Equal("c_d__read", McpToolNames.CodexName(hyphen, [hyphen]));
         Assert.Equal("Read", names.ToCanonical("Read"));
         Assert.Equal("mcp__depot__read", names.ToCanonical("mcp__depot__read"));
