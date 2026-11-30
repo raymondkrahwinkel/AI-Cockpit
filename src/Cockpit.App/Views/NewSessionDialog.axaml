@@ -454,8 +454,7 @@
                            Foreground="{DynamicResource CockpitTextFaintBrush}"
                            IsVisible="{Binding ShowTtyStartHint}"/>
 
-                <!-- SDK hint: short reassurance that these stay live-switchable, mirroring the TTY note above. -->
-                <TextBlock Text="These stay live-switchable during the session via the per-session dropdowns."
+                <TextBlock Text="Use the session dropdowns to change supported options while it runs."
                            FontSize="11" TextWrapping="Wrap" Margin="72,0,0,0"
                            Foreground="{DynamicResource CockpitTextFaintBrush}"
                            IsVisible="{Binding ShowSdkStartHint}"/>
