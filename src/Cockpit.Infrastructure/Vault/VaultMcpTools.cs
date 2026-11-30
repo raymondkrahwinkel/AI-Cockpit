@@ -81,9 +81,10 @@ internal sealed partial class VaultMcpTools
         var errors = new List<string>();
         foreach (var provider in _hub.Providers)
         {
-            if (await _ItemsAsync(provider, cancellationToken).ConfigureAwait(false) is not { } listed)
+            var (listed, error) = await _ItemsAsync(provider, cancellationToken).ConfigureAwait(false);
+            if (listed is null)
             {
-                errors.Add(_ProviderError(provider));
+                errors.Add(error ?? _ProviderError(provider));
                 continue;
             }
 
@@ -154,12 +155,13 @@ internal sealed partial class VaultMcpTools
                 return _Error($"No vault provider handles '{reference}'.");
             }
 
-            if (await _ItemsAsync(provider, cancellationToken).ConfigureAwait(false) is not { } items)
+            var (item, error) = await _DescribeReferenceAsync(provider, reference, cancellationToken).ConfigureAwait(false);
+            if (error is not null)
             {
-                return _Error(_ProviderError(provider));
+                return _Error(error);
             }
 
-            if (items.FirstOrDefault(item => item.Reference == reference) is not { } item)
+            if (item is null)
             {
                 await _hub.AuditAsync("Denied", session.PaneId, reference, cancellationToken: cancellationToken).ConfigureAwait(false);
                 return _Error($"'{reference}' is not an item of {provider.DisplayName}; see vault_list.");
@@ -177,18 +179,27 @@ internal sealed partial class VaultMcpTools
         if (updateOnSuccess is not null)
         {
             updateProvider = _hub.ProviderFor(updateOnSuccess);
-            if (updateProvider is not { CanWrite: true }
-                || await _ItemsAsync(updateProvider, cancellationToken).ConfigureAwait(false) is not { } updateItems
-                || updateItems.FirstOrDefault(item => item.Reference == updateOnSuccess) is not { } target)
+            if (updateProvider is not { CanWrite: true })
+            {
+                return _Error("The updateOnSuccess target must exist and its provider must allow agent writes; see vault_list and Options.");
+            }
+
+            var (target, describeError) = await _DescribeReferenceAsync(updateProvider, updateOnSuccess, cancellationToken).ConfigureAwait(false);
+            if (describeError is not null)
+            {
+                return _Error(describeError);
+            }
+
+            if (target is null)
             {
                 return _Error("The updateOnSuccess target must exist and its provider must allow agent writes; see vault_list and Options.");
             }
 
             updateItem = target;
-            expectedVersion = await _VersionAsync(updateProvider, target.Reference, cancellationToken).ConfigureAwait(false);
+            (expectedVersion, var revisionError) = await _VersionAsync(updateProvider, target.Reference, cancellationToken).ConfigureAwait(false);
             if (expectedVersion is null)
             {
-                return _Error("The update target does not support a reliable revision check; nothing was started.");
+                return _Error(revisionError ?? "The update target does not support a reliable revision check; nothing was started.");
             }
             grants.Add(new VaultGrant(VaultChannel.Stdin, verifyOnly, string.Empty, target.Reference, argv, target.Reference, stdinNewline));
             consentPairs.Add(($"[update after success from {stdinReference}]", target.Reference, target.DisplayName));
@@ -218,10 +229,13 @@ internal sealed partial class VaultMcpTools
 
         using IDisposable? destinationLock = updateProvider is not null && expectedVersion is not null
             ? await _hub.LockWriteAsync(updateProvider.Id, expectedVersion.ItemId, cancellationToken).ConfigureAwait(false) : null;
-        if (updateProvider is not null && updateItem is not null
-            && expectedVersion != await _VersionAsync(updateProvider, updateItem.Reference, cancellationToken).ConfigureAwait(false))
+        if (updateProvider is not null && updateItem is not null)
         {
-            return _Error("The update target changed while waiting; nothing was started and the staging item was retained.");
+            var (currentVersion, revisionError) = await _VersionAsync(updateProvider, updateItem.Reference, cancellationToken).ConfigureAwait(false);
+            if (expectedVersion != currentVersion)
+            {
+                return _Error(revisionError ?? "The update target changed while waiting; nothing was started and the staging item was retained.");
+            }
         }
 
         var values = new List<(VaultChannel Channel, string Variable, string Value, string Name)>();
@@ -233,9 +247,9 @@ internal sealed partial class VaultMcpTools
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
-                _logger.LogWarning("Vault provider '{ProviderId}' failed to resolve an item ({ExceptionType}).", injection.Provider.Id, exception.GetType().Name);
+                var error = _LogProviderFailure(injection.Provider, "resolve an item", exception);
                 await _hub.AuditAsync("Denied", session.PaneId, injection.Name, cancellationToken: cancellationToken).ConfigureAwait(false);
-                return _Error(_ProviderError(injection.Provider));
+                return _Error(error ?? _ProviderError(injection.Provider));
             }
         }
 
@@ -319,6 +333,7 @@ internal sealed partial class VaultMcpTools
         }
 
         bool? updated = null;
+        string? updateError = null;
         if (updateProvider is not null && updateItem is not null && input is not null && expectedVersion is not null)
         {
             updated = false;
@@ -327,7 +342,9 @@ internal sealed partial class VaultMcpTools
                 try
                 {
                     Task? write = null;
-                    if (expectedVersion == await _VersionAsync(updateProvider, updateItem.Reference, cancellationToken).ConfigureAwait(false)
+                    var (currentVersion, revisionError) = await _VersionAsync(updateProvider, updateItem.Reference, cancellationToken).ConfigureAwait(false);
+                    updateError = revisionError;
+                    if (expectedVersion == currentVersion
                         && await _hub.AuditAsync("WriteRequested", session.PaneId, updateItem.DisplayName, cancellationToken: cancellationToken).ConfigureAwait(false)
                         && _hub.TryStart(lease, () => updateProvider.CanWrite && !cancellationToken.IsCancellationRequested && _CallerSession()?.PaneId == session.PaneId,
                             () => write = updateProvider.WriteAsync(updateItem.DisplayName, updateItem.Reference, input, expectedVersion, cancellationToken)) && write is not null)
@@ -339,7 +356,7 @@ internal sealed partial class VaultMcpTools
                 }
                 catch (Exception exception) when (exception is not OperationCanceledException)
                 {
-                    _logger.LogWarning("Vault update after command failed ({ExceptionType}).", exception.GetType().Name);
+                    updateError = _LogProviderFailure(updateProvider, "update after a command", exception);
                     await _hub.AuditAsync("WriteFailed", session.PaneId, updateItem.DisplayName, cancellationToken: CancellationToken.None).ConfigureAwait(false);
                 }
             }
@@ -353,7 +370,10 @@ internal sealed partial class VaultMcpTools
             output = output.Length > OutputLimit ? output[^OutputLimit..] : output,
             masked,
             updated,
-            error = updated is false ? "Vault field not updated. If the remote command succeeded, recover with the staged item; do not generate another replacement." : null,
+            error = updated is false
+                ? (updateError is null ? "" : updateError + " ")
+                    + "Vault field not updated. If the remote command succeeded, recover with the staged item; do not generate another replacement."
+                : null,
         });
     }
 
@@ -415,14 +435,31 @@ internal sealed partial class VaultMcpTools
                 }
 
                 name = existing.DisplayName;
-                expectedVersion = await _VersionAsync(provider, reference, cancellationToken).ConfigureAwait(false)
-                    ?? throw new VaultWriteConflictException();
+                (expectedVersion, var revisionError) = await _VersionAsync(provider, reference, cancellationToken).ConfigureAwait(false);
+                if (revisionError is not null)
+                {
+                    return _Error(revisionError);
+                }
+
+                if (expectedVersion is null)
+                {
+                    throw new VaultWriteConflictException();
+                }
             }
 
             using IDisposable destinationLock = await _hub.LockWriteAsync(provider.Id, expectedVersion?.ItemId ?? "new:" + name, cancellationToken).ConfigureAwait(false);
-            if (reference is not null && expectedVersion != await _VersionAsync(provider, reference, cancellationToken).ConfigureAwait(false))
+            if (reference is not null)
             {
-                throw new VaultWriteConflictException();
+                var (currentVersion, revisionError) = await _VersionAsync(provider, reference, cancellationToken).ConfigureAwait(false);
+                if (revisionError is not null)
+                {
+                    return _Error(revisionError);
+                }
+
+                if (expectedVersion != currentVersion)
+                {
+                    throw new VaultWriteConflictException();
+                }
             }
 
             string value;
@@ -470,9 +507,18 @@ internal sealed partial class VaultMcpTools
                 return _Error("Write refused: the vault closed, the setting changed or the session ended.");
             }
 
-            if (reference is not null && expectedVersion != await _VersionAsync(provider, reference, cancellationToken).ConfigureAwait(false))
+            if (reference is not null)
             {
-                throw new VaultWriteConflictException();
+                var (currentVersion, revisionError) = await _VersionAsync(provider, reference, cancellationToken).ConfigureAwait(false);
+                if (revisionError is not null)
+                {
+                    return _Error(revisionError);
+                }
+
+                if (expectedVersion != currentVersion)
+                {
+                    throw new VaultWriteConflictException();
+                }
             }
 
             if (!await _hub.AuditAsync("WriteRequested", session.PaneId, name, cancellationToken: cancellationToken).ConfigureAwait(false))
@@ -520,12 +566,12 @@ internal sealed partial class VaultMcpTools
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            _logger.LogWarning("Vault write through '{ProviderId}' failed ({ExceptionType}).", provider.Id, exception.GetType().Name);
+            var error = _LogProviderFailure(provider, "write an item", exception);
             await _hub.AuditAsync("WriteFailed", session.PaneId, name, cancellationToken: CancellationToken.None).ConfigureAwait(false);
-            return _Error(exception is VaultWriteConflictException ? "The target revision changed; no vault update was made. Retain the staging value."
+            return _Error(error ?? (exception is VaultWriteConflictException ? "The target revision changed; no vault update was made. Retain the staging value."
                 : exception is UnauthorizedAccessException
                 ? "Write refused: the provider setting is off or the account does not have create/update permission."
-                : "Write failed or was refused by the provider. Check the connection and the account's create/update permissions; no value or provider output is returned.");
+                : "Write failed or was refused by the provider. Check the connection and the account's create/update permissions; no value or provider output is returned."));
         }
     }
 
@@ -769,30 +815,55 @@ internal sealed partial class VaultMcpTools
         return _Error(availability == VaultAvailability.Locked ? LockedText : EncryptionOffText);
     }
 
-    private async Task<IReadOnlyList<VaultItem>?> _ItemsAsync(IVaultProvider provider, CancellationToken cancellationToken)
+    private async Task<(VaultItem? Item, string? Error)> _DescribeReferenceAsync(
+        IVaultProvider provider, string reference, CancellationToken cancellationToken)
+    {
+        if (provider is IVaultDirectReferenceProvider direct)
+        {
+            try
+            {
+                return (direct.DescribeReference(reference), null);
+            }
+            catch (VaultProviderException exception)
+            {
+                return (null, _LogProviderFailure(provider, "validate a reference", exception));
+            }
+        }
+
+        var (items, error) = await _ItemsAsync(provider, cancellationToken).ConfigureAwait(false);
+        return (items?.FirstOrDefault(item => item.Reference == reference), error);
+    }
+
+    private async Task<(IReadOnlyList<VaultItem>? Items, string? Error)> _ItemsAsync(IVaultProvider provider, CancellationToken cancellationToken)
     {
         try
         {
-            return await provider.ListItemsAsync(cancellationToken).ConfigureAwait(false);
+            return (await provider.ListItemsAsync(cancellationToken).ConfigureAwait(false), null);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            _logger.LogWarning("Vault provider '{ProviderId}' failed to list its items ({ExceptionType}).", provider.Id, exception.GetType().Name);
-            return null;
+            return (null, _LogProviderFailure(provider, "list its items", exception) ?? _ProviderError(provider));
         }
     }
 
-    private async Task<VaultItemVersion?> _VersionAsync(IVaultProvider provider, string reference, CancellationToken cancellationToken)
+    private async Task<(VaultItemVersion? Version, string? Error)> _VersionAsync(IVaultProvider provider, string reference, CancellationToken cancellationToken)
     {
         try
         {
-            return await provider.GetVersionAsync(reference, cancellationToken).ConfigureAwait(false);
+            return (await provider.GetVersionAsync(reference, cancellationToken).ConfigureAwait(false), null);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            _logger.LogWarning("Vault provider revision check failed ({ExceptionType}).", exception.GetType().Name);
-            return null;
+            return (null, _LogProviderFailure(provider, "check an item revision", exception));
         }
+    }
+
+    private string? _LogProviderFailure(IVaultProvider provider, string operation, Exception exception)
+    {
+        var classified = exception as VaultProviderException;
+        _logger.LogWarning("Vault provider '{ProviderId}' failed to {Operation} ({Reason}).",
+            provider.Id, operation, classified?.Reason ?? exception.GetType().Name);
+        return classified is null ? null : $"{provider.DisplayName}: {classified.Reason}.";
     }
 
     // The caller is the pane the transport verified, never an argument.

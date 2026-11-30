@@ -5,11 +5,13 @@ using Cockpit.Plugins.Abstractions.Vault;
 namespace Cockpit.Plugin.OnePassword;
 
 // The 1Password side of the host's vault hub (AC-2348): one service account that reads exactly one vault.
-internal sealed class OnePasswordProvider(OnePasswordCli cli, Func<bool> allowAgentWrites) : IVaultProvider
+internal sealed class OnePasswordProvider(OnePasswordCli cli, Func<bool> allowAgentWrites) : IVaultDirectReferenceProvider
 {
     private const int ItemLimit = 200;
 
-    private readonly SemaphoreSlim _writeGate = new(1, 1);
+    private readonly SemaphoreSlim _itemsGate = new(1, 1);
+    private static readonly TimeSpan ItemCacheDuration = TimeSpan.FromMinutes(3);
+    private volatile ItemCache? _items;
 
     private IVaultProviderContext _context = UnavailableVaultProviderContext.Instance;
 
@@ -41,11 +43,23 @@ internal sealed class OnePasswordProvider(OnePasswordCli cli, Func<bool> allowAg
             throw new OnePasswordException("reference outside the connected vault");
         }
 
+        var segments = reference["op://".Length..].Split('/');
         JsonObject item = JsonNode.Parse(await cli.RunAsync(connection.Token,
-            ["item", "get", reference["op://".Length..].Split('/')[1], "--vault", connection.VaultId, "--format", "json"], cancellationToken).ConfigureAwait(false))?.AsObject()
+            ["item", "get", "--vault", connection.VaultId, "--format", "json", "--", segments[1]], cancellationToken).ConfigureAwait(false))?.AsObject()
             ?? throw new OnePasswordException("unexpected response");
+        if (_MatchingFields(item, segments)?.Any(field => field["type"]?.GetValue<string>() is "CONCEALED" or "STRING") != true)
+        {
+            throw new OnePasswordException("writable field not found");
+        }
+
         return _Version(connection, item);
     }
+
+    private static IEnumerable<JsonObject>? _MatchingFields(JsonObject item, string[] segments) =>
+        item["fields"]?.AsArray().OfType<JsonObject>().Where(field =>
+            (field["id"]?.GetValue<string>() == segments[^1] || field["label"]?.GetValue<string>() == segments[^1])
+            && (segments.Length == 3 ? field["section"] is null
+                : field["section"]?["id"]?.GetValue<string>() == segments[2] || field["section"]?["label"]?.GetValue<string>() == segments[2]));
 
     private static VaultItemVersion _Version(Connection connection, JsonObject item) => new(
         connection.VaultId + "/" + (item["id"]?.GetValue<string>() ?? throw new OnePasswordException("item identity missing")),
@@ -53,7 +67,7 @@ internal sealed class OnePasswordProvider(OnePasswordCli cli, Func<bool> allowAg
 
     private async Task _WriteAsync(string name, string? reference, IReadOnlyDictionary<string, string>? changes, string? value, CancellationToken cancellationToken, VaultItemVersion? expected = null)
     {
-        await _writeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await _itemsGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             if (!CanWrite)
@@ -105,16 +119,13 @@ internal sealed class OnePasswordProvider(OnePasswordCli cli, Func<bool> allowAg
                 }
 
                 item = JsonNode.Parse(await cli.RunAsync(connection.Token,
-                    ["item", "get", segments[1], "--vault", connection.VaultId, "--format", "json", "--reveal"], cancellationToken).ConfigureAwait(false))?.AsObject()
+                    ["item", "get", "--vault", connection.VaultId, "--format", "json", "--reveal", "--", segments[1]], cancellationToken).ConfigureAwait(false))?.AsObject()
                     ?? throw new OnePasswordException("unexpected response");
                 if (expected is not null && _Version(connection, item) != expected)
                 {
                     throw new VaultWriteConflictException();
                 }
-                var fields = item["fields"]?.AsArray().OfType<JsonObject>().Where(field =>
-                    (field["id"]?.GetValue<string>() == segments[^1] || field["label"]?.GetValue<string>() == segments[^1])
-                    && (segments.Length == 3 ? field["section"] is null
-                        : field["section"]?["id"]?.GetValue<string>() == segments[2] || field["section"]?["label"]?.GetValue<string>() == segments[2])).ToList();
+                var fields = _MatchingFields(item, segments)?.ToList();
                 if (changes is null && (fields is not [{ } target] || target["type"]?.GetValue<string>() != "CONCEALED"))
                 {
                     throw new OnePasswordException("concealed field not found or not unique");
@@ -147,7 +158,8 @@ internal sealed class OnePasswordProvider(OnePasswordCli cli, Func<bool> allowAg
                         }
                     }
                 }
-                arguments = ["item", "edit", item["id"]?.GetValue<string>() ?? throw new OnePasswordException("item id missing"), "--vault", connection.VaultId, "--format", "json"];
+                arguments = ["item", "edit", "--vault", connection.VaultId, "--format", "json", "--",
+                    item["id"]?.GetValue<string>() ?? throw new OnePasswordException("item id missing")];
             }
 
             if (!CanWrite)
@@ -159,14 +171,17 @@ internal sealed class OnePasswordProvider(OnePasswordCli cli, Func<bool> allowAg
             {
                 await cli.RunAsync(connection.Token, arguments, cancellationToken, item.ToJsonString()).ConfigureAwait(false);
             }
-            catch (OnePasswordException exception) when (exception.Reason == "write permission denied")
+            finally
             {
-                throw new UnauthorizedAccessException("The account does not permit writing.");
+                if (_items is { } cache && cache.Matches(connection))
+                {
+                    _items = null;
+                }
             }
         }
         finally
         {
-            _writeGate.Release();
+            _itemsGate.Release();
         }
     }
 
@@ -182,38 +197,58 @@ internal sealed class OnePasswordProvider(OnePasswordCli cli, Func<bool> allowAg
         remove => _context.AvailabilityChanged -= value;
     }
 
-    public async Task<VaultProviderStatus> GetStatusAsync(CancellationToken cancellationToken)
+    public Task<VaultProviderStatus> GetStatusAsync(CancellationToken cancellationToken)
     {
-        if (_Connection() is not { } connection)
+        var status = Status();
+        return Task.FromResult(status.State switch
         {
-            return new VaultProviderStatus(VaultProviderState.NotConfigured);
-        }
-
-        try
-        {
-            var vaults = OnePasswordCli.ParseVaults(await cli.RunAsync(connection.Token, ["vault", "list", "--format", "json"], cancellationToken).ConfigureAwait(false));
-            return vaults is [{ } only] && only.Id == connection.VaultId
-                ? new VaultProviderStatus(VaultProviderState.Connected, "service account", $"reads one vault: {connection.VaultName}")
-                : new VaultProviderStatus(VaultProviderState.Error, Error: "token reads other vaults");
-        }
-        catch (OnePasswordException exception)
-        {
-            return new VaultProviderStatus(VaultProviderState.Error, Error: exception.Reason);
-        }
+            "Connected" => new VaultProviderStatus(VaultProviderState.Connected, "service account", $"reads one vault: {status.Vault}"),
+            "Error" => new VaultProviderStatus(VaultProviderState.Error, Error: status.Error),
+            _ => new VaultProviderStatus(VaultProviderState.NotConfigured),
+        });
     }
 
     public async Task<IReadOnlyList<VaultItem>> ListItemsAsync(CancellationToken cancellationToken)
     {
-        var connection = _Connection() ?? throw new OnePasswordException("not configured");
-        var items = OnePasswordCli.ParseItems(await cli.RunAsync(connection.Token, ["item", "list", "--vault", connection.VaultId, "--format", "json"], cancellationToken).ConfigureAwait(false));
-        var result = new List<VaultItem>();
-        foreach (var (id, title) in items.Take(ItemLimit))
+        await _itemsGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
         {
-            var json = await cli.RunAsync(connection.Token, ["item", "get", id, "--vault", connection.VaultId, "--format", "json"], cancellationToken).ConfigureAwait(false);
-            result.AddRange(TextFields(title, json, connection.VaultId, id));
+            var connection = _Connection() ?? throw new OnePasswordException("not configured");
+            if (_items is { } cache && cache.Matches(connection) && cache.ExpiresAt > DateTimeOffset.UtcNow)
+            {
+                return cache.Items;
+            }
+
+            var items = OnePasswordCli.ParseItems(await cli.RunAsync(connection.Token, ["item", "list", "--vault", connection.VaultId, "--format", "json"], cancellationToken).ConfigureAwait(false));
+            var result = new List<VaultItem>();
+            foreach (var (id, title) in items.Take(ItemLimit))
+            {
+                var json = await cli.RunAsync(connection.Token, ["item", "get", id, "--vault", connection.VaultId, "--format", "json"], cancellationToken).ConfigureAwait(false);
+                result.AddRange(TextFields(title, json, connection.VaultId, id));
+            }
+
+            var snapshot = result.AsReadOnly();
+            _items = new ItemCache(connection.VaultId, OnePasswordCli.TokenIdentity(connection.Token), DateTimeOffset.UtcNow + ItemCacheDuration, snapshot);
+            return snapshot;
+        }
+        finally
+        {
+            _itemsGate.Release();
+        }
+    }
+
+    public VaultItem? DescribeReference(string reference)
+    {
+        var connection = _Connection() ?? throw new OnePasswordException("not configured");
+        if (!InVault(reference, connection))
+        {
+            return null;
         }
 
-        return result;
+        var cache = _items;
+        var known = cache is not null && cache.Matches(connection) && cache.ExpiresAt > DateTimeOffset.UtcNow
+            ? cache.Items.FirstOrDefault(item => item.Reference == reference) : null;
+        return known ?? new VaultItem(reference, reference);
     }
 
     public async Task<string> ResolveAsync(string reference, CancellationToken cancellationToken)
@@ -224,7 +259,8 @@ internal sealed class OnePasswordProvider(OnePasswordCli cli, Func<bool> allowAg
             throw new OnePasswordException("reference outside the connected vault");
         }
 
-        return await cli.RunAsync(connection.Token, ["read", "--no-newline", reference], cancellationToken).ConfigureAwait(false);
+        var fieldPath = reference[reference.IndexOf('/', "op://".Length)..];
+        return await cli.RunAsync(connection.Token, ["read", "--no-newline", $"op://{connection.VaultId}{fieldPath}"], cancellationToken).ConfigureAwait(false);
     }
 
     // What the token can read, with the item count of each vault. Stores nothing.
@@ -239,6 +275,7 @@ internal sealed class OnePasswordProvider(OnePasswordCli cli, Func<bool> allowAg
                 vaults.Add(new VaultInfo(name, count));
             }
 
+            await cli.RefreshStatusAsync(token, cancellationToken).ConfigureAwait(false);
             return new TestReply(true, null, vaults);
         }
         catch (OnePasswordException exception)
@@ -265,6 +302,11 @@ internal sealed class OnePasswordProvider(OnePasswordCli cli, Func<bool> allowAg
             }
 
             var stored = _context.TryStoreCredential(JsonSerializer.Serialize(new Connection(token, only.Id, only.Name)));
+            if (stored)
+            {
+                _items = null;
+            }
+
             return stored
                 ? new StatusReply(availability.ToString(), "Connected", only.Name, null)
                 : new StatusReply(_context.Availability.ToString(), "NotConfigured", null, null);
@@ -275,13 +317,42 @@ internal sealed class OnePasswordProvider(OnePasswordCli cli, Func<bool> allowAg
         }
     }
 
-    public void Disconnect() => _context.ClearCredential();
-
-    public async Task<StatusReply> StatusAsync(CancellationToken cancellationToken)
+    public void Disconnect()
     {
-        var status = await GetStatusAsync(cancellationToken).ConfigureAwait(false);
-        var vault = status.State == VaultProviderState.Connected ? _Connection()?.VaultName : null;
-        return new StatusReply(_context.Availability.ToString(), status.State.ToString(), vault, status.Error);
+        _context.ClearCredential();
+        _items = null;
+    }
+
+    public StatusReply Status()
+    {
+        var availability = _context.Availability.ToString();
+        if (_Connection() is not { } connection)
+        {
+            return new StatusReply(availability, "NotConfigured", null, null);
+        }
+
+        var (error, usage) = cli.Status(connection.Token);
+        return new StatusReply(availability, error is null ? "Connected" : "Error", connection.VaultName, error, usage);
+    }
+
+    public async Task<StatusReply> RetestAsync(CancellationToken cancellationToken)
+    {
+        if (_Connection() is { } connection)
+        {
+            try
+            {
+                var vaults = OnePasswordCli.ParseVaults(await cli.RunAsync(connection.Token, ["vault", "list", "--format", "json"], cancellationToken).ConfigureAwait(false));
+                var healthError = vaults is [{ } only] && only.Id == connection.VaultId
+                    ? null : "token does not read only the connected vault";
+                await cli.RefreshStatusAsync(connection.Token, cancellationToken, healthError).ConfigureAwait(false);
+            }
+            catch (OnePasswordException exception)
+            {
+                return Status() with { State = "Error", Error = exception.Reason };
+            }
+        }
+
+        return Status();
     }
 
     // True when the reference is op://<vault>/<item>/… and the vault segment is the connected vault, by name or id.
@@ -293,8 +364,14 @@ internal sealed class OnePasswordProvider(OnePasswordCli cli, Func<bool> allowAg
             return false;
         }
 
-        var segments = reference[Prefix.Length..].Split('/');
-        return segments.Length >= 3
+        var query = reference.IndexOf('?');
+        if (query >= 0 && !reference.AsSpan(query).SequenceEqual("?ssh-format=openssh"))
+        {
+            return false;
+        }
+
+        var segments = (query < 0 ? reference[Prefix.Length..] : reference[Prefix.Length..query]).Split('/');
+        return segments.Length is 3 or 4
             && segments.All(segment => segment.Length > 0)
             && (string.Equals(segments[0], connection.VaultName, StringComparison.OrdinalIgnoreCase) || segments[0] == connection.VaultId);
     }
@@ -355,4 +432,9 @@ internal sealed class OnePasswordProvider(OnePasswordCli cli, Func<bool> allowAg
     }
 
     internal sealed record Connection(string Token, string VaultId, string VaultName);
+
+    private sealed record ItemCache(string VaultId, string TokenIdentity, DateTimeOffset ExpiresAt, IReadOnlyList<VaultItem> Items)
+    {
+        public bool Matches(Connection connection) => VaultId == connection.VaultId && TokenIdentity == OnePasswordCli.TokenIdentity(connection.Token);
+    }
 }
