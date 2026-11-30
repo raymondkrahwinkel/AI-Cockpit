@@ -219,6 +219,37 @@ public class AssistantSpawnProjectIsolationTests
         Assert.False((await plugin.StartSessionAsync(request)).Ok);
         Assert.NotEqual(deskId, (await plugin.CreateSessionDeskAsync("Managed release")).Id);
 
+        // AC-2439: a project the session is only told about brings its block and its memory server, nothing else.
+        var toldProject = managedProject with
+        {
+            Assistant = "Zyra", BehaviorPrompt = "Keep the log.", SourceDirectories = [new(Repository)], IsolateInWorktreeByDefault = true,
+        };
+        var toldServices = new ServiceCollection();
+        var (_, toldCockpit, _, toldDeskId) = Dispatcher.UIThread.Invoke(() => _Gateway(managedProfile, toldProject,
+            _WorktreeManagerThatIsolatesCleanly(), pluginServices: toldServices));
+        using var toldProvider = toldServices.BuildServiceProvider();
+        var toldPlugin = new PluginScopedActions("owner", "Owner", shared, toldProvider);
+        var told = new PluginSessionStartRequest("work", WorkingDirectory: Repository, DeskId: toldDeskId) { InformationProjectId = toldProject.Id };
+        Assert.Contains("Available projects", (await toldPlugin.StartSessionAsync(told with { InformationProjectId = "does-not-exist" })).Error);
+        Assert.Contains("not both", (await toldPlugin.StartSessionAsync(told with { ProjectId = toldProject.Id })).Error);
+        foreach (var explicitList in new string[]?[] { null, [] })
+        {
+            var toldStart = await toldPlugin.StartSessionAsync(told with { McpServers = explicitList });
+            Assert.True(toldStart.Ok, toldStart.Error);
+            var toldLaunch = Dispatcher.UIThread.Invoke(() =>
+                toldCockpit.Sessions.Single(session => session.PaneId == toldStart.PaneId).LaunchResult)!;
+            Assert.Contains("Keep the log.", toldLaunch.SystemPrompt);
+            Assert.DoesNotContain("This session runs as Zyra", toldLaunch.SystemPrompt);
+            Assert.Null(toldLaunch.ProjectId);
+            Assert.Null(toldLaunch.Profile.Assistant);
+            Assert.False(toldLaunch.IsolateInWorktree);
+            Assert.Contains("depot-acme", toldLaunch.Profile.EnabledMcpServerNames!);
+            if (explicitList is not null)
+            {
+                Assert.Equal(["depot-acme"], toldLaunch.EnabledMcpServerNames!);
+            }
+        }
+
         var namedProject = managedProject with { Assistant = "Zyra" };
         var namedServices = new ServiceCollection();
         var (_, namedCockpit, _, namedDeskId) = Dispatcher.UIThread.Invoke(() => _Gateway(managedProfile, namedProject,
@@ -425,6 +456,8 @@ public class AssistantSpawnProjectIsolationTests
             new() { Name = "other-project-server", ProjectLinked = true },
             new() { Name = "project-server", ProjectLinked = true },
         ]));
+        mcpCatalog.GetMemoryServerNamesAsync(project.Id, Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult<IReadOnlyList<string>>(["depot-acme"]));
         var quickStart = new ProjectQuickStart(profileStore, new SessionStartComposer(
             projectStore, mcpCatalog, Substitute.For<ITtySessionProviderResolver>(), new ProjectMemorySourceRegistry(), worktreeManager));
 

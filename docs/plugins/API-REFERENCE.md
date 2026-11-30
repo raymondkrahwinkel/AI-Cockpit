@@ -141,7 +141,7 @@ discovery list: if a contribution point is not in this table, it does not exist.
 | `projects.fields` | Fields on a project | Sensitive | 0.7.0 | — | `ICockpitHost.AddProjectField`, `ICockpitHost.ProjectFields`, `ICockpitHost.ClaimProjectOwnership`, `ICockpitHost.GetProjectFieldOwnership` |
 | `projects.read` | Reading project field values | Sensitive | 0.7.0 | `key` | `ICockpitHost.GetProjectFieldValueAsync`, `ICockpitHost.GetProjectFieldValuesAsync`, `ICockpitHost.GetProjectsAsync`, `ICockpitHost.GetSessionProjectIdAsync`, `ICockpitUiHost.GetProjectsAsync` |
 | `projects.memory-source` | Offering a project memory source | Sensitive | 0.10.0 | `scheme` | `ICockpitHost.AddProjectMemorySource`, `ICockpitHost.RemoveProjectMemorySource`, `ICockpitHost.ProjectMemorySources`, `ICockpitHost.AddProjectMemorySourceFamily`, `ICockpitHost.RewriteProjectReferencesAsync` |
-| `projects.memory-read` | Reading project memory | Sensitive | 0.22.0 | — | `ICockpitHost.GetProjectMemoryRowsAsync` |
+| `projects.memory-read` | Reading project memory | Sensitive | 0.22.0 | — | `ICockpitHost.GetProjectMemoryRowsAsync`, `ICockpitHost.GetMemoryRowsOfProjectAsync` |
 | `projects.shared-source` | Offering shared projects | Sensitive | 0.19.0 | `key` | `ICockpitHost.AddSharedProjectSource`, `ICockpitHost.RemoveSharedProjectSource`, `ICockpitHost.SharedProjectSources` |
 | `tracking.providers` | Being an issue tracker | Sensitive | 0.3.0 | — | `ICockpitHost.AddTrackerProvider`, `ICockpitHost.TrackerProviders` |
 | `workspaces.git` | Reading and preparing git working copies | Sensitive | 0.3.0 | `directory` | `ICockpitHost.CreateRunWorktreeAsync`, `ICockpitHost.DetectGitDirectoryStatusAsync` |
@@ -341,6 +341,8 @@ public interface ICockpitHost
                                             CancellationToken cancellationToken = default); // default null
     Task<IReadOnlyList<ProjectMemoryRow>> GetProjectMemoryRowsAsync(string? paneId = null,
                                             CancellationToken cancellationToken = default); // default []
+    Task<IReadOnlyList<ProjectMemoryRow>?> GetMemoryRowsOfProjectAsync(string projectId,
+                                            CancellationToken cancellationToken = default); // default null
     void AddProjectMemorySource(ProjectMemorySourceRegistration registration);    // default no-op
     IReadOnlyList<ProjectMemorySourceRegistration> ProjectMemorySources { get; } // default []
     Task<int> RewriteProjectReferencesAsync(string scheme, Func<string, string?> rewrite,
@@ -1614,6 +1616,16 @@ the same rule applies to what it is about to do with them.
 var rows = await host.GetProjectMemoryRowsAsync();
 ```
 
+### `Task<IReadOnlyList<ProjectMemoryRow>?> GetMemoryRowsOfProjectAsync(string projectId, CancellationToken cancellationToken = default)` {#memory-rows-of-project}
+
+SDK 3.112.0 and host 0.191.0 read a local project's memory rows by its id, without a session. The rows have the same
+shape as `GetProjectMemoryRowsAsync`: every Memory row, with `ReachesSessions` reported. An unknown or empty id answers
+an empty list. Null means unsupported, which the default implementation returns. Capability `projects.memory-read`.
+
+Set `minHostVersion` to `0.191.0` if you require this read. For optional use on older hosts, check
+`typeof(ICockpitHost).GetMethod("GetMemoryRowsOfProjectAsync")` and keep the call in a non-inlined method, as shown
+under `GetProjectsAsync`.
+
 ### `Task SetSessionStatusline(string paneId, string statusline)` / `Task SetSessionName(string paneId, string name)` / `Task SuggestSessionName(string paneId, string name)` {#task-setsessionstatuslinestring-paneid-string-statusline--task-setsessionnamestring-paneid-string-name--task-suggestsessionnamestring-paneid-string-name}
 
 How a plugin labels a session it just gave work to (AC-13, AC-310). The statusline is the accented line under a
@@ -1785,6 +1797,29 @@ Set `minHostVersion` to `0.191.0` if your plugin sets this property. An older ho
 
 ```csharp
 var request = new PluginSessionStartRequest("Work") { ProviderPlugins = ["superpowers@claude-plugins-official"] };
+```
+
+### Project information for a session outside the project {#session-start-information-project}
+
+SDK 3.112.0 and host 0.191.0 add `PluginSessionStartRequest.InformationProjectId`, for a session that should know a
+local project without belonging to it, such as one working in its own ticket worktree.
+
+- The system prompt gets the project's block: repositories, behaviour prompt, and the instruction (with ticked content),
+  memory, reference and information rows that reach sessions. Secret and unshared rows stay out.
+- The session has no project: no isolation, working folder, default profile or role, MCP choices or project brain, and
+  no project is derived from the working folder. `Brain` or the profile decides the brain; the project naming another
+  one refuses nothing.
+- The host mounts the globally enabled MCP servers that serve the project's memory rows, unless the project turned them
+  off. It adds them to a profile's preselection and to an explicit `McpServers` list, where the usual refusals apply
+  (for example a missing OAuth sign-in). A project without such a server just starts with the block.
+- An unknown id, or an id together with `ProjectId`, refuses the start. Null or empty changes nothing.
+- The value is not kept for a restore after a restart, and `CheckSessionMcpServersAsync` and
+  `AddSessionMcpServerAsync` do not know it.
+
+Set `minHostVersion` to `0.191.0` if your plugin sets this property. An older host does not have it.
+
+```csharp
+var request = new PluginSessionStartRequest("Work", WorkingDirectory: worktree) { InformationProjectId = projectId };
 ```
 
 ### `Task SetClipboardTextAsync(string text)` {#task-setclipboardtextasyncstring-text}

@@ -104,10 +104,18 @@ internal sealed partial class AssistantAgentGateway(
         // AC-773: the project named by id, if any — looked up via `ISessionLauncher.FindProjectByIdAsync`, never
         // re-derived here. An unknown id is refused rather than silently falling back to a folder guess.
         Project? project = null;
-        if (request.ProjectId is { Length: > 0 } requestedProjectId)
+        var informationProjectId = request.InformationProjectId is { Length: > 0 } named ? named : null;
+        if (informationProjectId is not null && request.ProjectId is { Length: > 0 })
         {
-            project = await launcher.FindProjectByIdAsync(requestedProjectId).ConfigureAwait(false);
-            if (project is null)
+            return await _RefuseSpawnAsync(request, workspace.Name,
+                "Name a projectId or an informationProjectId, not both: a session belongs to a project or is only told about one.",
+                cancellationToken).ConfigureAwait(false);
+        }
+
+        if ((informationProjectId ?? request.ProjectId) is { Length: > 0 } requestedProjectId)
+        {
+            var found = await launcher.FindProjectByIdAsync(requestedProjectId).ConfigureAwait(false);
+            if (found is null)
             {
                 var reason = $"There is no project with id '{requestedProjectId}'. Call list_projects and name one of those.";
                 if (pluginId is not null)
@@ -120,6 +128,7 @@ internal sealed partial class AssistantAgentGateway(
                     reason,
                     cancellationToken).ConfigureAwait(false);
             }
+            project = informationProjectId is null ? found : null;
         }
 
         // The label to look up: the caller's own, or — only when they left it out — the resolved project's
@@ -146,7 +155,7 @@ internal sealed partial class AssistantAgentGateway(
                 cancellationToken).ConfigureAwait(false);
         }
 
-        if (pluginId is not null && project is null && sessionStartComposer is not null
+        if (pluginId is not null && project is null && informationProjectId is null && sessionStartComposer is not null
             && await sessionStartComposer.ProjectIdForStartAsync(request.WorkingDirectory, profile).ConfigureAwait(false) is { } inferredProjectId)
         {
             project = await launcher.FindProjectByIdAsync(inferredProjectId).ConfigureAwait(false);
@@ -202,6 +211,20 @@ internal sealed partial class AssistantAgentGateway(
         IReadOnlyList<string> outsideProject = [];
         IReadOnlySet<string>? pluginOwnedMcpNames = null;
         var mcpServerNames = request.McpServers;
+        // AC-2439: the memory servers join an explicit list and a profile's preselection; none of either means all anyway.
+        if (informationProjectId is not null && mcpServers is not null)
+        {
+            var memory = await mcpServers.GetMemoryServerNamesAsync(informationProjectId, cancellationToken).ConfigureAwait(false);
+            if (mcpServerNames is not null)
+            {
+                mcpServerNames = [.. mcpServerNames.Union(memory, StringComparer.OrdinalIgnoreCase)];
+            }
+            if (profile.EnabledMcpServerNames is { Count: > 0 } preselected)
+            {
+                profile = profile with { EnabledMcpServerNames = [.. preselected.Union(memory, StringComparer.OrdinalIgnoreCase)] };
+            }
+        }
+
         if (pluginId is not null && mcpServerNames is not null)
         {
             var (selection, ownedNames, refusal) = await _PluginMcpSelectionAsync(pluginId, project, profile, mcpServerNames, cancellationToken).ConfigureAwait(false);
@@ -268,6 +291,7 @@ internal sealed partial class AssistantAgentGateway(
         {
             Role = knownRole?.Name,
             ResolvedPluginBrain = resolvedBrain,
+            InformationProjectId = informationProjectId,
             StartingPluginId = pluginId,
             PluginOwnedMcpNames = pluginOwnedMcpNames,
             EnabledMcpServerNames = mcpServerNames is null ? null : new ExactMcpServerSelection(mcpServerNames) { AssistantManaged = request.Target.Caller == SpawnCaller.Assistant },

@@ -496,13 +496,16 @@ internal class PluginBackendHost(
         return projects.Find(projectId)?.LinkedAsAll(key) ?? [];
     }
 
-    public async Task<IReadOnlyList<ProjectMemoryRow>> GetProjectMemoryRowsAsync(string? paneId, CancellationToken cancellationToken)
-    {
-        if (await _ProjectOfAsync(paneId, cancellationToken) is not { } projectId)
-        {
-            return [];
-        }
+    public async Task<IReadOnlyList<ProjectMemoryRow>> GetProjectMemoryRowsAsync(string? paneId, CancellationToken cancellationToken) =>
+        await _ProjectOfAsync(paneId, cancellationToken) is { } projectId
+            ? await _MemoryRowsAsync(projectId, cancellationToken)
+            : [];
 
+    public async Task<IReadOnlyList<ProjectMemoryRow>?> GetMemoryRowsOfProjectAsync(string projectId, CancellationToken cancellationToken) =>
+        await _MemoryRowsAsync(projectId, cancellationToken);
+
+    private async Task<IReadOnlyList<ProjectMemoryRow>> _MemoryRowsAsync(string projectId, CancellationToken cancellationToken)
+    {
         var projects = await services.GetRequiredService<IProjectStore>().LoadAsync(cancellationToken);
         var resources = projects.Find(projectId)?.Resources ?? [];
         return [.. resources

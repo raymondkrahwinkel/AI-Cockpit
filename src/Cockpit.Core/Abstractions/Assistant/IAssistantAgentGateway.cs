@@ -491,6 +491,9 @@ public sealed record AgentSpawnRequest(
 {
     // AC-2394: a plugin's brain for the session it starts; only taken when a registered source serves it.
     public string? Brain { get; init; }
+
+    // AC-2439: a project the session is told about without belonging to it.
+    public string? InformationProjectId { get; init; }
 }
 
 // AC-1013: What came of a spawn — a refusal carries Error and no pane, so a failed spawn is a sentence the
