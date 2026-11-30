@@ -384,7 +384,7 @@ internal sealed class MobilePairing(
             relay = new MobileRelay(connection, userId, () => hostHandler(connection),
                 (streamId, deviceId) => Opened(connection.Id, streamId, deviceId),
                 (streamId, deviceId, frame) => Frame(connection.Id, streamId, deviceId, frame),
-                (streamId, deviceId) => Closed(connection.Id, streamId, deviceId));
+                (streamId, deviceId) => Closed(connection.Id, streamId, deviceId), logger);
             lock (_gate)
             {
                 if (!_relays.TryAdd(connection.Id, relay))
