@@ -38,6 +38,18 @@ public sealed record PluginSessionStartRequest(
     /// plugin, and plugins enabled only by project or managed settings stay as they are.
     /// </remarks>
     public IReadOnlyList<string>? ProviderPlugins { get; init; }
+
+    /// <summary>A local project the session is told about without belonging to it.</summary>
+    /// <remarks>
+    /// Set <c>minHostVersion</c> to 0.191.0. The host adds that project's block (repositories, behaviour prompt and the
+    /// instruction, memory, reference and information rows sessions reach) to the system prompt, and mounts the enabled
+    /// MCP servers that serve its memory rows unless the project turned them off. An explicit
+    /// <see cref="McpServers"/> list gets them added and checked like the names in it. The session takes no isolation,
+    /// working folder, default profile or role, MCP choices or brain from the project, and none is derived from the
+    /// working folder. An unknown id, or one named together with <c>ProjectId</c>, refuses the start. Null or empty
+    /// changes nothing. It is not kept for a restore after a restart.
+    /// </remarks>
+    public string? InformationProjectId { get; init; }
 }
 
 /// <summary>The session that started, or the host's refusal reason.</summary>

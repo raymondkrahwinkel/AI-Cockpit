@@ -20,7 +20,19 @@ internal sealed class McpServerCatalog(
     ILogger<McpServerCatalog> logger)
     : IMcpServerCatalog, ISingletonService
 {
-    public async Task<IReadOnlyList<McpServerConfig>> GetServersForProjectAsync(string? projectId, CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<McpServerConfig>> GetServersForProjectAsync(string? projectId, CancellationToken cancellationToken = default) =>
+        (await _ScopedAsync(projectId, withBrain: true, cancellationToken).ConfigureAwait(false)).Servers;
+
+    public async Task<IReadOnlyList<string>> GetMemoryServerNamesAsync(string projectId, CancellationToken cancellationToken = default)
+    {
+        var (project, servers) = await _ScopedAsync(projectId, withBrain: false, cancellationToken).ConfigureAwait(false);
+        return project is null ? [] : [.. McpServerRegistryFilter.OfferedToOperator(servers)
+            .Where(server => server.ProjectLinked && project.McpOverlay.IsSelectedByDefault(server))
+            .Select(server => server.Name)];
+    }
+
+    private async Task<(Project? Project, IReadOnlyList<McpServerConfig> Servers)> _ScopedAsync(
+        string? projectId, bool withBrain, CancellationToken cancellationToken)
     {
         var registry = await store.LoadAsync(cancellationToken).ConfigureAwait(false);
 
@@ -42,7 +54,7 @@ internal sealed class McpServerCatalog(
                 .Where(resource => resource.Role == ProjectResourceRole.Memory && resource.ReachesSessions)
                 .Select(resource => resource.Reference)
                 // AC-2083: the brain's server comes along too, even when it sits on another Depot than the memory.
-                .Concat(ProjectMemoryRef.IsBrainReference(candidate.Assistant) ? [candidate.Assistant!] : []))
+                .Concat(withBrain && ProjectMemoryRef.IsBrainReference(candidate.Assistant) ? [candidate.Assistant!] : []))
             .Select(reference => ProjectMemoryRef.TryParse(reference.Trim(), out var scheme, out _) ? scheme : null)
             .OfType<string>()
             .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -66,7 +78,7 @@ internal sealed class McpServerCatalog(
             .ToList();
 
         var servers = Merge(registry, [.. internalServers, .. pluginServers]);
-        return project?.McpOverlay.ApplyTo(servers) ?? servers;
+        return (project, project?.McpOverlay.ApplyTo(servers) ?? servers);
     }
 
     public Task<IReadOnlyList<McpServerConfig>> GetServersAsync(CancellationToken cancellationToken = default) =>

@@ -480,6 +480,7 @@
     <!-- 0.191.0 (AC-2430): choose the provider plugins a session start loads (SDK 3.110.0). -->
     <!-- 0.191.0 (AC-2434): optional conditional file operations on project memory sources (SDK 3.110.0). -->
     <!-- 0.191.0 (AC-2437): plugin profile quota and project detail reads (SDK 3.111.0). -->
+    <!-- 0.191.0 (AC-2439): project information for a session outside the project and memory rows by project id (SDK 3.112.0). -->
     <VersionPrefix>0.191.0</VersionPrefix>
 
     <Authors>Raymond Krahwinkel</Authors>

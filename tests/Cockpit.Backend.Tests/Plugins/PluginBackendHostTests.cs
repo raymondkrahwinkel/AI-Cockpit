@@ -214,6 +214,11 @@ public class PluginBackendHostTests
         Assert.Equal("b", await host.GetSessionProjectIdAsync(PaneId, CancellationToken.None));
         Assert.Null(await host.GetSessionProjectIdAsync("pane-2", CancellationToken.None));
         Assert.Null(await host.GetSessionProjectIdAsync("pane-9", CancellationToken.None));
+        Assert.Equal(["depot:cockpit", "depot:acme/private/notes.md", "depot.other:acme/memory"],
+            (await host.GetMemoryRowsOfProjectAsync("a", CancellationToken.None))!.Select(row => row.Reference));
+        Assert.Equal(await host.GetProjectMemoryRowsAsync(PaneId, CancellationToken.None),
+            await host.GetMemoryRowsOfProjectAsync("b", CancellationToken.None));
+        Assert.Empty((await host.GetMemoryRowsOfProjectAsync("unknown", CancellationToken.None))!);
 
         Func<string, string?> rewrite = value => value.StartsWith("cockpit", StringComparison.Ordinal) ? "wispslate/" + value : null;
 

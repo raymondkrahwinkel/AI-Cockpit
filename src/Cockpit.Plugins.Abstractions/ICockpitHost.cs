@@ -969,6 +969,14 @@ public interface ICockpitHost
     Task<IReadOnlyList<Projects.ProjectMemoryRow>> GetProjectMemoryRowsAsync(string? paneId = null, CancellationToken cancellationToken = default) =>
         Task.FromResult<IReadOnlyList<Projects.ProjectMemoryRow>>([]);
 
+    /// <summary>The Memory rows of a local project by its id, without a session; the same rows as <see cref="GetProjectMemoryRowsAsync"/>.</summary>
+    /// <remarks>Set <c>minHostVersion</c> to 0.191.0. Null means unsupported; an unknown or empty id answers empty.</remarks>
+    Task<IReadOnlyList<Projects.ProjectMemoryRow>?> GetMemoryRowsOfProjectAsync(string projectId, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult<IReadOnlyList<Projects.ProjectMemoryRow>?>(null);
+    }
+
     /// <summary>
     /// Registers a tracker a plugin can post back to (AC-154) — the writing half of an issue tracker (YouTrack, GitHub
     /// Issues), so a consumer (Autopilot) can leave evidence and move an issue's stage tracker-neutrally. First

@@ -710,7 +710,8 @@
     <!-- 3.110.0 (AC-2430): PluginSessionStartRequest.ProviderPlugins; requires host 0.191.0, contract stays 3. -->
     <!-- 3.110.0 (AC-2434): optional project memory file reads and writes; requires host 0.191.0, contract stays 3. -->
     <!-- 3.111.0 (AC-2437): optional profile quota and project detail reads; requires host 0.191.0, contract stays 3. -->
-    <Version>3.111.0</Version>
+    <!-- 3.112.0 (AC-2439): PluginSessionStartRequest.InformationProjectId and memory rows by project id; requires host 0.191.0, contract stays 3. -->
+    <Version>3.112.0</Version>
     <AssemblyVersion>1.17.0.0</AssemblyVersion>
     <PackageId>Cockpit.Plugins.Abstractions</PackageId>
     <Title>Cockpit Plugin SDK</Title>
