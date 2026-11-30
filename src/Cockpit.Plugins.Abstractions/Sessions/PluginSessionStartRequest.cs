@@ -30,7 +30,7 @@ public sealed record PluginSessionStartRequest(
 
     /// <summary>The provider's own plugins this start loads, as the provider's plugin ids.</summary>
     /// <remarks>
-    /// Set <c>minHostVersion</c> to 0.190.0. Null keeps the profile's plugins; an empty list loads none of them. A
+    /// Set <c>minHostVersion</c> to 0.191.0. Null keeps the profile's plugins; an empty list loads none of them. A
     /// provider that does not declare the <c>plugins</c> option refuses the start with a reason. The Claude provider
     /// (0.37.0) takes <c>name@marketplace</c> ids and switches each other plugin enabled in the profile's
     /// <c>settings.json</c> off for this session, with its skills, hooks, commands and MCP servers. It writes no

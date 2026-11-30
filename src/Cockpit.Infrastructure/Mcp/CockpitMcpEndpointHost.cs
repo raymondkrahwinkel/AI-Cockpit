@@ -16,6 +16,7 @@ using Cockpit.Core.Mcp;
 using Cockpit.Core.Sessions;
 using Cockpit.Infrastructure.BackendApi;
 using Cockpit.Infrastructure.Swarm;
+using Cockpit.Plugins.Abstractions.Mcp;
 
 namespace Cockpit.Infrastructure.Mcp;
 
@@ -229,7 +230,13 @@ internal sealed class CockpitMcpEndpointHost
             // Hand the SDK the pre-built tools instance, not its type: WithTools(Type) activates a fresh instance
             // from this endpoint's own slim DI, where the tools' dependencies (resolved from the app's services when
             // the instance was built) do not live — so it would fail to resolve them at the first tool call.
-            var mcpBuilder = builder.Services.AddMcpServer().WithHttpTransport();
+            var mcpBuilder = builder.Services.AddMcpServer(options =>
+            {
+                if (tools is IMcpServerInstructions instructions)
+                {
+                    options.ServerInstructions = instructions.Instructions;
+                }
+            }).WithHttpTransport();
             _WithToolsInstance(mcpBuilder, tools);
 
             // AC-527: every endpoint this host mounts carries the agent line's mail on its tool results, resolved

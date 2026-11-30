@@ -1698,7 +1698,7 @@ Without a `DeskId`, the request-based start uses the active Sessions desk or the
 
 ### Plugins per session start {#session-start-plugins}
 
-SDK 3.102.0 and host 0.190.0 add `PluginSessionStartRequest.ProviderPlugins`: the provider's own plugins this start
+SDK 3.103.0 and host 0.191.0 add `PluginSessionStartRequest.ProviderPlugins`: the provider's own plugins this start
 loads. Null keeps the profile's plugins, and an empty list loads none of them. The same choice is the `plugins` option
 of `start_agent` (a comma-separated list, or `none`).
 
@@ -1708,7 +1708,7 @@ hooks, commands and MCP servers. It never enables a plugin the profile has off, 
 profile's own hooks, the Cockpit guards, user skills outside a plugin and plugins enabled only by project or managed
 settings stay as they are. A provider without the `plugins` option refuses the start with a reason.
 
-Set `minHostVersion` to `0.190.0` if your plugin sets this property. An older host does not have it.
+Set `minHostVersion` to `0.191.0` if your plugin sets this property. An older host does not have it.
 
 ```csharp
 var request = new PluginSessionStartRequest("Work") { ProviderPlugins = ["superpowers@claude-plugins-official"] };
