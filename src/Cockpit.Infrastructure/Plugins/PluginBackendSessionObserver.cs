@@ -19,7 +19,7 @@ public sealed class PluginBackendSessionObserver : ICockpitSessionObserver
     private readonly SessionMcpMounts? _mounts;
     private readonly ISessionLauncher? _launcher;
     private readonly IPluginProviderRegistry? _providers;
-    private readonly UsageThresholdSettings? _usageThresholds;
+    private readonly IUsageThresholdStore? _usageThresholds;
     private readonly Lock _gate = new();
     private Dictionary<string, ISessionHandle> _live = [];
     private readonly Dictionary<ISessionHandle, (Action<string> OnText, Action<SessionToolCall> OnToolCall)> _followed = new(ReferenceEqualityComparer.Instance);
@@ -31,7 +31,7 @@ public sealed class PluginBackendSessionObserver : ICockpitSessionObserver
         _mounts = services?.GetService<SessionMcpMounts>();
         _launcher = services?.GetService<ISessionLauncher>();
         _providers = services?.GetService<IPluginProviderRegistry>();
-        _usageThresholds = services?.GetService<IUsageThresholdStore>()?.LoadAsync().GetAwaiter().GetResult();
+        _usageThresholds = services?.GetService<IUsageThresholdStore>();
         if (services?.GetService<SessionMcpKeyring>() is { } keyring)
             keyring.RunEnded += paneId => SessionClosed?.Invoke(this, paneId);
         _registry.Changed += _OnRegistryChanged;
@@ -75,7 +75,7 @@ public sealed class PluginBackendSessionObserver : ICockpitSessionObserver
         var fill = providerId is null ? null : _providers?.Resolve(providerId)?.UsageSignals
             .FirstOrDefault(signal => signal.Kind is PluginUsageSignalKind.Fill);
         return PluginSessionReads.DescribeContextGuard(UsageThresholdSettings.ResolveContextGuard(
-            _usageThresholds, providerId, handle.ActiveProfileLabel, handle.PaneId == AssistantIdentity.PaneId,
+            _usageThresholds?.LoadAsync().GetAwaiter().GetResult(), providerId, handle.ActiveProfileLabel, handle.PaneId == AssistantIdentity.PaneId,
             fill is null ? null : (fill.Key, fill.DefaultThresholdPercent), handle.ContextUsage));
     }
 
