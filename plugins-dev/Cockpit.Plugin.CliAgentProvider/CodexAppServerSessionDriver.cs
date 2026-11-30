@@ -72,10 +72,9 @@ internal sealed class CodexAppServerSessionDriver : IPluginSessionDriver, IPlugi
     private IReadOnlyList<string>? _writableRoots;
     private IReadOnlyDictionary<string, string>? _profileEnvironment;
 
-    // AC-2433: whether a tool call runs without a Codex prompt, whatever the tool — only `never` with full access or
-    // an external sandbox does that. A server's approval default is not proof: a per-tool `approval_mode` in the Codex
-    // config overrides it. Anything Codex did not report stays false. Only the volatile verdict is read from the
-    // gateway's thread.
+    // AC-2433: true only when no tool can prompt — `never` with full access or an external sandbox; a per-tool
+    // `approval_mode` in the Codex config overrides any server default. Unreported stays false. The gateway's thread
+    // reads only the volatile verdict.
     private string? _effectiveApproval;
     private string? _effectiveSandboxType;
     private volatile bool _mayCallWithoutPrompt;
