@@ -2,6 +2,7 @@ using System.Text.Json;
 using Cockpit.Core.Abstractions.Plugins;
 using Cockpit.Core.Plugins;
 using Cockpit.Core.Secrets;
+using Cockpit.Infrastructure.Configuration;
 using Cockpit.Plugins.Abstractions;
 
 namespace Cockpit.Infrastructure.Plugins;
@@ -90,7 +91,9 @@ public sealed class PluginStorage : IPluginStorage
 
     public void Set<T>(string key, T value) => _ = _Store(key, value);
 
-    public Task SetAsync<T>(string key, T value) => _confirmsSave
+    // AC-2444: inside a CockpitConfigWriteBatch the write lands only when the scope closes (an Apply's commit
+    // callback), so the save cannot be confirmed there either; awaiting the flush from inside it would deadlock.
+    public Task SetAsync<T>(string key, T value) => _confirmsSave && CockpitConfigWriteBatch.DefersWrites == false
         ? _Store(key, value)
         : throw new NotSupportedException("This plugin storage cannot confirm that a value was saved; use Set.");
 
