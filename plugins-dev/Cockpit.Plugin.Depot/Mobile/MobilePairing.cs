@@ -37,6 +37,7 @@ internal sealed class MobilePairing(
     private readonly Dictionary<(string Connection, string Device), MobileAssistantChannel> _channels = [];
     private readonly HashSet<string> _reconnecting = new(StringComparer.Ordinal);
     private readonly CancellationTokenSource _life = new();
+    private readonly HashSet<(string Connection, string Device)> _omitted = [];
 
     public int NotifyOperatorPhone(Cockpit.Plugins.Abstractions.Notifications.OperatorPhoneNotification notification)
     {
@@ -194,11 +195,18 @@ internal sealed class MobilePairing(
             {
                 foreach (var phone in _Phones(connectionId))
                 {
-                    if (!known.TryGetValue(phone.DeviceId, out var device))
+                    // AC-2444: said once per change, not on every refresh.
+                    var omitted = !known.TryGetValue(phone.DeviceId, out var device);
+                    if (omitted && _omitted.Add((connectionId, phone.DeviceId)))
                     {
-                        logger?.LogWarning("Depot's device list omitted a saved phone for connection {ConnectionId}; keeping its key. Pair again if the sign-in changed.", connectionId);
+                        logger?.LogWarning("Depot's device list omitted a saved phone for connection {ConnectionId}; keeping its key. Depot links a phone to the cockpit's sign-in, so a new sign-in hides it until Depot carries the link over.", connectionId);
                     }
-                    else if (!string.IsNullOrWhiteSpace(device.Name) && device.Name != phone.Name)
+                    else if (!omitted && _omitted.Remove((connectionId, phone.DeviceId)))
+                    {
+                        logger?.LogInformation("Depot's device list lists the saved phone for connection {ConnectionId} again.", connectionId);
+                    }
+
+                    if (device is not null && !string.IsNullOrWhiteSpace(device.Name) && device.Name != phone.Name)
                     {
                         _Save(connectionId, [.. _Phones(connectionId).Select(candidate => candidate.DeviceId == phone.DeviceId ? candidate with { Name = device.Name } : candidate)]);
                     }

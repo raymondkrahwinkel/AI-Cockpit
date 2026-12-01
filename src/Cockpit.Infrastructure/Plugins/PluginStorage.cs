@@ -2,6 +2,7 @@ using System.Text.Json;
 using Cockpit.Core.Abstractions.Plugins;
 using Cockpit.Core.Plugins;
 using Cockpit.Core.Secrets;
+using Cockpit.Infrastructure.Configuration;
 using Cockpit.Plugins.Abstractions;
 
 namespace Cockpit.Infrastructure.Plugins;
@@ -13,17 +14,34 @@ public sealed class PluginStorage : IPluginStorage
 {
     private readonly Lock _lock = new();
     private readonly Dictionary<string, string> _values;
-    private readonly Action<IReadOnlyDictionary<string, string>> _persist;
+    private readonly Func<IReadOnlyDictionary<string, string>, Task> _persist;
     private readonly Action<string>? _declareSecret;
+    // AC-2444: only a persist that returns its write can confirm a save; SetAsync refuses the others before storing.
+    private readonly bool _confirmsSave;
 
     public PluginStorage(
         IReadOnlyDictionary<string, string> seed,
         Action<IReadOnlyDictionary<string, string>> persist,
         Action<string>? declareSecret = null)
+        : this(seed, data =>
+        {
+            persist(data);
+            return Task.CompletedTask;
+        }, declareSecret)
+    {
+        _confirmsSave = false;
+    }
+
+    // AC-2444: a persist that returns the write, so SetAsync can wait for it; Set still does not.
+    public PluginStorage(
+        IReadOnlyDictionary<string, string> seed,
+        Func<IReadOnlyDictionary<string, string>, Task> persist,
+        Action<string>? declareSecret = null)
     {
         _values = new Dictionary<string, string>(seed);
         _persist = persist;
         _declareSecret = declareSecret;
+        _confirmsSave = true;
     }
 
     // A loaded plugin's storage, seeded from its saved slice and written back through `store`. AC-1392: moved from App,
@@ -35,7 +53,7 @@ public sealed class PluginStorage : IPluginStorage
         return new PluginStorage(
             seed,
             // AC-1343: fire-and-forget by contract (IPluginStorage.Set is void); the store drains this at exit.
-            data => _ = store.SaveDataAsync(discovered.FolderId, data),
+            data => store.SaveDataAsync(discovered.FolderId, data),
             // A key a plugin calls SetSecret on is remembered for the next start too: the name is what tells the
             // host to decrypt that field on the way in, and it would otherwise only be known while the plugin that
             // wrote it happened to be running.
@@ -71,7 +89,15 @@ public sealed class PluginStorage : IPluginStorage
         return string.IsNullOrWhiteSpace(json) ? default : JsonSerializer.Deserialize<T>(json);
     }
 
-    public void Set<T>(string key, T value)
+    public void Set<T>(string key, T value) => _ = _Store(key, value);
+
+    // AC-2444: inside a CockpitConfigWriteBatch the write lands only when the scope closes (an Apply's commit
+    // callback), so the save cannot be confirmed there either; awaiting the flush from inside it would deadlock.
+    public Task SetAsync<T>(string key, T value) => _confirmsSave && CockpitConfigWriteBatch.DefersWrites == false
+        ? _Store(key, value)
+        : throw new NotSupportedException("This plugin storage cannot confirm that a value was saved; use Set.");
+
+    private Task _Store<T>(string key, T value)
     {
         Dictionary<string, string> snapshot;
         lock (_lock)
@@ -80,7 +106,7 @@ public sealed class PluginStorage : IPluginStorage
             snapshot = new Dictionary<string, string>(_values);
         }
 
-        _persist(snapshot);
+        return _persist(snapshot);
     }
 
     public void Remove(string key)
@@ -96,7 +122,7 @@ public sealed class PluginStorage : IPluginStorage
 
         if (snapshot is not null)
         {
-            _persist(snapshot);
+            _ = _persist(snapshot);
         }
     }
 

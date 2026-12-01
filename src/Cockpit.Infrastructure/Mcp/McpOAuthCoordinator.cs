@@ -67,6 +67,9 @@ internal sealed class McpOAuthCoordinator(
         // button that does nothing when the server has stopped honouring a token that still looks fine here.
         if (interactive)
         {
+            // AC-2444: what started a sign-in is otherwise not in the log, and it replaces the grant a paired phone hangs on.
+            logger.LogInformation("Interactive sign-in starting for {Server}.", server.Name);
+
             // Clear first since the SDK reads the stored token through the cache; put the old one back if the
             // flow produced nothing, so closing the browser window doesn't cost a working credential.
             var previous = await _ReadAsync(server, cancellationToken).ConfigureAwait(false);

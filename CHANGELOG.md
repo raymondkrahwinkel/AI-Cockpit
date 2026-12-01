@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- AC-2444: The Depot heartbeat now carries a fixed installation id, so Depot can keep a paired phone linked to this cockpit after a new sign-in (the Depot side follows in a DEP ticket). The id is sent only once it is saved, and a failed save is retried; plugins get the same with `IPluginStorage.SetAsync`, which throws `NotSupportedException` before storing anything where the storage cannot confirm a save, also during a settings Apply (Plugin SDK 3.113.0, Cockpit 0.192.0, Depot plugin 0.68.0). The warning that Depot's device list misses a saved phone is logged once per change instead of every five minutes, and no longer advises pairing again. `logs/connections.log` keeps the Depot plugin and OAuth sign-in lines with their date, survives a restart and rolls over once a day but never over a `connections.1.log` younger than 24 hours, so the pair holds at least the last 24 hours, and every generation is created owner-only; the start of an interactive sign-in is logged.
 - AC-2437: Plugins can read reported quota windows for a configured profile and list a project's repositories and YouTrack, GitHub and Depot links without starting a session (Plugin SDK 3.111.0, Cockpit 0.191.0).
 
 - AC-2433: A Codex session no longer stops on its first MCP tool call through the Cockpit bridge. An SDK session that never asks and has full access runs the call right away. Every other session is told at once to call the tool directly, with its exact name unless another tool reads the same to Codex (Codex provider 0.17.2).
