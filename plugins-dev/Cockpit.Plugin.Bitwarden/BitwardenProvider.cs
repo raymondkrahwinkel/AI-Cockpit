@@ -249,7 +249,7 @@ internal sealed class BitwardenProvider(BitwardenCli cli, IPluginStorage storage
     }
 
     // References are always bws://<label>/<name>; a label that was a project name keeps the references made before AC-2453.
-    internal static IReadOnlyList<VaultItem> ItemsIn(string json, Connection connection, bool qualifyNames)
+    internal static IReadOnlyList<VaultItem> ItemsIn(string json, Connection connection, bool qualifyNames = false)
     {
         var secrets = BitwardenCli.ParseSecrets(json);
         using var document = JsonDocument.Parse(json);

@@ -27,6 +27,7 @@ internal sealed class BitwardenConnectPage : UserControl
     private readonly TextBlock _summary = _Text(string.Empty, 12.5);
     private readonly ContentControl _cliPanel = new();
     private readonly Func<Control>? _createManagedCli;
+    private string? _testedToken;
 
     // createManagedCli builds the host's Install / Update / Remove panel for bws; a scene leaves it out.
     public BitwardenConnectPage(IPluginUiChannel channel, Func<Control>? createManagedCli)
@@ -41,7 +42,13 @@ internal sealed class BitwardenConnectPage : UserControl
         Grid.SetColumn(_test, 1);
         tokenRow.Children.Add(_test);
         _test.Click += async (_, _) => await TestAsync();
-        _token.TextChanged += (_, _) => _result.Children.Clear();
+        _token.TextChanged += (_, _) =>
+        {
+            if (_token.Text != _testedToken)
+            {
+                _result.Children.Clear();
+            }
+        };
         _context.AvailabilityChanged += (_, _) => Dispatcher.UIThread.Post(_ApplyAvailability);
 
         // No ScrollViewer: the host dialog already wraps every settings view in one.
@@ -168,6 +175,7 @@ internal sealed class BitwardenConnectPage : UserControl
     {
         _test.IsEnabled = false;
         _result.Children.Clear();
+        _testedToken = _token.Text;
         var reply = await _CallAsync<TestReply>(BitwardenChannel.Test, new TokenRequest(_token.Text ?? string.Empty));
         _ApplyAvailability();
         if (reply is null)
