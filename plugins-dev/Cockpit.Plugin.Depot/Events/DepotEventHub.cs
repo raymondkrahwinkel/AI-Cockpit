@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Cockpit.Plugin.Depot.Contracts;
 using Cockpit.Plugin.Depot.Model;
+using Cockpit.Plugins.Abstractions;
 using Microsoft.AspNetCore.SignalR.Client;
 
 namespace Cockpit.Plugin.Depot.Events;
@@ -39,9 +40,29 @@ internal static class DepotEventReconnect
     internal static readonly TimeSpan[] Backoff = [TimeSpan.Zero, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(30)];
 }
 
+// AC-2444: Depot ties a phone's link to the cockpit's grant, and a new sign-in makes a new grant. This id stays the same
+// across sign-ins and restarts, so Depot can carry the link from the old grant to the new one.
+internal static class DepotInstallation
+{
+    private const string Key = "installationId";
+
+    public static string Id(IPluginStorage storage)
+    {
+        if (storage.Get<string>(Key) is { Length: > 0 } id)
+        {
+            return id;
+        }
+
+        id = Guid.NewGuid().ToString("N");
+        storage.Set(Key, id);
+        return id;
+    }
+}
+
 internal sealed class SignalRDepotEventHub : IDepotEventHub
 {
     private readonly HubConnection _connection;
+    private readonly string _installationId;
     private static readonly Lazy<string?> PluginVersion = new(_PluginVersion);
 
     public bool IsConnected => _connection.State == HubConnectionState.Connected;
@@ -49,11 +70,13 @@ internal sealed class SignalRDepotEventHub : IDepotEventHub
     public SignalRDepotEventHub(
         DepotConnectionRegistration connection,
         string userId,
+        string installationId,
         Func<HttpMessageHandler> handler,
         Action<DepotEvent> onEvent,
         Func<Task> onReconnected,
         Func<Exception?, Task> onClosed)
     {
+        _installationId = installationId;
         _connection = new HubConnectionBuilder()
             .WithUrl(
                 $"{connection.Url.TrimEnd('/')}/hubs/cockpit?expectedUser={Uri.EscapeDataString(userId)}",
@@ -82,6 +105,7 @@ internal sealed class SignalRDepotEventHub : IDepotEventHub
             machineName = Environment.MachineName,
             cockpitVersion = System.Reflection.Assembly.GetEntryAssembly()?.GetName().Version?.ToString(3),
             pluginVersion = PluginVersion.Value,
+            installationId = _installationId,
         }, cancellationToken);
 
     private static string? _PluginVersion()

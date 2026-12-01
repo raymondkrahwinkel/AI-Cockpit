@@ -18,12 +18,14 @@ using Microsoft.Extensions.Logging;
 using NSubstitute;
 using System.Buffers.Text;
 using System.Security.Cryptography;
+using System.Text.Json;
 
 namespace Cockpit.Plugin.Depot.Tests;
 
 public sealed class DepotSignalRTests
 {
-    // D: a grant-scoped empty device list after sign-in is not a revocation of the saved phone key.
+    // D: a grant-scoped empty device list after sign-in is not a revocation of the saved phone key, and the heartbeat
+    // Depot carries a phone's link over by names the same installation on every hub, before and after (AC-2444).
     [Fact]
     [Trait("Category", "D")]
     public async Task Authorized_relay_recovers_after_sign_in_without_losing_the_phone_key()
@@ -39,6 +41,7 @@ public sealed class DepotSignalRTests
         app.Use(_RequireBearerAsync);
         app.MapHub<AuthHub>("/hub");
         app.MapHub<AuthHub>("/hubs/relay");
+        app.MapHub<AuthHub>("/hubs/cockpit");
         app.MapGet("/cockpit/me", () => new { userId = "user" });
         app.MapGet("/cockpit/mobile/devices", () => Array.Empty<object>());
         await app.StartAsync(deadline.Token);
@@ -108,6 +111,18 @@ public sealed class DepotSignalRTests
         Assert.True(keys.IsPaired(registration.Id, MobileKeyStore.PublicKey(phoneKey)));
         Assert.True(keys.TryGetCockpitKey(registration.Id, out var restoredKey));
         using (restoredKey) Assert.Equal(publicKey, MobileKeyStore.PublicKey(restoredKey!));
+
+        foreach (var _ in new[] { "before", "after" })
+        {
+            await using var cockpitHub = new SignalRDepotEventHub(registration, "user", DepotInstallation.Id(storage),
+                () => host.CreateAuthorizedHandler(registration.McpServerName), _ => { }, () => Task.CompletedTask, _ => Task.CompletedTask);
+            await cockpitHub.StartAsync(deadline.Token);
+            await cockpitHub.HeartbeatAsync(deadline.Token);
+        }
+
+        Assert.Equal(2, presence.Installations.Count);
+        Assert.False(string.IsNullOrEmpty(presence.Installations[0]));
+        Assert.Equal(presence.Installations[0], presence.Installations[1]);
         await connection.StopAsync(deadline.Token);
     }
 
@@ -116,6 +131,9 @@ public sealed class DepotSignalRTests
         public string Echo(string value) => value;
 
         public string Open() => presence.Connection is null ? "unknown_target" : "connected";
+
+        public void Heartbeat(JsonElement heartbeat) =>
+            presence.Installations.Add(heartbeat.TryGetProperty("installationId", out var id) ? id.GetString() : null);
 
         public override Task OnConnectedAsync()
         {
@@ -143,6 +161,7 @@ public sealed class DepotSignalRTests
         public string? Connection { get; set; }
         public TaskCompletionSource Connected { get; set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource Disconnected { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public List<string?> Installations { get; } = [];
     }
 
     private sealed class EventHub : IDepotEventHub

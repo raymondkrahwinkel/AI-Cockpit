@@ -21,6 +21,7 @@ public sealed class FileLoggerProvider : ILoggerProvider
     private readonly string _path;
     private readonly int _queueCapacity;
     private readonly Func<Stream> _openStream;
+    private readonly Func<string, bool>? _categories;
     private readonly object _queueGate = new();
     private readonly LinkedList<LogEntry> _queue = new();
     private readonly ConcurrentDictionary<string, FileLogger> _loggers = new();
@@ -34,8 +35,14 @@ public sealed class FileLoggerProvider : ILoggerProvider
     private long _crashDeadline;
     private bool _prepared;
 
-    public FileLoggerProvider(string path) : this(path, null)
+    public FileLoggerProvider(string path) : this(path, (Func<Stream>?)null)
     {
+    }
+
+    // AC-2444: a log of only these categories, whose lines carry the date — kept for days where the main log rolls over in minutes.
+    public FileLoggerProvider(string path, Func<string, bool> categories) : this(path, (Func<Stream>?)null)
+    {
+        _categories = categories;
     }
 
     internal FileLoggerProvider(string path, Func<Stream>? openStream, int queueCapacity = QueueCapacity)
@@ -51,7 +58,9 @@ public sealed class FileLoggerProvider : ILoggerProvider
     }
 
     public ILogger CreateLogger(string categoryName) =>
-        _loggers.GetOrAdd(categoryName, name => new FileLogger(name, this));
+        _categories is null || _categories(categoryName)
+            ? _loggers.GetOrAdd(categoryName, name => new FileLogger(name, this))
+            : Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance;
 
     public void Dispose()
     {
@@ -136,7 +145,8 @@ public sealed class FileLoggerProvider : ILoggerProvider
 
     private void Write(string category, LogLevel level, string message, Exception? exception)
     {
-        var line = $"{DateTimeOffset.Now:HH:mm:ss.fff} [pid {Environment.ProcessId}] [{level}] {category}: {message}";
+        var now = DateTimeOffset.Now;
+        var line = $"{(_categories is null ? now.ToString("HH:mm:ss.fff") : now.ToString("yyyy-MM-dd HH:mm:ss.fff"))} [pid {Environment.ProcessId}] [{level}] {category}: {message}";
         if (exception is not null)
         {
             line += Environment.NewLine + exception;

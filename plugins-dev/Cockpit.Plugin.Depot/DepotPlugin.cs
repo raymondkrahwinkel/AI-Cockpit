@@ -237,11 +237,12 @@ public sealed class DepotPlugin : ICockpitPlugin, IPluginMcpProvider, IFirstStar
             return JsonSerializer.SerializeToElement(await noteLinks.ResolveAsync(request, cancellationToken).ConfigureAwait(false), DepotChannel.Json);
         }));
 
+        var installationId = Cockpit.Plugin.Depot.Events.DepotInstallation.Id(host.Storage);
         _events = new Events.DepotEvents(
             () => settings.Connections,
             connection => host.CreateAuthorizedHandler(connection.McpServerName),
             (connection, userId, onEvent, onReconnected, onClosed) => new Events.SignalRDepotEventHub(
-                connection, userId, () => host.CreateAuthorizedHandler(connection.McpServerName), onEvent, onReconnected, onClosed),
+                connection, userId, installationId, () => host.CreateAuthorizedHandler(connection.McpServerName), onEvent, onReconnected, onClosed),
             _logger,
             // AC-2217: a Depot that came back, possibly upgraded, is read for the gateway again.
             connection => _ = personal.ReadAsync(connection, CancellationToken.None));
