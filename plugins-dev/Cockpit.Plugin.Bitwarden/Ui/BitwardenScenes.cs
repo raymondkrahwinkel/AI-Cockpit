@@ -1,6 +1,5 @@
 using System.Text.Json;
 using Avalonia.Controls;
-using Cockpit.Plugins.Abstractions;
 using Cockpit.Plugins.Abstractions.Channels;
 using Cockpit.Plugins.Abstractions.UI;
 
@@ -11,33 +10,27 @@ internal static class BitwardenScenes
 {
     public static IReadOnlyDictionary<string, Func<Control>> All { get; } = new Dictionary<string, Func<Control>>
     {
-        ["bitwarden-bws-missing"] = () => _BwsMissing(),
+        ["bitwarden-bws-missing"] = () => _Page([], new TestReply(false, "bws CLI missing", [])),
+        ["bitwarden-connections"] = () => _Page(
+            [new ConnectionInfo("Agents", "Agents", false, null), new ConnectionInfo("Synvolution", "Agents", true, "token invalid")],
+            new TestReply(true, null, [new ProjectInfo("p1", "Agents", 12), new ProjectInfo("p2", "Deploy", 3)])),
     };
 
-    private static Control _BwsMissing()
+    private static Control _Page(List<ConnectionInfo> connections, TestReply test)
     {
-        var page = new BitwardenConnectPage(new SceneChannel(), new SceneStorage(), null) { Margin = new(16) };
+        var page = new BitwardenConnectPage(new SceneChannel(connections, test), null) { Margin = new(16) };
         page.Token.Text = "0." + new string('x', 36) + "." + new string('y', 30) + ":" + new string('z', 24);
         page.TestAsync().GetAwaiter().GetResult();
         return page;
     }
 
-    private sealed class SceneStorage : IPluginStorage
-    {
-        private readonly Dictionary<string, object?> _values = [];
-
-        public T? Get<T>(string key) => _values.TryGetValue(key, out var value) && value is T typed ? typed : default;
-
-        public void Set<T>(string key, T value) => _values[key] = value;
-    }
-
-    private sealed class SceneChannel : IPluginUiChannel
+    private sealed class SceneChannel(List<ConnectionInfo> connections, TestReply test) : IPluginUiChannel
     {
         public Task<JsonElement> InvokeAsync(string action, JsonElement payload, CancellationToken cancellationToken = default) =>
             Task.FromResult(action switch
             {
-                BitwardenChannel.Status => JsonSerializer.SerializeToElement(new StatusReply("Available", "NotConfigured", null, null), BitwardenChannel.Json),
-                BitwardenChannel.Test => JsonSerializer.SerializeToElement(new TestReply(false, "bws CLI missing", []), BitwardenChannel.Json),
+                BitwardenChannel.Status => JsonSerializer.SerializeToElement(new StatusReply("Available", connections.Count == 0 ? "NotConfigured" : "Error", null, connections), BitwardenChannel.Json),
+                BitwardenChannel.Test => JsonSerializer.SerializeToElement(test, BitwardenChannel.Json),
                 _ => throw new NotSupportedException(action),
             });
 

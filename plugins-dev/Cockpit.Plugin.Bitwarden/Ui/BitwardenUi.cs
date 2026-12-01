@@ -9,7 +9,7 @@ public sealed class BitwardenUi : ICockpitPluginUi
 {
     public void InitializeUi(ICockpitUiHost host)
     {
-        host.AddSettings(() => new BitwardenConnectPage(host.Channel, host.Storage, () => new ManagedCliConfigSection(host, "bws", "Secrets Manager CLI (bws)").View));
+        host.AddSettings(() => new BitwardenConnectPage(host.Channel, () => new ManagedCliConfigSection(host, "bws", "Secrets Manager CLI (bws)").View));
     }
 
     // Fixed, network-free views for `--screenshot --scene plugin:<name>`.

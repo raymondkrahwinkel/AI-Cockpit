@@ -4,15 +4,15 @@ using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
-using Cockpit.Plugins.Abstractions;
 using Cockpit.Plugins.Abstractions.ManagedCli;
 using Cockpit.Plugins.Abstractions.UI;
 using Cockpit.Plugins.Abstractions.Vault;
 
 namespace Cockpit.Plugin.Bitwarden.UI;
 
-// Mockup 4 (AC-2333): test a machine-account access token, see which projects it reads, connect only when that is exactly one.
-// The token is sent to the backend once, on Test or Connect, and is never kept here after that.
+// AC-2453: the connections (one Secrets Manager project read by one machine-account token each), and adding more: test a
+// token, see which projects it reads, add one connection per project. The token is sent to the backend on Test and Add only;
+// it stays in the field so the same token can add another project, and is never read back.
 internal sealed class BitwardenConnectPage : UserControl
 {
     private const string InstallPage = "https://bitwarden.com/help/secrets-manager-cli/";
@@ -21,47 +21,27 @@ internal sealed class BitwardenConnectPage : UserControl
     private readonly ChannelVaultContext _context;
     private readonly TextBox _token = new() { PasswordChar = '•', PlaceholderText = "0.…", HorizontalAlignment = HorizontalAlignment.Stretch };
     private readonly Button _test = new() { Content = "Test connection", VerticalAlignment = VerticalAlignment.Top };
-    private readonly Button _connect = new() { IsVisible = false };
-    private readonly Button _disconnect = new() { Content = "Disconnect", IsVisible = false };
+    private readonly TextBox _label = new() { PlaceholderText = "Label (optional, defaults to the project name)", HorizontalAlignment = HorizontalAlignment.Stretch };
+    private readonly StackPanel _connections = new() { Spacing = 8 };
     private readonly StackPanel _result = new() { Spacing = 6 };
-    private readonly TextBlock _connected = _Text(string.Empty, 12.5);
+    private readonly TextBlock _summary = _Text(string.Empty, 12.5);
     private readonly ContentControl _cliPanel = new();
     private readonly Func<Control>? _createManagedCli;
-    private TestReply? _tested;
-
-    internal TextBox Token => _token;
 
     // createManagedCli builds the host's Install / Update / Remove panel for bws; a scene leaves it out.
-    public BitwardenConnectPage(IPluginUiChannel channel, IPluginStorage storage, Func<Control>? createManagedCli)
+    public BitwardenConnectPage(IPluginUiChannel channel, Func<Control>? createManagedCli)
     {
         _channel = channel;
         _createManagedCli = createManagedCli;
         _cliPanel.Content = createManagedCli?.Invoke();
         _context = new ChannelVaultContext(channel);
-        var allowWrites = new CheckBox
-        {
-            Content = "Allow agents to create and update items",
-            IsChecked = storage.Get<bool>("allowAgentWrites"),
-        };
-        allowWrites.IsCheckedChanged += (_, _) => storage.Set("allowAgentWrites", allowWrites.IsChecked == true);
         // The button keeps its own width; a long token scrolls inside the field instead of pushing the button off.
         var tokenRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8 };
         tokenRow.Children.Add(_token);
         Grid.SetColumn(_test, 1);
         tokenRow.Children.Add(_test);
-        _connect.Classes.Add("Accent");
         _test.Click += async (_, _) => await TestAsync();
-        _connect.Click += async (_, _) => await _ConnectAsync();
-        _disconnect.Click += async (_, _) =>
-        {
-            await _CallAsync<bool>(BitwardenChannel.Disconnect, null);
-            await _RefreshAsync();
-        };
-        _token.TextChanged += (_, _) =>
-        {
-            _tested = null;
-            _connect.IsVisible = false;
-        };
+        _token.TextChanged += (_, _) => _result.Children.Clear();
         _context.AvailabilityChanged += (_, _) => Dispatcher.UIThread.Post(_ApplyAvailability);
 
         // No ScrollViewer: the host dialog already wraps every settings view in one.
@@ -71,40 +51,107 @@ internal sealed class BitwardenConnectPage : UserControl
             Children =
             {
                 new VaultEncryptionRequiredPanel(_context),
-                allowWrites,
-                _Text("Off by default. Writing also requires the account's create/update permissions. No extra approval is requested; items are never deleted. The bws CLI receives the value (the whole JSON bundle for multi-field items) in its process arguments, visible to local process inspection; Cockpit never returns it to agents.", 11),
-                _Text("Lets your agents use secrets from one Bitwarden Secrets Manager project through Cockpit's vault. Agents get names; the value goes only into a process when it starts.", 12.5),
-                _Text("Use a separate project for agents. Create a project that holds only what agents may use, for example Agents, and move those secrets into it. Then create a machine account in Bitwarden that can read only that project. Never give it your other projects: whatever the token can read, an approved agent process can receive.", 11.5),
-                _Heading("1. MACHINE ACCOUNT"),
+                _Text("Lets your agents use secrets from Bitwarden Secrets Manager projects through Cockpit's vault. Agents get names; the value goes only into a process when it starts.", 12.5),
+                _Text("Use separate projects for agents. Create a project that holds only what agents may use, for example Agents, and move those secrets into it. Then create a machine account in Bitwarden that can read only that project. Never give it your other projects: whatever a connected project holds, an approved agent process can receive.", 11.5),
+                _Heading("CONNECTIONS"),
+                _summary,
+                _connections,
+                _Text("Agents name a secret as bws://<label>/<name>. A bare name works only while it is unique across connections; otherwise it is refused as ambiguous. Creating or updating items is off by default per connection, needs the account's create/update permissions, and never deletes anything. The bws CLI receives a written value (the whole JSON bundle for multi-field items) in its process arguments, visible to local process inspection; Cockpit never returns it to agents.", 11),
+                _Heading("ADD A CONNECTION"),
                 tokenRow,
                 _Text("An access token of a machine account, created in Bitwarden Secrets Manager under Machine accounts › Access tokens. Stored encrypted with your other credentials (Options › Security); agents and the vault MCP can never read it. Needs the Secrets Manager CLI (bws), which Cockpit can install.", 11),
                 _cliPanel,
-                _Heading("2. WHICH PROJECT IT READS"),
-                _connected,
+                _label,
                 _result,
-                new WrapPanel { ItemSpacing = 8, LineSpacing = 6, Children = { _connect, _disconnect } },
             },
         };
         _ = _RefreshAsync();
     }
 
+    internal TextBox Token => _token;
+
     private async Task _RefreshAsync()
     {
-        if (await _CallAsync<StatusReply>(BitwardenChannel.Status, null) is not { } status)
+        if (await _CallAsync<StatusReply>(BitwardenChannel.Status, null) is { } status)
         {
-            return;
+            _ApplyStatus(status);
+        }
+    }
+
+    private void _ApplyStatus(StatusReply status)
+    {
+        _context.Availability = Enum.TryParse<VaultAvailability>(status.Availability, out var availability) ? availability : VaultAvailability.EncryptionOff;
+        _summary.Text = status.Connections.Count == 0
+            ? "No connections yet. Test a token below to see which projects it reads; nothing is saved until you add one."
+            : $"{status.Connections.Count} connection{(status.Connections.Count == 1 ? string.Empty : "s")}. Removing one here never deletes anything in Bitwarden.";
+        _connections.Children.Clear();
+        foreach (var connection in status.Connections)
+        {
+            _connections.Children.Add(_Row(connection));
         }
 
-        _context.Availability = Enum.TryParse<VaultAvailability>(status.Availability, out var availability) ? availability : VaultAvailability.EncryptionOff;
-        _ApplyAvailability();
-        var isConnected = status.State == "Connected";
-        _disconnect.IsVisible = isConnected;
-        _connected.Text = status.State switch
+        if (status.Error is { } error)
         {
-            "Connected" => $"Connected · machine account · reads one project: {status.Project}",
-            "Error" => $"Error: {status.Error}",
-            _ => "Not connected. Test the connection to see which projects a token can read; nothing is saved until you connect.",
+            _result.Children.Add(_Notice($"Not added: {error}.", isError: true));
+        }
+
+        _ApplyAvailability();
+    }
+
+    private Border _Row(ConnectionInfo connection)
+    {
+        var state = _Text(string.Empty, 12);
+        _ShowState(state, connection.Error);
+        var writes = new CheckBox { Content = "Allow agents to create and update items", IsChecked = connection.AllowWrites };
+        writes.IsCheckedChanged += async (_, _) =>
+        {
+            if (await _CallAsync<StatusReply>(BitwardenChannel.SetWrites, new WritesRequest(connection.Label, writes.IsChecked == true)) is { } status)
+            {
+                _ApplyStatus(status);
+            }
         };
+        var test = new Button { Content = "Test" };
+        test.Click += async (_, _) =>
+        {
+            test.IsEnabled = false;
+            state.Text = "Testing…";
+            var checkedInfo = await _CallAsync<ConnectionInfo>(BitwardenChannel.Check, new LabelRequest(connection.Label));
+            _ShowState(state, checkedInfo is null ? "connection not found" : checkedInfo.Error);
+            test.IsEnabled = true;
+        };
+        var remove = new Button { Content = "Remove" };
+        ToolTip.SetTip(remove, "Removes this connection from Cockpit. Nothing in Bitwarden is deleted.");
+        remove.Click += async (_, _) =>
+        {
+            if (await _CallAsync<StatusReply>(BitwardenChannel.Remove, new LabelRequest(connection.Label)) is { } status)
+            {
+                _ApplyStatus(status);
+            }
+        };
+        var row = new Border
+        {
+            Padding = new Thickness(10),
+            CornerRadius = new CornerRadius(8),
+            BorderThickness = new Thickness(1),
+            Child = new StackPanel
+            {
+                Spacing = 6,
+                Children =
+                {
+                    new TextBlock { Text = $"{connection.Label} · project {connection.Project}", FontSize = 12.5, FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap },
+                    state,
+                    new WrapPanel { ItemSpacing = 8, LineSpacing = 6, Children = { writes, test, remove } },
+                },
+            },
+        };
+        row.Bind(Border.BorderBrushProperty, row.GetResourceObservable("CockpitTextFaintBrush"));
+        return row;
+    }
+
+    private static void _ShowState(TextBlock state, string? error)
+    {
+        state.Text = error is null ? "Connected · machine account" : $"Error: {error}";
+        state.Bind(TextBlock.ForegroundProperty, state.GetResourceObservable(error is null ? "CockpitTextPrimaryBrush" : "CockpitStatusErrorBrush"));
     }
 
     private void _ApplyAvailability()
@@ -112,17 +159,18 @@ internal sealed class BitwardenConnectPage : UserControl
         var open = _context.Availability == VaultAvailability.Available;
         _token.IsEnabled = open;
         _test.IsEnabled = open;
-        _connect.IsEnabled = open;
-        _disconnect.IsEnabled = open;
+        _label.IsEnabled = open;
+        _connections.IsEnabled = open;
+        _result.IsEnabled = open;
     }
 
     internal async Task TestAsync()
     {
         _test.IsEnabled = false;
         _result.Children.Clear();
-        _tested = await _CallAsync<TestReply>(BitwardenChannel.Test, new TokenRequest(_token.Text ?? string.Empty));
+        var reply = await _CallAsync<TestReply>(BitwardenChannel.Test, new TokenRequest(_token.Text ?? string.Empty));
         _ApplyAvailability();
-        if (_tested is not { } reply)
+        if (reply is null)
         {
             return;
         }
@@ -133,41 +181,49 @@ internal sealed class BitwardenConnectPage : UserControl
             return;
         }
 
-        foreach (var project in reply.Projects)
+        if (reply.Projects.Count == 0)
         {
-            _result.Children.Add(_Text($"{project.Name} · {project.Secrets} secrets", 12.5));
+            _result.Children.Add(_Notice("This token reads no project. Give its machine account access to a project in Bitwarden, then test again.", isError: true));
+            return;
         }
 
-        if (reply.Projects.Count == 1)
+        _result.Children.Add(_Text(reply.Projects.Count == 1
+            ? "This token reads one project. Add it as a connection:"
+            : $"This token reads {reply.Projects.Count} projects. Add each one agents may use as its own connection; the token is stored once per connection, encrypted.", 12));
+        foreach (var project in reply.Projects)
         {
-            _result.Children.Add(_Notice($"The only project. This token reads exactly one project. Agents can ask for secrets in {reply.Projects[0].Name}; each secret still needs your consent per session or project.", isError: false));
-            _connect.Content = $"Connect project {reply.Projects[0].Name}";
-            _connect.IsVisible = true;
-        }
-        else
-        {
-            var count = reply.Projects.Count == 0 ? "no project" : $"{reply.Projects.Count} projects";
-            _result.Children.Add(_Notice($"This token can read {count}. Connect a machine account that reads one separate project only. Limit it in Bitwarden, or create a new one, then test again.", isError: true));
+            var add = new Button { Content = $"Add {project.Name}" };
+            add.Classes.Add("Accent");
+            add.Click += async (_, _) => await _AddAsync(project, add);
+            _result.Children.Add(new WrapPanel
+            {
+                ItemSpacing = 8,
+                LineSpacing = 6,
+                Children = { new TextBlock { Text = $"{project.Name} · {project.Secrets} secrets", FontSize = 12.5, VerticalAlignment = VerticalAlignment.Center }, add },
+            });
         }
     }
 
-    private async Task _ConnectAsync()
+    private async Task _AddAsync(ProjectInfo project, Button add)
     {
-        _connect.IsEnabled = false;
-        var status = await _CallAsync<StatusReply>(BitwardenChannel.Connect, new TokenRequest(_token.Text ?? string.Empty));
-        _connect.IsEnabled = true;
-        if (status is { State: "Connected" })
+        add.IsEnabled = false;
+        var status = await _CallAsync<StatusReply>(BitwardenChannel.Add, new AddRequest(_token.Text ?? string.Empty, project.Id, _label.Text));
+        if (status is null)
         {
-            _token.Text = string.Empty;
-            _result.Children.Clear();
-            _connect.IsVisible = false;
-        }
-        else if (status is { Error: { } error })
-        {
-            _result.Children.Add(_Failure($"Not connected: {error}.", error));
+            add.IsEnabled = true;
+            return;
         }
 
-        await _RefreshAsync();
+        _ApplyStatus(status);
+        if (status.Error is null)
+        {
+            add.Content = $"Added {project.Name}";
+            _label.Text = string.Empty;
+        }
+        else
+        {
+            add.IsEnabled = true;
+        }
     }
 
     private async Task<T?> _CallAsync<T>(string action, object? payload)
@@ -179,7 +235,7 @@ internal sealed class BitwardenConnectPage : UserControl
         }
         catch (Exception exception) when (exception is InvalidOperationException or JsonException)
         {
-            _connected.Text = "The Bitwarden plugin is not running.";
+            _summary.Text = "The Bitwarden plugin is not running.";
             return default;
         }
     }
