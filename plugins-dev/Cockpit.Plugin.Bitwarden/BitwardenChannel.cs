@@ -10,6 +10,7 @@ internal static class BitwardenChannel
     public const string Connect = "bitwarden.connect";
     public const string Disconnect = "bitwarden.disconnect";
     public const string OpenSecurity = "bitwarden.open-security";
+    public const string InstallCli = "bitwarden.install-cli";
     public const string AvailabilityChanged = "bitwarden.availability";
 
     public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);

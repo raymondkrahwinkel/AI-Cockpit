@@ -4,6 +4,8 @@ using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
+using Cockpit.Plugins.Abstractions;
+using Cockpit.Plugins.Abstractions.ManagedCli;
 using Cockpit.Plugins.Abstractions.UI;
 using Cockpit.Plugins.Abstractions.Vault;
 
@@ -17,27 +19,38 @@ internal sealed class BitwardenConnectPage : UserControl
 
     private readonly IPluginUiChannel _channel;
     private readonly ChannelVaultContext _context;
-    private readonly TextBox _token = new() { PasswordChar = '•', PlaceholderText = "0.…", MinWidth = 320 };
-    private readonly Button _test = new() { Content = "Test connection" };
+    private readonly TextBox _token = new() { PasswordChar = '•', PlaceholderText = "0.…", HorizontalAlignment = HorizontalAlignment.Stretch };
+    private readonly Button _test = new() { Content = "Test connection", VerticalAlignment = VerticalAlignment.Top };
     private readonly Button _connect = new() { IsVisible = false };
     private readonly Button _disconnect = new() { Content = "Disconnect", IsVisible = false };
     private readonly StackPanel _result = new() { Spacing = 6 };
     private readonly TextBlock _connected = _Text(string.Empty, 12.5);
+    private readonly ContentControl _cliPanel = new();
+    private readonly Func<Control>? _createManagedCli;
     private TestReply? _tested;
 
-    public BitwardenConnectPage(ICockpitUiHost host)
+    internal TextBox Token => _token;
+
+    // createManagedCli builds the host's Install / Update / Remove panel for bws; a scene leaves it out.
+    public BitwardenConnectPage(IPluginUiChannel channel, IPluginStorage storage, Func<Control>? createManagedCli)
     {
-        var channel = host.Channel;
         _channel = channel;
+        _createManagedCli = createManagedCli;
+        _cliPanel.Content = createManagedCli?.Invoke();
         _context = new ChannelVaultContext(channel);
         var allowWrites = new CheckBox
         {
             Content = "Allow agents to create and update items",
-            IsChecked = host.Storage.Get<bool>("allowAgentWrites"),
+            IsChecked = storage.Get<bool>("allowAgentWrites"),
         };
-        allowWrites.IsCheckedChanged += (_, _) => host.Storage.Set("allowAgentWrites", allowWrites.IsChecked == true);
+        allowWrites.IsCheckedChanged += (_, _) => storage.Set("allowAgentWrites", allowWrites.IsChecked == true);
+        // The button keeps its own width; a long token scrolls inside the field instead of pushing the button off.
+        var tokenRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8 };
+        tokenRow.Children.Add(_token);
+        Grid.SetColumn(_test, 1);
+        tokenRow.Children.Add(_test);
         _connect.Classes.Add("Accent");
-        _test.Click += async (_, _) => await _TestAsync();
+        _test.Click += async (_, _) => await TestAsync();
         _connect.Click += async (_, _) => await _ConnectAsync();
         _disconnect.Click += async (_, _) =>
         {
@@ -63,12 +76,13 @@ internal sealed class BitwardenConnectPage : UserControl
                 _Text("Lets your agents use secrets from one Bitwarden Secrets Manager project through Cockpit's vault. Agents get names; the value goes only into a process when it starts.", 12.5),
                 _Text("Use a separate project for agents. Create a project that holds only what agents may use, for example Agents, and move those secrets into it. Then create a machine account in Bitwarden that can read only that project. Never give it your other projects: whatever the token can read, an approved agent process can receive.", 11.5),
                 _Heading("1. MACHINE ACCOUNT"),
-                new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { _token, _test } },
+                tokenRow,
                 _Text("An access token of a machine account, created in Bitwarden Secrets Manager under Machine accounts › Access tokens. Stored encrypted with your other credentials (Options › Security); agents and the vault MCP can never read it. Needs the Secrets Manager CLI (bws), which Cockpit can install.", 11),
+                _cliPanel,
                 _Heading("2. WHICH PROJECT IT READS"),
                 _connected,
                 _result,
-                new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { _connect, _disconnect } },
+                new WrapPanel { ItemSpacing = 8, LineSpacing = 6, Children = { _connect, _disconnect } },
             },
         };
         _ = _RefreshAsync();
@@ -102,7 +116,7 @@ internal sealed class BitwardenConnectPage : UserControl
         _disconnect.IsEnabled = open;
     }
 
-    private async Task _TestAsync()
+    internal async Task TestAsync()
     {
         _test.IsEnabled = false;
         _result.Children.Clear();
@@ -183,7 +197,8 @@ internal sealed class BitwardenConnectPage : UserControl
         Child = new StackPanel { Spacing = 6, Children = { _Text(text, 12), below ?? new Panel() } },
     };
 
-    // A missing `bws` says what to install and where to get it; any other reason is shown as it is.
+    // A missing `bws` offers Cockpit's own checksum-verified install, then tests again; the CLI page stays as the manual route.
+    // Any other reason is shown as it is.
     private Border _Failure(string text, string? reason)
     {
         if (reason != "bws CLI missing")
@@ -191,15 +206,42 @@ internal sealed class BitwardenConnectPage : UserControl
             return _Notice(text, isError: true);
         }
 
-        var install = new Button { Content = "Open the Secrets Manager CLI page", HorizontalAlignment = HorizontalAlignment.Left };
-        install.Click += async (_, _) =>
+        var install = new Button { Content = "Install bws" };
+        install.Classes.Add("Accent");
+        var page = new Button { Content = "Open the Secrets Manager CLI page" };
+        var progress = _Text(string.Empty, 12);
+        progress.IsVisible = false;
+        install.Click += async (_, _) => await _InstallCliAsync(install, progress);
+        page.Click += async (_, _) =>
         {
             if (TopLevel.GetTopLevel(this)?.Launcher is { } launcher)
             {
                 await launcher.LaunchUriAsync(new Uri(InstallPage));
             }
         };
-        return _Notice($"{text} The Secrets Manager CLI (bws) must be installed on this machine.", isError: true, below: install);
+        var below = new StackPanel
+        {
+            Spacing = 6,
+            Children = { new WrapPanel { ItemSpacing = 8, LineSpacing = 6, Children = { install, page } }, progress },
+        };
+        return _Notice($"{text} Cockpit can install the Secrets Manager CLI (bws) for you, checked against the SHA-256 checksum Bitwarden publishes.", isError: true, below: below);
+    }
+
+    private async Task _InstallCliAsync(Button install, TextBlock progress)
+    {
+        install.IsEnabled = false;
+        progress.IsVisible = true;
+        progress.Text = "Installing bws and verifying its checksum…";
+        var result = await _CallAsync<ManagedCliInstallResult>(BitwardenChannel.InstallCli, null);
+        if (result is not { Success: true })
+        {
+            progress.Text = $"Could not install bws: {result?.Error ?? "no answer from the plugin"}";
+            install.IsEnabled = true;
+            return;
+        }
+
+        _cliPanel.Content = _createManagedCli?.Invoke();
+        await TestAsync();
     }
 
     // The page's view of the host's context, over the channel: the panel only needs the availability, its change event and Open Security.

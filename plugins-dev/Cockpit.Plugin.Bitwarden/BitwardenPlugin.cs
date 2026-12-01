@@ -38,6 +38,9 @@ public sealed class BitwardenPlugin : ICockpitPlugin
             await provider.DisconnectAsync(ct).ConfigureAwait(false);
             return _Reply(true);
         }));
+        // The host downloads into a staging folder, checks the published SHA-256 and only then moves bws into place.
+        _registrations.Add(host.Channel.Handle(BitwardenChannel.InstallCli, async (_, ct) =>
+            _Reply(await host.InstallManagedCliAsync(BitwardenManagedCli.CliName, ct).ConfigureAwait(false))));
         _registrations.Add(host.Channel.Handle(BitwardenChannel.OpenSecurity, (_, _) =>
         {
             provider.OpenEncryptionSettings();
