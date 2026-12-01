@@ -1,7 +1,7 @@
 {
   "id": "bitwarden",
   "name": "Bitwarden",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "entryAssembly": "Cockpit.Plugin.Bitwarden.dll",
   "entryType": "Cockpit.Plugin.Bitwarden.BitwardenPlugin",
   "uiAssembly": "Cockpit.Plugin.Bitwarden.UI.dll",
