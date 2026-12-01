@@ -24,6 +24,7 @@ internal static class TranscriptSnapshot
     {
         SubAgentRows = entry.HasSubAgentRows ? [.. entry.SubAgentRows.Select(Capture)] : null,
         ReplyAttachments = entry.ReplyAttachments.Count == 0 ? null : entry.ReplyAttachments,
+        Images = entry.Images is { Count: > 0 } images ? images : null,
         PermissionDecision = entry.PermissionDecision,
 
         // Written only when it is something: `Unknown` is the default every ordinary row carries, and a field on
@@ -101,6 +102,7 @@ internal static class TranscriptSnapshot
         {
             Id = record.Id,
             ReplyAttachments = record.ReplyAttachments ?? [],
+            Images = record.Images,
             ToolName = record.ToolName,
             InputJson = record.InputJson,
             ToolUseId = record.ToolUseId,
