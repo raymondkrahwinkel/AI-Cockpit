@@ -12,6 +12,8 @@ public sealed class WidgetInstanceStorage(IPluginStorage inner, string instanceI
 
     public void Set<T>(string key, T value) => inner.Set(_Scope(key), value);
 
+    public Task SetAsync<T>(string key, T value) => inner.SetAsync(_Scope(key), value);
+
     public void Remove(string key) => inner.Remove(_Scope(key));
 
     public void SetSecret(string key, string value) => inner.SetSecret(_Scope(key), value);

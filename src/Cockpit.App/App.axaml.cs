@@ -1387,10 +1387,10 @@ public partial class App : Application
         const string ownerId = "first-party-companion-tools";
         return new PluginStorage(
             store.LoadDataAsync(ownerId).GetAwaiter().GetResult(),
-            // AC-1343: fire-and-forget by contract (IPluginStorage.Set is void) — safe because
-            // PluginRegistrationStore.DisposeAsync drains it through CockpitConfigFileAccess.FlushAsync
-            // before the container releases the store on exit.
-            data => _ = store.SaveDataAsync(ownerId, data));
+            // AC-1343: Set is fire-and-forget — safe because PluginRegistrationStore.DisposeAsync drains it through
+            // CockpitConfigFileAccess.FlushAsync before the container releases the store on exit. AC-2444: the write
+            // is returned, so SetAsync can wait for it.
+            data => store.SaveDataAsync(ownerId, data));
     }
 
     // Restores and focuses the main window from the tray. A non-null window proves onboarding already ran, so this

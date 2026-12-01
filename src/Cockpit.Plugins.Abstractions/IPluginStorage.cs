@@ -18,12 +18,12 @@ public interface IPluginStorage
     /// Stores a value like <see cref="Set{T}"/>, and completes only once the host has saved it, so a plugin can hand the
     /// value to someone else knowing a restart will read the same one back. Faults when saving failed.
     /// </summary>
-    /// <remarks>Old hosts use this default, which saves the way <see cref="Set{T}"/> does without waiting (AC-2444).</remarks>
-    Task SetAsync<T>(string key, T value)
-    {
-        Set(key, value);
-        return Task.CompletedTask;
-    }
+    /// <remarks>
+    /// A storage that cannot confirm a save, such as a test double or an in-memory view, keeps this default: it throws
+    /// <see cref="NotSupportedException"/> before storing anything, rather than report a save that did not happen (AC-2444).
+    /// </remarks>
+    Task SetAsync<T>(string key, T value) =>
+        throw new NotSupportedException("This storage cannot confirm that a value was saved; use Set.");
 
     /// <summary>Removes a value that is no longer part of this plugin's settings.</summary>
     /// <remarks>Old hosts use this default no-op; a migration may leave its legacy value there on those hosts.</remarks>

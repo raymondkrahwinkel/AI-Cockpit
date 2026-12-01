@@ -52,11 +52,23 @@ public sealed class FileLoggerProvider : ILoggerProvider
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(queueCapacity);
         _path = path;
         _queueCapacity = queueCapacity;
-        _openStream = openStream ?? (() => new FileStream(path, FileMode.Append, FileAccess.Write, WriterShare));
+        _openStream = openStream ?? (() => _OpenAppend(path));
         _writer = new Thread(_WriteQueued) { IsBackground = true, Name = "cockpit-log-writer" };
         AppDomain.CurrentDomain.ProcessExit += _OnProcessExit;
         AppDomain.CurrentDomain.UnhandledException += _OnUnhandledException;
         _writer.Start();
+    }
+
+    // AC-2444: every generation is created owner-only, also the successor a rollover starts.
+    private static FileStream _OpenAppend(string path)
+    {
+        var options = new FileStreamOptions { Mode = FileMode.Append, Access = FileAccess.Write, Share = WriterShare };
+        if (!OperatingSystem.IsWindows())
+        {
+            options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        }
+
+        return new FileStream(path, options);
     }
 
     public ILogger CreateLogger(string categoryName) =>
@@ -313,9 +325,13 @@ public sealed class FileLoggerProvider : ILoggerProvider
                     _day = length > 0 ? File.GetLastWriteTime(_path).Date : DateTime.Today;
                 }
 
-                // AC-2444: the filtered log rolls over once a day, so it and its .1 hold at least the last 24 hours.
-                // ponytail: the size cap still rolls over within a day; a day's connection lines stay far below it.
-                if (length >= MaxSizeBytes || (_categories is not null && DateTime.Today > _day))
+                // AC-2444: the filtered log rolls over once a day, and never over a .1 whose last line is younger than
+                // 24 hours, so it and its .1 hold at least the last 24 hours.
+                // ponytail: until the .1 has aged, the live file grows past the size cap; at most two days of connection lines.
+                if (_categories is null
+                        ? length >= MaxSizeBytes
+                        : (length >= MaxSizeBytes || DateTime.Today > _day)
+                            && File.GetLastWriteTimeUtc(RolloverPathFor(_path)) <= DateTime.UtcNow.AddHours(-24))
                 {
                     _day = DateTime.Today;
                     stream.Dispose();

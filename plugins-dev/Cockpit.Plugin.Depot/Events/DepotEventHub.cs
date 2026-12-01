@@ -126,6 +126,10 @@ internal sealed class SignalRDepotEventHub : IDepotEventHub
         {
             // AC-2444: not saved yet; this beat keeps the cockpit present without it, a later one carries it.
         }
+        catch (NotSupportedException)
+        {
+            // AC-2444: this host's storage cannot confirm a save, so no id is handed out; the cockpit stays present.
+        }
 
         await _connection.InvokeAsync("Heartbeat", new
         {

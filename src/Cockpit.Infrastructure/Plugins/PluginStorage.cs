@@ -15,6 +15,8 @@ public sealed class PluginStorage : IPluginStorage
     private readonly Dictionary<string, string> _values;
     private readonly Func<IReadOnlyDictionary<string, string>, Task> _persist;
     private readonly Action<string>? _declareSecret;
+    // AC-2444: only a persist that returns its write can confirm a save; SetAsync refuses the others before storing.
+    private readonly bool _confirmsSave;
 
     public PluginStorage(
         IReadOnlyDictionary<string, string> seed,
@@ -26,6 +28,7 @@ public sealed class PluginStorage : IPluginStorage
             return Task.CompletedTask;
         }, declareSecret)
     {
+        _confirmsSave = false;
     }
 
     // AC-2444: a persist that returns the write, so SetAsync can wait for it; Set still does not.
@@ -37,6 +40,7 @@ public sealed class PluginStorage : IPluginStorage
         _values = new Dictionary<string, string>(seed);
         _persist = persist;
         _declareSecret = declareSecret;
+        _confirmsSave = true;
     }
 
     // A loaded plugin's storage, seeded from its saved slice and written back through `store`. AC-1392: moved from App,
@@ -84,9 +88,13 @@ public sealed class PluginStorage : IPluginStorage
         return string.IsNullOrWhiteSpace(json) ? default : JsonSerializer.Deserialize<T>(json);
     }
 
-    public void Set<T>(string key, T value) => _ = SetAsync(key, value);
+    public void Set<T>(string key, T value) => _ = _Store(key, value);
 
-    public Task SetAsync<T>(string key, T value)
+    public Task SetAsync<T>(string key, T value) => _confirmsSave
+        ? _Store(key, value)
+        : throw new NotSupportedException("This plugin storage cannot confirm that a value was saved; use Set.");
+
+    private Task _Store<T>(string key, T value)
     {
         Dictionary<string, string> snapshot;
         lock (_lock)
