@@ -25,12 +25,12 @@ namespace Cockpit.Plugin.Depot.Tests;
 public sealed class DepotSignalRTests
 {
     // D: a grant-scoped empty device list after sign-in is not a revocation of the saved phone key, and the heartbeat
-    // Depot carries a phone's link over by names the same installation on every hub, before and after (AC-2444).
+    // Depot carries a phone's link over by names only a saved installation, the same one after a restart (AC-2444).
     [Fact]
     [Trait("Category", "D")]
     public async Task Authorized_relay_recovers_after_sign_in_without_losing_the_phone_key()
     {
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var builder = WebApplication.CreateSlimBuilder();
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Logging.ClearProviders();
@@ -112,17 +112,35 @@ public sealed class DepotSignalRTests
         Assert.True(keys.TryGetCockpitKey(registration.Id, out var restoredKey));
         using (restoredKey) Assert.Equal(publicKey, MobileKeyStore.PublicKey(restoredKey!));
 
-        foreach (var _ in new[] { "before", "after" })
+        // The id is withheld while its write is held, then sent, and a restart over what was saved names the same one.
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        IReadOnlyDictionary<string, string> saved = new Dictionary<string, string>();
+        var installation = DepotInstallation.IdAsync(new PluginStorage(saved, async data =>
         {
-            await using var cockpitHub = new SignalRDepotEventHub(registration, "user", DepotInstallation.Id(storage),
+            await held.Task;
+            saved = new Dictionary<string, string>(data);
+        }), null);
+        foreach (var step in new[] { "held", "saved", "restarted" })
+        {
+            if (step == "saved")
+            {
+                held.SetResult();
+            }
+            else if (step == "restarted")
+            {
+                installation = DepotInstallation.IdAsync(new PluginStorage(saved, _ => Task.CompletedTask), null);
+            }
+
+            await using var cockpitHub = new SignalRDepotEventHub(registration, "user", installation,
                 () => host.CreateAuthorizedHandler(registration.McpServerName), _ => { }, () => Task.CompletedTask, _ => Task.CompletedTask);
             await cockpitHub.StartAsync(deadline.Token);
             await cockpitHub.HeartbeatAsync(deadline.Token);
         }
 
-        Assert.Equal(2, presence.Installations.Count);
-        Assert.False(string.IsNullOrEmpty(presence.Installations[0]));
-        Assert.Equal(presence.Installations[0], presence.Installations[1]);
+        Assert.Equal(3, presence.Installations.Count);
+        Assert.Null(presence.Installations[0]);
+        Assert.False(string.IsNullOrEmpty(presence.Installations[1]));
+        Assert.Equal(presence.Installations[1], presence.Installations[2]);
         await connection.StopAsync(deadline.Token);
     }
 

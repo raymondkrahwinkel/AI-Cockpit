@@ -237,7 +237,7 @@ public sealed class DepotPlugin : ICockpitPlugin, IPluginMcpProvider, IFirstStar
             return JsonSerializer.SerializeToElement(await noteLinks.ResolveAsync(request, cancellationToken).ConfigureAwait(false), DepotChannel.Json);
         }));
 
-        var installationId = Cockpit.Plugin.Depot.Events.DepotInstallation.Id(host.Storage);
+        var installationId = Cockpit.Plugin.Depot.Events.DepotInstallation.IdAsync(host.Storage, _logger);
         _events = new Events.DepotEvents(
             () => settings.Connections,
             connection => host.CreateAuthorizedHandler(connection.McpServerName),

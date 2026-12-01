@@ -13,12 +13,25 @@ public sealed class PluginStorage : IPluginStorage
 {
     private readonly Lock _lock = new();
     private readonly Dictionary<string, string> _values;
-    private readonly Action<IReadOnlyDictionary<string, string>> _persist;
+    private readonly Func<IReadOnlyDictionary<string, string>, Task> _persist;
     private readonly Action<string>? _declareSecret;
 
     public PluginStorage(
         IReadOnlyDictionary<string, string> seed,
         Action<IReadOnlyDictionary<string, string>> persist,
+        Action<string>? declareSecret = null)
+        : this(seed, data =>
+        {
+            persist(data);
+            return Task.CompletedTask;
+        }, declareSecret)
+    {
+    }
+
+    // AC-2444: a persist that returns the write, so SetAsync can wait for it; Set still does not.
+    public PluginStorage(
+        IReadOnlyDictionary<string, string> seed,
+        Func<IReadOnlyDictionary<string, string>, Task> persist,
         Action<string>? declareSecret = null)
     {
         _values = new Dictionary<string, string>(seed);
@@ -35,7 +48,7 @@ public sealed class PluginStorage : IPluginStorage
         return new PluginStorage(
             seed,
             // AC-1343: fire-and-forget by contract (IPluginStorage.Set is void); the store drains this at exit.
-            data => _ = store.SaveDataAsync(discovered.FolderId, data),
+            data => store.SaveDataAsync(discovered.FolderId, data),
             // A key a plugin calls SetSecret on is remembered for the next start too: the name is what tells the
             // host to decrypt that field on the way in, and it would otherwise only be known while the plugin that
             // wrote it happened to be running.
@@ -71,7 +84,9 @@ public sealed class PluginStorage : IPluginStorage
         return string.IsNullOrWhiteSpace(json) ? default : JsonSerializer.Deserialize<T>(json);
     }
 
-    public void Set<T>(string key, T value)
+    public void Set<T>(string key, T value) => _ = SetAsync(key, value);
+
+    public Task SetAsync<T>(string key, T value)
     {
         Dictionary<string, string> snapshot;
         lock (_lock)
@@ -80,7 +95,7 @@ public sealed class PluginStorage : IPluginStorage
             snapshot = new Dictionary<string, string>(_values);
         }
 
-        _persist(snapshot);
+        return _persist(snapshot);
     }
 
     public void Remove(string key)
@@ -96,7 +111,7 @@ public sealed class PluginStorage : IPluginStorage
 
         if (snapshot is not null)
         {
-            _persist(snapshot);
+            _ = _persist(snapshot);
         }
     }
 

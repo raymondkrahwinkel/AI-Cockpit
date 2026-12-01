@@ -3,6 +3,7 @@ using Cockpit.Plugin.Depot.Contracts;
 using Cockpit.Plugin.Depot.Model;
 using Cockpit.Plugins.Abstractions;
 using Microsoft.AspNetCore.SignalR.Client;
+using Microsoft.Extensions.Logging;
 
 namespace Cockpit.Plugin.Depot.Events;
 
@@ -41,28 +42,43 @@ internal static class DepotEventReconnect
 }
 
 // AC-2444: Depot ties a phone's link to the cockpit's grant, and a new sign-in makes a new grant. This id stays the same
-// across sign-ins and restarts, so Depot can carry the link from the old grant to the new one.
+// across sign-ins and restarts, so Depot can carry the link from the old grant to the new one. A new id is handed out only
+// once it is saved: an id a restart would not read back would point Depot at an installation that no longer exists.
 internal static class DepotInstallation
 {
     private const string Key = "installationId";
+    private static readonly TimeSpan[] Retry = [TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(30)];
 
-    public static string Id(IPluginStorage storage)
+    public static async Task<string> IdAsync(IPluginStorage storage, ILogger? logger)
     {
-        if (storage.Get<string>(Key) is { Length: > 0 } id)
+        if (storage.Get<string>(Key) is { Length: > 0 } saved)
         {
-            return id;
+            return saved;
         }
 
-        id = Guid.NewGuid().ToString("N");
-        storage.Set(Key, id);
-        return id;
+        var id = Guid.NewGuid().ToString("N");
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                await storage.SetAsync(Key, id).ConfigureAwait(false);
+                return id;
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException)
+            {
+                logger?.LogWarning(exception, "Depot: saving the installation id failed; trying again.");
+            }
+
+            await Task.Delay(Retry[Math.Min(attempt, Retry.Length - 1)]).ConfigureAwait(false);
+        }
     }
 }
 
 internal sealed class SignalRDepotEventHub : IDepotEventHub
 {
     private readonly HubConnection _connection;
-    private readonly string _installationId;
+    private readonly Task<string> _installationId;
+    private static readonly TimeSpan SavedWait = TimeSpan.FromSeconds(5);
     private static readonly Lazy<string?> PluginVersion = new(_PluginVersion);
 
     public bool IsConnected => _connection.State == HubConnectionState.Connected;
@@ -70,7 +86,7 @@ internal sealed class SignalRDepotEventHub : IDepotEventHub
     public SignalRDepotEventHub(
         DepotConnectionRegistration connection,
         string userId,
-        string installationId,
+        Task<string> installationId,
         Func<HttpMessageHandler> handler,
         Action<DepotEvent> onEvent,
         Func<Task> onReconnected,
@@ -99,14 +115,26 @@ internal sealed class SignalRDepotEventHub : IDepotEventHub
     public Task SubscribeAsync(string topic, CancellationToken cancellationToken) =>
         _connection.InvokeAsync("Subscribe", topic, cancellationToken);
 
-    public Task HeartbeatAsync(CancellationToken cancellationToken) =>
-        _connection.InvokeAsync("Heartbeat", new
+    public async Task HeartbeatAsync(CancellationToken cancellationToken)
+    {
+        string? installationId = null;
+        try
+        {
+            installationId = await _installationId.WaitAsync(SavedWait, cancellationToken).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            // AC-2444: not saved yet; this beat keeps the cockpit present without it, a later one carries it.
+        }
+
+        await _connection.InvokeAsync("Heartbeat", new
         {
             machineName = Environment.MachineName,
             cockpitVersion = System.Reflection.Assembly.GetEntryAssembly()?.GetName().Version?.ToString(3),
             pluginVersion = PluginVersion.Value,
-            installationId = _installationId,
-        }, cancellationToken);
+            installationId,
+        }, cancellationToken).ConfigureAwait(false);
+    }
 
     private static string? _PluginVersion()
     {

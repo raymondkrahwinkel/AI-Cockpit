@@ -34,6 +34,8 @@ public sealed class FileLoggerProvider : ILoggerProvider
     private bool _crashing;
     private long _crashDeadline;
     private bool _prepared;
+    // Writer thread only: the day the filtered log's current file began.
+    private DateTime _day = DateTime.Today;
 
     public FileLoggerProvider(string path) : this(path, (Func<Stream>?)null)
     {
@@ -293,16 +295,29 @@ public sealed class FileLoggerProvider : ILoggerProvider
                             using var previousWriter = new FileStream(_path, FileMode.Open, FileAccess.Write, WriterShare);
                         }
 
-                        CredentialFileHousekeeping.PrepareLogFile(_path);
+                        if (_categories is null)
+                        {
+                            CredentialFileHousekeeping.PrepareLogFile(_path);
+                        }
+                        else if (!File.Exists(_path))
+                        {
+                            // AC-2444: a restart appends; only the day rolls this log over, below.
+                            CockpitConfigPath.WriteAllTextPrivate(_path, string.Empty);
+                        }
+
                         _prepared = true;
                     }
 
                     stream = _openStream();
                     length = stream.Length;
+                    _day = length > 0 ? File.GetLastWriteTime(_path).Date : DateTime.Today;
                 }
 
-                if (length >= MaxSizeBytes)
+                // AC-2444: the filtered log rolls over once a day, so it and its .1 hold at least the last 24 hours.
+                // ponytail: the size cap still rolls over within a day; a day's connection lines stay far below it.
+                if (length >= MaxSizeBytes || (_categories is not null && DateTime.Today > _day))
                 {
+                    _day = DateTime.Today;
                     stream.Dispose();
                     stream = null;
                     try

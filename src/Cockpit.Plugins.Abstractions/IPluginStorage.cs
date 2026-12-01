@@ -14,6 +14,17 @@ public interface IPluginStorage
 
     void Set<T>(string key, T value);
 
+    /// <summary>
+    /// Stores a value like <see cref="Set{T}"/>, and completes only once the host has saved it, so a plugin can hand the
+    /// value to someone else knowing a restart will read the same one back. Faults when saving failed.
+    /// </summary>
+    /// <remarks>Old hosts use this default, which saves the way <see cref="Set{T}"/> does without waiting (AC-2444).</remarks>
+    Task SetAsync<T>(string key, T value)
+    {
+        Set(key, value);
+        return Task.CompletedTask;
+    }
+
     /// <summary>Removes a value that is no longer part of this plugin's settings.</summary>
     /// <remarks>Old hosts use this default no-op; a migration may leave its legacy value there on those hosts.</remarks>
     void Remove(string key)

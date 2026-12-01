@@ -1914,6 +1914,7 @@ public interface IPluginStorage
 {
     T? Get<T>(string key);
     void Set<T>(string key, T value);
+    Task SetAsync<T>(string key, T value);      // default: Set(key, value), completed
 
     void SetSecret(string key, string value);   // default: Set(key, value)
     string? GetSecret(string key);              // default: Get<string>(key)
@@ -1929,6 +1930,14 @@ Serializes and persists `value` under `key`. Works for primitives and your own D
 ```csharp
 host.Storage.Set("repo", "owner/name");
 host.Storage.Set("options", new MyOptions { Token = "…", Filter = "open" });
+```
+
+### `Task SetAsync<T>(string key, T value)` {#task-setasynctstring-key-t-value}
+SDK 3.113.0 and host 0.192.0. Stores the value like `Set`, but completes only once the host has saved it, and faults
+when saving failed. Use it for a value you hand to someone else, such as an id a server remembers, so a restart reads
+back the same one. `Set` stays fire-and-forget.
+```csharp
+await host.Storage.SetAsync("installationId", id);
 ```
 
 ### `void SetSecret(string key, string value)` / `string? GetSecret(string key)` {#void-setsecretstring-key-string-value--string-getsecretstring-key}
