@@ -93,6 +93,11 @@ internal sealed class SwarmAssistantRelay : BackgroundService, ISwarmAssistantRe
                         channel.CanRead(message.Inbox!, Outbox) ? Send() : null);
                     if (send is null)
                     {
+                        if (message.Inbox is { ForWorkspaceManager: true })
+                        {
+                            throw new InvalidOperationException("The effective workspace manager changed before relay.");
+                        }
+
                         return;
                     }
 

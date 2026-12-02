@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using Cockpit.Core.Abstractions.Agents;
+using Cockpit.Core.Abstractions.Notifications;
 using Cockpit.Core.Abstractions.Sessions;
 using Cockpit.Core.Assistant;
 using Cockpit.Core.Workspaces;
@@ -196,6 +197,52 @@ public sealed class AgentsMcpToolsTests : IDisposable
         McpRequestContext.Set(worker.PaneId);
         Assert.Equal(AssistantIdentity.PaneId, _Json(await tools.ListAgentsAsync())["managerPaneId"]!.GetValue<string>());
         Assert.True(_Json(await tools.NotifyAsync(AssistantIdentity.PaneId, "heads-up", "manager left"))["ok"]!.GetValue<bool>());
+
+        zyra.PlacedWorkspaceId.Returns(desk.Id);
+        var thirdDesk = Workspace.Create("Third desk", WorkspaceType.Sessions) with { ManagerPaneId = "third-manager" };
+        var thirdManager = Pane("third-manager", thirdDesk.Id);
+        var thirdWorker = Pane("third-worker", thirdDesk.Id);
+        var monitorDesks = new StoreSessionDesks(
+            desks.Workspaces.WithWorkspace(thirdDesk),
+            Substitute.For<Cockpit.Core.Abstractions.Workspaces.IWorkspaceSettingsStore>(), sessions);
+        var monitorChannel = new WorkspaceAgentChannel(monitorDesks, sessions);
+        var services = Substitute.For<IServiceProvider>();
+        services.GetService(typeof(WorkspaceAgentChannel)).Returns(monitorChannel);
+        var monitorInbox = new AgentMessageInbox(services: services);
+        var settings = Substitute.For<INotificationSettingsStore>();
+        settings.LoadAsync(Arg.Any<CancellationToken>()).Returns(new Cockpit.Core.Notifications.NotificationSettings());
+        using var watch = new SessionWatcher(monitorInbox);
+        using var monitor = new SessionMonitor(monitorInbox, settings, watch, NullLogger<SessionMonitor>.Instance)
+        {
+            Watching = () => [worker, thirdWorker, otherWorker],
+            Tail = pane => Task.FromResult<IReadOnlyList<string>>([$"tail of {pane.PaneId}"]),
+        };
+        worker.ReadWakeStateAsync().Returns(new SessionWakeState(false, SessionStatus.Failed, false));
+        thirdWorker.ReadWakeStateAsync().Returns(new SessionWakeState(false, SessionStatus.Failed, false));
+        otherWorker.ReadWakeStateAsync().Returns(new SessionWakeState(false, SessionStatus.Failed, false));
+        await monitor.RunOnceAsync();
+
+        var defaultReport = Assert.Single(monitorInbox.Drain(AssistantIdentity.PaneId, 25).Messages).Body;
+        Assert.Contains("tail of other-worker", defaultReport);
+        Assert.DoesNotContain("tail of worker", defaultReport);
+        Assert.DoesNotContain("tail of third-worker", defaultReport);
+        var thirdReport = Assert.Single(monitorInbox.Drain(thirdManager.PaneId, 25).Messages).Body;
+        Assert.Contains("tail of third-worker", thirdReport);
+        Assert.DoesNotContain("tail of worker", thirdReport);
+        Assert.DoesNotContain("tail of other-worker", thirdReport);
+
+        var attempted = Assert.Single(monitorInbox.TakeForDelivery(zyra.PaneId, 25).Messages);
+        monitorInbox.Forget(zyra.PaneId);
+        monitorInbox.ReturnUndelivered(zyra.PaneId, [attempted.Id]);
+        zyra.PlacedWorkspaceId.Returns(otherDesk.Id);
+        Assert.Empty(monitorInbox.Drain(zyra.PaneId, 25).Messages);
+        var reassigned = Assert.Single(monitorInbox.Drain(AssistantIdentity.PaneId, 25).Messages);
+        Assert.Equal(attempted.Id, reassigned.Id);
+        var reassignedReport = reassigned.Body;
+        Assert.Contains("tail of worker", reassignedReport);
+        Assert.DoesNotContain("tail of third-worker", reassignedReport);
+        Assert.DoesNotContain("tail of other-worker", reassignedReport);
+        Assert.Empty(monitorInbox.Drain(AssistantIdentity.PaneId, 25).Messages);
     }
 
     // ---- content bounds and sanitising: the body is text that ends up in another agent's context ----

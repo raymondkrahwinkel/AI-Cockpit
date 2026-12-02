@@ -7,6 +7,7 @@ using Cockpit.Core.Projects;
 using Cockpit.Core.Sessions;
 using Cockpit.Core.Workspaces;
 using Cockpit.Core.Worktrees;
+using Cockpit.Infrastructure.Agents;
 using Cockpit.Infrastructure.Sessions.Tty;
 
 namespace Cockpit.Infrastructure.Sessions;
@@ -135,11 +136,13 @@ public sealed class SessionLauncher(
             }
 
             var brainInstruction = await composer.BrainInstructionAsync(request).ConfigureAwait(false);
+            var brain = await composer.BrainAsync(request).ConfigureAwait(false);
+            var manager = new WorkspaceAgentChannel(desks, registry).Manager(hosted.PlacedWorkspaceId ?? request.WorkspaceId);
             var instructed = request with
             {
                 LaunchOptions = SessionStartComposer.WithWorktreeConfinement(
                     SessionStartComposer.WithInstructions(request.LaunchOptions, request.SystemPrompt, request.ProjectJobId is not null, brainInstruction,
-                        await composer.BrainAsync(request).ConfigureAwait(false)),
+                        brain, manager),
                     admitted.WorktreeBranch is not null),
             };
             if (request.StartingPluginId is { } startingPluginId && request.PluginOwnedMcpNames is { } ownedNames)

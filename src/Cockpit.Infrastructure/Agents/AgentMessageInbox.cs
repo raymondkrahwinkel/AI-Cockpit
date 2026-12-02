@@ -16,6 +16,7 @@ internal sealed class AgentMessageInbox : IAgentMessageInbox, ISingletonService
     // AC-1013: cap on one pane's waiting messages, so a recipient that never reads bounds host memory and the
     // duplicate scan. Past the cap the sender is told, rather than the oldest message being silently dropped.
     internal const int MaxWaitingPerPane = 500;
+    private const string ManagerQueuePrefix = "workspace-manager:";
 
     // AC-1322: what a message carries once it falls back from the controller's queue to the local assistant.
     internal const string FellBackFromController =
@@ -37,6 +38,15 @@ internal sealed class AgentMessageInbox : IAgentMessageInbox, ISingletonService
     // app-side implementation depends on `CockpitViewModel`, which already depends on this class, so a
     // constructor-time dependency here would close a cycle.
     private readonly IServiceProvider? _services;
+
+    internal static AgentMessageDelivery DeliverHostReport(IAgentMessageInbox inbox, string from, string kind, string body,
+        string? workspaceId, string? subjectPaneId = null) =>
+        workspaceId is not null && inbox is AgentMessageInbox store
+            ? store._Deliver(null, from, ManagerQueuePrefix + workspaceId, kind, body, null, null, false, subjectPaneId, workspaceId, forManager: true)
+            : inbox.Deliver(from, AssistantIdentity.PaneId, kind, body, subjectPaneId: subjectPaneId);
+
+    internal bool UsesAssistant(string workspaceId) =>
+        _services?.GetService<WorkspaceAgentChannel>()?.Manager(workspaceId) == AssistantIdentity.PaneId;
 
     // AC-1327 point 3: the controller last seen holding the line, remembered so the handover notice below can say
     // who and since when — `Current` is already null by the time `Changed` fires for the drop.
@@ -172,7 +182,7 @@ internal sealed class AgentMessageInbox : IAgentMessageInbox, ISingletonService
             ? _Deliver(null, fromPaneId, toPaneId, kind, body, senderProfile, senderProjectId, profileWide, subjectPaneId, workspaceId)
             : _presence.WithHolder(holder => _Deliver(holder, fromPaneId, toPaneId, kind, body, senderProfile, senderProjectId, profileWide, subjectPaneId, workspaceId));
 
-    private AgentMessageDelivery _Deliver(ActiveController? holder, string fromPaneId, string toPaneId, string kind, string body, string? senderProfile, string? senderProjectId, bool profileWide, string? subjectPaneId, string? workspaceId)
+    private AgentMessageDelivery _Deliver(ActiveController? holder, string fromPaneId, string toPaneId, string kind, string body, string? senderProfile, string? senderProjectId, bool profileWide, string? subjectPaneId, string? workspaceId, bool forManager = false)
     {
         if (toPaneId is AssistantIdentity.PaneId or AssistantIdentity.ControllerInboxPaneId
             && _services?.GetService<Cockpit.Core.Swarm.ISwarmLeadership>() is { IsActive: true, IsSelf: false })
@@ -180,13 +190,17 @@ internal sealed class AgentMessageInbox : IAgentMessageInbox, ISingletonService
         lock (_lock)
         {
             // AC-1405: first, so mail queued for a holder no longer live neither dedups nor crowds out mail for the next.
-            if (_presence is not null)
+            if (_presence is not null && !forManager)
             {
                 _FoldStaleControllerMailUnlocked(holder);
             }
 
             _inboxes.TryGetValue(toPaneId, out var waiting);
             _inFlight.TryGetValue(toPaneId, out var inFlight);
+            if (forManager)
+            {
+                inFlight = _inFlight.Values.SelectMany(messages => messages).Where(message => message.ToPaneId == toPaneId).ToList();
+            }
 
             // AC-1013: dedup is on content, not a sender-chosen id (a resend has no id to repeat). Only unread
             // messages count — read ones aren't duplicates and can be said again — and in-flight ones count too,
@@ -225,12 +239,12 @@ internal sealed class AgentMessageInbox : IAgentMessageInbox, ISingletonService
                 string.Equals(toPaneId, AssistantIdentity.ControllerInboxPaneId, StringComparison.Ordinal) ? _StampOf(holder) : null,
                 profileWide,
                 subjectPaneId,
-                workspaceId);
+                workspaceId) { ForWorkspaceManager = forManager };
             waiting.Add(delivered);
 
             // AC-1327 reviewbevinding 2, AC-1405: the controller can drop away or change between AgentsMcpTools reading it
             // and this delivery landing; folding here, with the holder held still, sends such mail to the local assistant.
-            if (_presence is not null)
+            if (_presence is not null && !forManager)
             {
                 _FoldStaleControllerMailUnlocked(holder);
             }
@@ -285,17 +299,21 @@ internal sealed class AgentMessageInbox : IAgentMessageInbox, ISingletonService
 
     public AgentInboxBatch Drain(string paneId, int limit, Func<AgentMessage, bool>? mayRead = null)
     {
+        var managed = _ManagedQueues(paneId);
         lock (_lock)
         {
-            return _TakeWaiting(paneId, limit, mayRead);
+            var batch = _TakeWaiting(paneId, limit, mayRead, managed);
+            return _AddressBatch(batch, paneId);
         }
     }
 
     public AgentMessage? PeekOldest(string paneId, Func<AgentMessage, bool>? mayRead = null)
     {
+        var managed = _ManagedQueues(paneId);
         lock (_lock)
         {
-            return _inboxes.TryGetValue(paneId, out var waiting) ? waiting.FirstOrDefault(mayRead ?? (_ => true)) : null;
+            var message = _WaitingFor(paneId, managed).FirstOrDefault(mayRead ?? (_ => true));
+            return message is null ? null : _Address(message, paneId);
         }
     }
 
@@ -324,9 +342,10 @@ internal sealed class AgentMessageInbox : IAgentMessageInbox, ISingletonService
 
     public AgentInboxBatch TakeForDelivery(string paneId, int limit, Func<AgentMessage, bool>? mayRead = null)
     {
+        var managed = _ManagedQueues(paneId);
         lock (_lock)
         {
-            var batch = _TakeWaiting(paneId, limit, mayRead);
+            var batch = _TakeWaiting(paneId, limit, mayRead, managed);
             if (batch.Messages.Count == 0)
             {
                 return batch;
@@ -339,32 +358,56 @@ internal sealed class AgentMessageInbox : IAgentMessageInbox, ISingletonService
             }
 
             held.AddRange(batch.Messages);
-            return batch;
+            return _AddressBatch(batch, paneId);
         }
     }
 
-    private AgentInboxBatch _TakeWaiting(string paneId, int limit, Func<AgentMessage, bool>? mayRead)
+    private AgentInboxBatch _TakeWaiting(string paneId, int limit, Func<AgentMessage, bool>? mayRead, string[] managed)
     {
-        if (!_inboxes.TryGetValue(paneId, out var waiting))
-        {
-            return new AgentInboxBatch([], 0);
-        }
-
-        var readable = mayRead is null ? waiting : waiting.Where(mayRead).ToList();
+        var readable = _WaitingFor(paneId, managed).Where(mayRead ?? (_ => true)).ToList();
         var batch = readable.Take(limit).ToArray();
         var remaining = readable.Count - batch.Length;
         foreach (var message in batch)
         {
+            var waiting = _inboxes[message.ToPaneId];
             waiting.Remove(message);
-        }
-
-        if (waiting.Count == 0)
-        {
-            _inboxes.Remove(paneId);
+            if (waiting.Count == 0)
+            {
+                _inboxes.Remove(message.ToPaneId);
+            }
         }
 
         return new AgentInboxBatch(batch, remaining);
     }
+
+    private string[] _ManagedQueues(string paneId)
+    {
+        var target = _services?.GetService<Cockpit.Core.Swarm.ISwarmLeadership>() is { IsActive: true, IsSelf: false }
+            ? Swarm.SwarmAssistantRelay.Outbox : AssistantIdentity.PaneId;
+        if (paneId == Swarm.SwarmAssistantRelay.Outbox && target == paneId)
+        {
+            paneId = AssistantIdentity.PaneId;
+        }
+        else if (paneId == AssistantIdentity.PaneId && target != paneId)
+        {
+            return [];
+        }
+
+        return _services?.GetService<WorkspaceAgentChannel>()?.ManagedWorkspaces(paneId) ?? [];
+    }
+
+    private IEnumerable<AgentMessage> _WaitingFor(string paneId, string[] managed)
+    {
+        var own = (_inboxes.GetValueOrDefault(paneId) ?? []).Where(message => !message.ForWorkspaceManager);
+        var reports = managed.SelectMany(workspace => _inboxes.GetValueOrDefault(ManagerQueuePrefix + workspace) ?? []);
+        return own.Concat(reports);
+    }
+
+    private static AgentInboxBatch _AddressBatch(AgentInboxBatch batch, string paneId) =>
+        batch with { Messages = batch.Messages.Select(message => _Address(message, paneId)).ToArray() };
+
+    private static AgentMessage _Address(AgentMessage message, string paneId) =>
+        message.ForWorkspaceManager ? message with { ToPaneId = paneId } : message;
 
     public void ConfirmDelivered(string paneId, IReadOnlyList<string> messageIds)
     {
@@ -384,16 +427,21 @@ internal sealed class AgentMessageInbox : IAgentMessageInbox, ISingletonService
                 return;
             }
 
-            if (!_inboxes.TryGetValue(paneId, out var waiting))
+            _ReturnWaiting(returning);
+        }
+    }
+
+    private void _ReturnWaiting(IEnumerable<AgentMessage> returning)
+    {
+        foreach (var group in returning.GroupBy(message => message.ToPaneId, StringComparer.Ordinal))
+        {
+            if (!_inboxes.TryGetValue(group.Key, out var waiting))
             {
                 waiting = [];
-                _inboxes[paneId] = waiting;
+                _inboxes[group.Key] = waiting;
             }
 
-            // At the front, in their original order: these are older than anything that arrived while they were in
-            // flight, and InsertRange keeps them in the order TakeForDelivery handed them over in. Appending would
-            // reorder the recipient's mail as a side effect of a send having failed.
-            waiting.InsertRange(0, returning);
+            waiting.InsertRange(0, group);
         }
     }
 
@@ -452,9 +500,15 @@ internal sealed class AgentMessageInbox : IAgentMessageInbox, ISingletonService
         {
             _inboxes.Remove(paneId);
 
-            // AC-1013: in-flight goes with it — its turn ended, so leaving it held would let a
-            // ReturnUndelivered rebuild an inbox under a pane id no session answers to any more.
-            _inFlight.Remove(paneId);
+            // A manager delivery still needs its result so a failed send can return to the workspace.
+            if (_inFlight.TryGetValue(paneId, out var held))
+            {
+                held.RemoveAll(message => !message.ForWorkspaceManager);
+                if (held.Count == 0)
+                {
+                    _inFlight.Remove(paneId);
+                }
+            }
         }
     }
 
