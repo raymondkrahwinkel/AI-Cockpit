@@ -44,13 +44,13 @@ public sealed class McpInboxPiggybackTests : IDisposable
     /// else's invariant to change. This asserts the boundary that does not depend on it.
     /// </summary>
     [Fact]
-    public void Attach_ForThePairedController_CarriesNothing_EvenWithMailSittingInItsInbox()
+    public async Task Attach_ForThePairedController_CarriesNothing_EvenWithMailSittingInItsInbox()
     {
         McpRequestContext.Set(NodeCallerIdentity.PaneId);
         _inbox.Deliver("pane-b", NodeCallerIdentity.PaneId, "heads-up", "post for the controller");
         var result = _Result();
 
-        var after = McpInboxPiggyback.Attach(result, _Delivery(), NullLogger.Instance);
+        var after = await McpInboxPiggyback.AttachAsync(result, _Delivery(), NullLogger.Instance);
 
         Assert.Same(result, after);
         Assert.Single(after.Content);
@@ -63,12 +63,12 @@ public sealed class McpInboxPiggybackTests : IDisposable
     /// the one failure the whole piggyback path is built to avoid.
     /// </summary>
     [Fact]
-    public void Attach_ForThePairedController_LeavesThatMailWaiting_RatherThanEatingIt()
+    public async Task Attach_ForThePairedController_LeavesThatMailWaiting_RatherThanEatingIt()
     {
         McpRequestContext.Set(NodeCallerIdentity.PaneId);
         _inbox.Deliver("pane-b", NodeCallerIdentity.PaneId, "heads-up", "post for the controller");
 
-        McpInboxPiggyback.Attach(_Result(), _Delivery(), NullLogger.Instance);
+        await McpInboxPiggyback.AttachAsync(_Result(), _Delivery(), NullLogger.Instance);
 
         var waiting = Assert.Single(_inbox.Drain(NodeCallerIdentity.PaneId, int.MaxValue).Messages);
         Assert.Equal("post for the controller", waiting.Body);

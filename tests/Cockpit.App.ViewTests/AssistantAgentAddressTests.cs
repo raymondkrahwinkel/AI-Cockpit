@@ -103,7 +103,7 @@ public sealed class AssistantAgentAddressTests : IDisposable
 
         // The assistant's side: its very next cockpit tool call, whatever it was for, comes back carrying the mail.
         McpRequestContext.Set(AssistantIdentity.PaneId);
-        var result = McpInboxPiggyback.Attach(
+        var result = await McpInboxPiggyback.AttachAsync(
             new CallToolResult { Content = [new TextContentBlock { Text = "the tool's own answer" }] },
             new AgentTurnInboxDelivery(inbox, coordinator),
             NullLogger.Instance);

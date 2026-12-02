@@ -167,12 +167,12 @@ internal sealed class AgentMessageInbox : IAgentMessageInbox, ISingletonService
         }
     }
 
-    public AgentMessageDelivery Deliver(string fromPaneId, string toPaneId, string kind, string body, string? senderProfile = null, string? senderProjectId = null, bool profileWide = false, string? subjectPaneId = null) =>
+    public AgentMessageDelivery Deliver(string fromPaneId, string toPaneId, string kind, string body, string? senderProfile = null, string? senderProjectId = null, bool profileWide = false, string? subjectPaneId = null, string? workspaceId = null) =>
         _presence is null
-            ? _Deliver(null, fromPaneId, toPaneId, kind, body, senderProfile, senderProjectId, profileWide, subjectPaneId)
-            : _presence.WithHolder(holder => _Deliver(holder, fromPaneId, toPaneId, kind, body, senderProfile, senderProjectId, profileWide, subjectPaneId));
+            ? _Deliver(null, fromPaneId, toPaneId, kind, body, senderProfile, senderProjectId, profileWide, subjectPaneId, workspaceId)
+            : _presence.WithHolder(holder => _Deliver(holder, fromPaneId, toPaneId, kind, body, senderProfile, senderProjectId, profileWide, subjectPaneId, workspaceId));
 
-    private AgentMessageDelivery _Deliver(ActiveController? holder, string fromPaneId, string toPaneId, string kind, string body, string? senderProfile, string? senderProjectId, bool profileWide, string? subjectPaneId)
+    private AgentMessageDelivery _Deliver(ActiveController? holder, string fromPaneId, string toPaneId, string kind, string body, string? senderProfile, string? senderProjectId, bool profileWide, string? subjectPaneId, string? workspaceId)
     {
         if (toPaneId is AssistantIdentity.PaneId or AssistantIdentity.ControllerInboxPaneId
             && _services?.GetService<Cockpit.Core.Swarm.ISwarmLeadership>() is { IsActive: true, IsSelf: false })
@@ -191,8 +191,8 @@ internal sealed class AgentMessageInbox : IAgentMessageInbox, ISingletonService
             // AC-1013: dedup is on content, not a sender-chosen id (a resend has no id to repeat). Only unread
             // messages count — read ones aren't duplicates and can be said again — and in-flight ones count too,
             // or the window between draining a turn's batch and it landing lets the same message through twice.
-            var duplicate = _FirstMatch(waiting, fromPaneId, toPaneId, kind, body)
-                ?? _FirstMatch(inFlight, fromPaneId, toPaneId, kind, body);
+            var duplicate = _FirstMatch(waiting, fromPaneId, toPaneId, kind, body, workspaceId)
+                ?? _FirstMatch(inFlight, fromPaneId, toPaneId, kind, body, workspaceId);
             if (duplicate is not null)
             {
                 return new AgentMessageDelivery(AgentMessageDeliveryOutcome.Deduplicated, duplicate);
@@ -224,7 +224,8 @@ internal sealed class AgentMessageInbox : IAgentMessageInbox, ISingletonService
                 senderProjectId,
                 string.Equals(toPaneId, AssistantIdentity.ControllerInboxPaneId, StringComparison.Ordinal) ? _StampOf(holder) : null,
                 profileWide,
-                subjectPaneId);
+                subjectPaneId,
+                workspaceId);
             waiting.Add(delivered);
 
             // AC-1327 reviewbevinding 2, AC-1405: the controller can drop away or change between AgentsMcpTools reading it
@@ -282,46 +283,19 @@ internal sealed class AgentMessageInbox : IAgentMessageInbox, ISingletonService
         }
     }
 
-    public AgentInboxBatch Drain(string paneId, int limit)
+    public AgentInboxBatch Drain(string paneId, int limit, Func<AgentMessage, bool>? mayRead = null)
     {
         lock (_lock)
         {
-            if (!_inboxes.TryGetValue(paneId, out var waiting))
-            {
-                return new AgentInboxBatch([], 0);
-            }
-
-            if (limit <= 0)
-            {
-                // Nothing handed over, and the caller is told everything is still waiting — a drain that hands over
-                // nothing must not read as an empty inbox.
-                return new AgentInboxBatch([], waiting.Count);
-            }
-
-            var take = Math.Min(limit, waiting.Count);
-
-            // GetRange copies, so the list handed back is no longer reachable from here: nothing that arrives
-            // afterwards can appear in a result the caller already has.
-            var batch = waiting.GetRange(0, take);
-
-            if (take == waiting.Count)
-            {
-                // Removing the key rather than leaving an empty list behind is what keeps a fully drained inbox from
-                // occupying a key at all.
-                _inboxes.Remove(paneId);
-                return new AgentInboxBatch(batch, 0);
-            }
-
-            waiting.RemoveRange(0, take);
-            return new AgentInboxBatch(batch, waiting.Count);
+            return _TakeWaiting(paneId, limit, mayRead);
         }
     }
 
-    public AgentMessage? PeekOldest(string paneId)
+    public AgentMessage? PeekOldest(string paneId, Func<AgentMessage, bool>? mayRead = null)
     {
         lock (_lock)
         {
-            return _inboxes.TryGetValue(paneId, out var waiting) && waiting.Count > 0 ? waiting[0] : null;
+            return _inboxes.TryGetValue(paneId, out var waiting) ? waiting.FirstOrDefault(mayRead ?? (_ => true)) : null;
         }
     }
 
@@ -348,22 +322,15 @@ internal sealed class AgentMessageInbox : IAgentMessageInbox, ISingletonService
         }
     }
 
-    public AgentInboxBatch TakeForDelivery(string paneId, int limit)
+    public AgentInboxBatch TakeForDelivery(string paneId, int limit, Func<AgentMessage, bool>? mayRead = null)
     {
         lock (_lock)
         {
-            if (!_inboxes.TryGetValue(paneId, out var waiting))
+            var batch = _TakeWaiting(paneId, limit, mayRead);
+            if (batch.Messages.Count == 0)
             {
-                return new AgentInboxBatch([], 0);
+                return batch;
             }
-
-            if (limit <= 0)
-            {
-                return new AgentInboxBatch([], waiting.Count);
-            }
-
-            var take = Math.Min(limit, waiting.Count);
-            var batch = waiting.GetRange(0, take);
 
             if (!_inFlight.TryGetValue(paneId, out var held))
             {
@@ -371,17 +338,32 @@ internal sealed class AgentMessageInbox : IAgentMessageInbox, ISingletonService
                 _inFlight[paneId] = held;
             }
 
-            held.AddRange(batch);
-
-            if (take == waiting.Count)
-            {
-                _inboxes.Remove(paneId);
-                return new AgentInboxBatch(batch, 0);
-            }
-
-            waiting.RemoveRange(0, take);
-            return new AgentInboxBatch(batch, waiting.Count);
+            held.AddRange(batch.Messages);
+            return batch;
         }
+    }
+
+    private AgentInboxBatch _TakeWaiting(string paneId, int limit, Func<AgentMessage, bool>? mayRead)
+    {
+        if (!_inboxes.TryGetValue(paneId, out var waiting))
+        {
+            return new AgentInboxBatch([], 0);
+        }
+
+        var readable = mayRead is null ? waiting : waiting.Where(mayRead).ToList();
+        var batch = readable.Take(limit).ToArray();
+        var remaining = readable.Count - batch.Length;
+        foreach (var message in batch)
+        {
+            waiting.Remove(message);
+        }
+
+        if (waiting.Count == 0)
+        {
+            _inboxes.Remove(paneId);
+        }
+
+        return new AgentInboxBatch(batch, remaining);
     }
 
     public void ConfirmDelivered(string paneId, IReadOnlyList<string> messageIds)
@@ -476,12 +458,12 @@ internal sealed class AgentMessageInbox : IAgentMessageInbox, ISingletonService
         }
     }
 
-    private static AgentMessage? _FirstMatch(List<AgentMessage>? messages, string fromPaneId, string toPaneId, string kind, string body) =>
-        messages?.FirstOrDefault(message => _IsSame(message, fromPaneId, toPaneId, kind, body));
+    private static AgentMessage? _FirstMatch(List<AgentMessage>? messages, string fromPaneId, string toPaneId, string kind, string body, string? workspaceId) =>
+        messages?.FirstOrDefault(message => _IsSame(message, fromPaneId, toPaneId, kind, body, workspaceId));
 
-    private static bool _IsSame(AgentMessage message, string fromPaneId, string toPaneId, string kind, string body) =>
+    private static bool _IsSame(AgentMessage message, string fromPaneId, string toPaneId, string kind, string body, string? workspaceId) =>
         string.Equals(message.FromPaneId, fromPaneId, StringComparison.Ordinal)
         && string.Equals(message.ToPaneId, toPaneId, StringComparison.Ordinal)
         && string.Equals(message.Kind, kind, StringComparison.Ordinal)
-        && string.Equals(message.Body, body, StringComparison.Ordinal);
+        && string.Equals(message.Body, body, StringComparison.Ordinal) && message.WorkspaceId == workspaceId;
 }

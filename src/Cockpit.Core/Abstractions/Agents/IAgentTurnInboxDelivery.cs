@@ -12,7 +12,7 @@ public interface IAgentTurnInboxDelivery
     /// returns null when nothing is waiting. Null rather than an empty notice: a session that never gets mail must
     /// add <em>nothing</em> to its turns, not tokens on every turn of every session, paid by the operator, to say nothing.
     /// </summary>
-    AgentInboxTurnNotice? TakeForTurn(string paneId);
+    Task<AgentInboxTurnNotice?> TakeForTurnAsync(string paneId);
 
     /// <summary>
     /// Says the turn carrying <paramref name="notice"/> went out, so its messages are read and gone.
