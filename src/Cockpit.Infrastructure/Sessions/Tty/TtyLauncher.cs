@@ -38,6 +38,7 @@ internal sealed class TtyLauncher(IPtyHostFactory ptyHostFactory, ISessionMemory
         }
         options = _ClampToPolicy(provider, profile, options, notice);
         var scratchPane = string.IsNullOrEmpty(paneId) ? Guid.NewGuid().ToString("N") : paneId;
+        SessionScratchCleanup.PendingFor(scratchPane).GetAwaiter().GetResult();
         var scratch = SessionScratch.Create(scratchPane, message => logger.LogWarning("{Message}", message));
         options = new Dictionary<string, string>(options)
         {
@@ -180,7 +181,8 @@ internal sealed class TtyLauncher(IPtyHostFactory ptyHostFactory, ISessionMemory
         // wrapping so its revoke runs on dispose, even when the provider itself wrote no session-scoped files.
         return new TtyProcessOwningSessionFiles(
             process, spec.SessionScopedFiles, spec.StatusFile, keyring, paneId, mintedToken, memoryCap, anchor,
-            processToWait => SessionScratchCleanup.DeleteAsync(scratch, scratchPane, worktreeManager, logger, processToWait).GetAwaiter().GetResult(),
+            // AC-2401: Dispose runs on the UI thread; DeleteAsync logs its own failures and startup sweeps what is left.
+            processToWait => _ = SessionScratchCleanup.DeleteAsync(scratch, scratchPane, worktreeManager, logger, processToWait),
             spec.StatusFile is null ? null : guardNotifications?.Watch(scratchPane, spec.StatusFile));
     }
 

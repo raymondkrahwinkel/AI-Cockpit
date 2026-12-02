@@ -154,6 +154,13 @@ public interface IPluginSessionDriver : IAsyncDisposable
     Task CompactContextAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
 
     /// <summary>
+    /// <see cref="CompactContextAsync(CancellationToken)"/> with what the summary has to keep (AC-2420);
+    /// <see langword="null"/> or blank asks for the plain compaction. The default drops the focus, so a plugin that
+    /// predates it keeps compacting.
+    /// </summary>
+    Task CompactContextAsync(string? focus, CancellationToken cancellationToken) => CompactContextAsync(cancellationToken);
+
+    /// <summary>
     /// Resolves an outstanding <see cref="PluginPermissionRequested"/> decision — the operator's allow/deny
     /// for a pending tool call, correlated on <paramref name="toolUseId"/>.
     /// </summary>

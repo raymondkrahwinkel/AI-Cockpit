@@ -17,12 +17,8 @@ namespace Cockpit.Infrastructure.Sessions;
 // AC-2247: bounded coding tools share the calling session's guardrail policy.
 internal sealed class CodingTools(ISessionRegistry sessions, IShellCommandRunner runner, IOrgPolicy? orgPolicy = null, GuardNotifications? guardNotifications = null)
 {
-    internal const string EndpointName = "cockpit-coding";
-    internal const string ShellEndpointName = "cockpit-coding-shell";
-
-    internal static bool StaysNative(string serverName) =>
-        string.Equals(serverName, EndpointName, StringComparison.OrdinalIgnoreCase) ||
-        string.Equals(serverName, ShellEndpointName, StringComparison.OrdinalIgnoreCase);
+    internal const string EndpointName = Core.Mcp.ToolPrefixRules.CodingEndpointName;
+    internal const string ShellEndpointName = Core.Mcp.ToolPrefixRules.CodingShellEndpointName;
 
     internal const int MaxLines = 2_000;
     internal const int MaxLineChars = 2_000;

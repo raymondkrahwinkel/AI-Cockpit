@@ -147,6 +147,25 @@ internal sealed class WorktreeManager : IWorktreeManager, ISingletonService, IDi
             ?? throw new InvalidOperationException(
                 $"'{directory}' is not inside a git repository with a commit, so it cannot be isolated in a worktree.");
 
+        return await _CreateAsync(repository, sessionId, branch, handling, isAgentCreated, isRunWorktree: false, baseRef, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<WorktreeRecord?> CreateForRunAsync(string directory, string? label, string? baseRef, CancellationToken cancellationToken = default)
+    {
+        if (await DetectRepositoryAsync(directory, cancellationToken).ConfigureAwait(false) is not { } repository)
+        {
+            return null;
+        }
+
+        var runId = Guid.NewGuid().ToString("N");
+        return await _CreateAsync(repository, runId, _BuildBranchName(label, runId), WorktreeSourceHandling.BringUpToDate,
+            isAgentCreated: false, isRunWorktree: true, baseRef, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<WorktreeRecord> _CreateAsync(
+        GitRepositoryInfo repository, string worktreeId, string branch, WorktreeSourceHandling handling,
+        bool isAgentCreated, bool isRunWorktree, string? baseRef, CancellationToken cancellationToken)
+    {
         // AC-1337: an explicit base ref forks from that named branch's remote tip — a different question than
         // "is the checkout's own branch current" below, and answered without touching the checkout at all.
         var sourceRefresh = string.IsNullOrWhiteSpace(baseRef)
@@ -170,7 +189,7 @@ internal sealed class WorktreeManager : IWorktreeManager, ISingletonService, IDi
         }
 
         var worktreesRoot = await _resolveRoot(cancellationToken).ConfigureAwait(false);
-        var worktreePath = _ResolveWorktreePath(worktreesRoot, repository.Root, sessionId, branch);
+        var worktreePath = _ResolveWorktreePath(worktreesRoot, repository.Root, worktreeId, branch);
 
         // The worktree must never live inside the repository it checks out — that pollutes the working tree it is
         // meant to keep clean and risks git tracking its own worktree. The state root is always elsewhere, so this
@@ -187,15 +206,16 @@ internal sealed class WorktreeManager : IWorktreeManager, ISingletonService, IDi
             Directory.CreateDirectory(Path.GetDirectoryName(worktreePath)!);
 
             // -b, never -B: an already-existing branch is a hard failure, not a silent reset of its history onto a new
-            // base. --lock holds the worktree against a prune sweep for as long as the session owns it. Submodules are
+            // base. --lock protects the worktree from Git pruning. Submodules are
             // not auto-populated: `git worktree add` has no --recurse-submodules option (verified against git 2.55).
+            var lockReason = isRunWorktree ? $"cockpit run {worktreeId}" : $"cockpit session {worktreeId}";
             await GitCli.RunCheckedAsync(
                 repository.Root,
-                ["worktree", "add", "--lock", "--reason", $"cockpit session {sessionId}", "-b", branch, worktreePath, repository.HeadCommit],
+                ["worktree", "add", "--lock", "--reason", lockReason, "-b", branch, worktreePath, repository.HeadCommit],
                 cancellationToken).ConfigureAwait(false);
 
             var record = new WorktreeRecord(
-                sessionId,
+                isRunWorktree ? string.Empty : worktreeId,
                 repository.Root,
                 Path.GetFullPath(worktreePath),
                 branch,
@@ -206,8 +226,14 @@ internal sealed class WorktreeManager : IWorktreeManager, ISingletonService, IDi
                 // Null when HEAD was detached at creation; the status check falls back to the repository's default branch.
                 BaseBranch = repository.CurrentBranch,
                 IsAgentCreated = isAgentCreated,
+                IsRunWorktree = isRunWorktree,
             };
             await _registry.AddAsync(record, cancellationToken).ConfigureAwait(false);
+            if (isRunWorktree)
+            {
+                _ReleaseLease(leasePath);
+            }
+
             _RaiseWorktreesChanged();
 
             // Carried on the returned record, not persisted: the caller that started this session is the one that tells
@@ -233,6 +259,29 @@ internal sealed class WorktreeManager : IWorktreeManager, ISingletonService, IDi
 
     public Task<IReadOnlyList<WorktreeRecord>> ListAsync(CancellationToken cancellationToken = default) =>
         _registry.ListAsync(cancellationToken);
+
+    public async Task HoldRunWorktreeAsync(string directory, string paneId, CancellationToken cancellationToken = default)
+    {
+        if (await WorktreeAdmission.MatchingAsync(this, directory, cancellationToken).ConfigureAwait(false) is not { IsRunWorktree: true } record)
+        {
+            return;
+        }
+
+        await _AcquireLeaseAsync(record.Path, record.Path, cancellationToken, embeddedPaneId: paneId).ConfigureAwait(false);
+        try
+        {
+            if (!Directory.Exists(record.Path)
+                || await WorktreeAdmission.MatchingAsync(this, record.Path, cancellationToken).ConfigureAwait(false) is not { IsRunWorktree: true })
+            {
+                throw new DirectoryNotFoundException($"The run worktree at '{record.Path}' is no longer available.");
+            }
+        }
+        catch
+        {
+            _ReleaseEmbeddedRunHold(paneId);
+            throw;
+        }
+    }
 
     public async Task<IReadOnlyList<WorktreeStatus>> GetStatusesAsync(CancellationToken cancellationToken = default)
     {
@@ -515,9 +564,22 @@ internal sealed class WorktreeManager : IWorktreeManager, ISingletonService, IDi
     // should know about — null on a plain removal, with nothing left behind to mention.
     public async Task<string?> RemoveAsync(WorktreeRecord record, bool force = false, CancellationToken cancellationToken = default)
     {
-        var records = await _registry.ListAsync(cancellationToken).ConfigureAwait(false);
-        var otherOwners = records.Where(other => other.SessionId != record.SessionId).Select(other => other.SessionId).ToArray();
-        return await _RemoveAsync(record, force, cancellationToken, otherOwners).ConfigureAwait(false);
+        var runLease = record.IsRunWorktree
+            ? await _AcquireLeaseAsync(record.Path, record.Path, cancellationToken).ConfigureAwait(false)
+            : null;
+        try
+        {
+            var records = await _registry.ListAsync(cancellationToken).ConfigureAwait(false);
+            var otherOwners = records.Where(other => other.SessionId != record.SessionId).Select(other => other.SessionId).ToArray();
+            return await _RemoveAsync(record, force, cancellationToken, otherOwners).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (runLease is not null)
+            {
+                _ReleaseLease(runLease);
+            }
+        }
     }
 
     private async Task<string?> _RemoveAsync(WorktreeRecord record, bool force, CancellationToken cancellationToken, IReadOnlyCollection<string>? liveSessionIds)
@@ -526,7 +588,10 @@ internal sealed class WorktreeManager : IWorktreeManager, ISingletonService, IDi
         {
             await _PruneMissingAsync(record.RepositoryRoot, cancellationToken).ConfigureAwait(false);
             await _registry.RemoveAsync(record.Path, cancellationToken).ConfigureAwait(false);
-            _ReleaseLeaseForPath(record.Path);
+            if (!record.IsRunWorktree)
+            {
+                _ReleaseLeaseForPath(record.Path);
+            }
             _RaiseWorktreesChanged();
             return null;
         }
@@ -922,7 +987,7 @@ internal sealed class WorktreeManager : IWorktreeManager, ISingletonService, IDi
         CancellationToken cancellationToken = default)
     {
         var fullPath = Path.GetFullPath(worktreePath);
-        var leasePath = _FindLease(fullPath)?.Identity;
+        var leasePath = _FindLease(fullPath) is { EmbeddedPanes: null } lease ? lease.Identity : null;
         var leaseWasHeld = leasePath is not null;
         leasePath ??= await _AcquireLeaseAsync(fullPath, fullPath, cancellationToken).ConfigureAwait(false);
         try
@@ -983,13 +1048,21 @@ internal sealed class WorktreeManager : IWorktreeManager, ISingletonService, IDi
 
     public async Task ReleaseAsync(string sessionId, CancellationToken cancellationToken = default)
     {
+        _ReleaseEmbeddedRunHold(sessionId);
         var records = await _registry.ListAsync(cancellationToken).ConfigureAwait(false);
         foreach (var record in records.Where(record => string.Equals(record.SessionId, sessionId, StringComparison.Ordinal)))
         {
             try
             {
                 await _CleanupNetworksAsync(record, cancellationToken).ConfigureAwait(false);
-                await _ReleaseOneAsync(record, cancellationToken, liveSessionIds: records.Where(other => other.SessionId != sessionId).Select(other => other.SessionId).ToArray()).ConfigureAwait(false);
+                if (record.IsRunWorktree)
+                {
+                    await _registry.TransferAsync(record.Path, sessionId, string.Empty, cancellationToken).ConfigureAwait(false);
+                }
+                else
+                {
+                    await _ReleaseOneAsync(record, cancellationToken, liveSessionIds: records.Where(other => other.SessionId != sessionId).Select(other => other.SessionId).ToArray()).ConfigureAwait(false);
+                }
             }
             finally
             {
@@ -1037,7 +1110,8 @@ internal sealed class WorktreeManager : IWorktreeManager, ISingletonService, IDi
             }
         }
 
-        var orphans = records.Where(record => liveSessionIds.Contains(record.SessionId) == false || Directory.Exists(record.Path) == false).ToList();
+        var orphans = records.Where(record => !Directory.Exists(record.Path)
+            || (!record.IsRunWorktree && !liveSessionIds.Contains(record.SessionId))).ToList();
         _logger?.LogInformation(
             "Reconcile sweep: {OrphanCount} of {TotalCount} registered worktrees belong to no live session.",
             orphans.Count, records.Count);
@@ -1413,7 +1487,8 @@ internal sealed class WorktreeManager : IWorktreeManager, ISingletonService, IDi
         }
     }
 
-    private async Task<string> _AcquireLeaseAsync(string worktreePath, string repositoryRoot, CancellationToken cancellationToken)
+    private async Task<string> _AcquireLeaseAsync(
+        string worktreePath, string repositoryRoot, CancellationToken cancellationToken, string? embeddedPaneId = null)
     {
         var fullPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(worktreePath));
         var comparison = await GitPaths.ComparisonForLeaseAsync(repositoryRoot, cancellationToken).ConfigureAwait(false);
@@ -1421,34 +1496,43 @@ internal sealed class WorktreeManager : IWorktreeManager, ISingletonService, IDi
         var name = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity))).ToLowerInvariant();
         var lockPath = Path.Combine(_leaseRoot, $"{name}.lock");
 
-        bool alreadyHeld;
+        string? embeddedOwner = null;
         lock (_leaseGate)
         {
-            alreadyHeld = _leases.ContainsKey(identity);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (_leases.TryGetValue(identity, out var held))
+            {
+                if (held.EmbeddedPanes is { } panes)
+                {
+                    if (embeddedPaneId is not null)
+                    {
+                        panes.Add(embeddedPaneId);
+                        return identity;
+                    }
+
+                    embeddedOwner = panes.First();
+                }
+            }
+            else
+            {
+                Directory.CreateDirectory(_leaseRoot);
+                try
+                {
+                    var stream = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+                    _leases.Add(identity, new WorktreeLease(identity, fullPath, comparison, stream,
+                        embeddedPaneId is null ? null : new HashSet<string>(StringComparer.Ordinal) { embeddedPaneId }));
+                    return identity;
+                }
+                catch (IOException)
+                {
+                    // Another host can still hold the file lease when this manager has no local entry.
+                }
+            }
         }
 
-        if (alreadyHeld)
-        {
-            throw await _AdmissionRefusalAsync(fullPath, comparison, cancellationToken).ConfigureAwait(false);
-        }
-
-        Directory.CreateDirectory(_leaseRoot);
-        FileStream lease;
-        try
-        {
-            lease = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-        }
-        catch (IOException)
-        {
-            throw await _AdmissionRefusalAsync(fullPath, comparison, cancellationToken).ConfigureAwait(false);
-        }
-
-        lock (_leaseGate)
-        {
-            _leases.Add(identity, new WorktreeLease(identity, fullPath, comparison, lease));
-        }
-
-        return identity;
+        throw embeddedOwner is not null
+            ? new WorktreeAdmissionException(fullPath, embeddedOwner)
+            : await _AdmissionRefusalAsync(fullPath, comparison, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<WorktreeAdmissionException> _AdmissionRefusalAsync(string worktreePath, StringComparison comparison, CancellationToken cancellationToken)
@@ -1483,9 +1567,22 @@ internal sealed class WorktreeManager : IWorktreeManager, ISingletonService, IDi
 
     private void _ReleaseLeaseForPath(string worktreePath)
     {
-        if (_FindLease(worktreePath) is { } lease)
+        if (_FindLease(worktreePath) is { EmbeddedPanes: null } lease)
         {
             _ReleaseLease(lease.Identity);
+        }
+    }
+
+    private void _ReleaseEmbeddedRunHold(string sessionId)
+    {
+        lock (_leaseGate)
+        {
+            var lease = _leases.Values.FirstOrDefault(candidate => candidate.EmbeddedPanes?.Contains(sessionId) == true);
+            if (lease?.EmbeddedPanes is { } panes && panes.Remove(sessionId) && panes.Count == 0)
+            {
+                _leases.Remove(lease.Identity);
+                lease.Stream.Dispose();
+            }
         }
     }
 
@@ -1513,7 +1610,8 @@ internal sealed class WorktreeManager : IWorktreeManager, ISingletonService, IDi
         }
     }
 
-    private sealed record WorktreeLease(string Identity, string Path, StringComparison Comparison, FileStream Stream);
+    private sealed record WorktreeLease(
+        string Identity, string Path, StringComparison Comparison, FileStream Stream, HashSet<string>? EmbeddedPanes);
 
     private static string _ResolveWorktreePath(string worktreesRoot, string repositoryRoot, string sessionId, string branch)
     {

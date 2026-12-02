@@ -37,6 +37,94 @@
 
 - AC-2143: prepare a bounded private connection for the Browser engine host, rejecting stale generations and requests for unregistered tabs.
 
+- AC-2459: Plugins can start a session in a project folder without inheriting the project from that folder (Plugin SDK 3.114.0). By default, the session still inherits the project.
+
+- AC-2444: The Depot heartbeat now carries a fixed installation id, so Depot can keep a paired phone linked to this cockpit after a new sign-in (the Depot side follows in a DEP ticket). The id is sent only once it is saved, and a failed save is retried; plugins get the same with `IPluginStorage.SetAsync`, which throws `NotSupportedException` before storing anything where the storage cannot confirm a save, also during a settings Apply (Plugin SDK 3.113.0, Cockpit 0.192.0, Depot plugin 0.68.0). The warning that Depot's device list misses a saved phone is logged once per change instead of every five minutes, and no longer advises pairing again. `logs/connections.log` keeps the Depot plugin and OAuth sign-in lines with their date, survives a restart and rolls over once a day but never over a `connections.1.log` younger than 24 hours, so the pair holds at least the last 24 hours, and every generation is created owner-only; the start of an interactive sign-in is logged.
+
+- AC-2445: The phone's Assistant chat shows the images of a message: the ones the operator sent with it, from the desktop or the phone, and the images the assistant attached. The Cockpit sends a display copy (JPEG, at most 1280 pixels a side) only when the phone asks for it, inside the encrypted relay. Images of a conversation restored after a restart are not kept, as on the desktop (Depot plugin 0.69.0, Plugin SDK 3.116.0, Cockpit 0.194.0).
+
+- AC-2437: Plugins can read reported quota windows for a configured profile and list a project's repositories and YouTrack, GitHub and Depot links without starting a session (Plugin SDK 3.111.0, Cockpit 0.191.0).
+
+- AC-2433: A Codex session no longer stops on its first MCP tool call through the Cockpit bridge. An SDK session that never asks and has full access runs the call right away. Every other session is told at once to call the tool directly, with its exact name unless another tool reads the same to Codex (Codex provider 0.17.2).
+
+- AC-2434: Plugins can read a text file with its checksum and conditionally create or update it through a Depot memory source without starting a session. Available in Plugin SDK 3.110.0 and Cockpit 0.191.0.
+
+- AC-2430: A session start can name the Claude Code plugins it loads, so a session carries less before its first turn. `start_agent` takes `options.plugins` (`name@marketplace`, comma-separated, or `none`), and plugins use `PluginSessionStartRequest.ProviderPlugins` (Plugin SDK 3.110.0, Cockpit 0.191.0, Claude provider 0.42.0). Profile hooks, the Cockpit guards and skills outside a plugin stay on, and no settings file is changed. Without the option nothing changes.
+
+- AC-2435: A local session can reuse one OpenSSH connection per host for multiple commands. The status bar shows open connections and lets the operator close them. Connections close when their session ends.
+
+- AC-2431: Plugins can list desks, create a Sessions desk by name, and rename their own desks by id. Ownership survives a Cockpit restart. Available in Plugin SDK 3.110.0 and Cockpit 0.191.0.
+
+- AC-2391: The 1Password and Bitwarden plugins no longer hold up the thread they run on while Cockpit reads or writes their stored token in its settings file (up to 10 seconds when another write was busy). Plugins get asynchronous calls for their vault token; the old blocking calls keep working but are marked obsolete (1Password plugin 0.3.3, Bitwarden plugin 0.2.1, Plugin SDK 3.109.0).
+
+- A code block in the chat with a line wider than the view now keeps its horizontal scrollbar below the text, so the last line stays visible, selectable and copyable. This covers tool results too; their scrollbars now stay visible instead of appearing on hover.
+
+- AC-2413: The usage pill can show how long a session's prompt cache stays warm: "cache warm 2:10" counting down from 5 minutes or 1 hour since the last model request started, amber in the last minute, then "cache cold". The tooltip says what the next turn then re-writes to the cache. Only for providers that report that lifetime (Claude, SDK and terminal sessions), and nothing while a turn runs, when that start is unknown, or after a write that used both lifetimes. Turn it on under Options, "Cache warmth (time left)" in the usage pill section (off by default; Claude plugin 0.40.0, Plugin SDK 3.106.0).
+
+- AC-2420: A compaction can now say what its summary has to keep. Claude profiles have an optional "Compact focus" field: both Compact buttons send it along (empty compacts as before). When the assistant compacts its own conversation it always asks to keep running sessions and watches, open questions, today's decisions and standing operator rules, and unfinished work (Claude plugin 0.39.0, Plugin SDK 3.105.0).
+
+- AC-2407: The session usage tooltip shows the 5-minute and 1-hour cache-write token counts that Claude reports in SDK and terminal sessions (Claude plugin 0.38.0, Plugin SDK 3.104.0).
+
+- The Linux Remote Admin checks run as four independent scenarios. They drive the Schedules clock directly and report the server PID, exit state and redacted console if startup or shutdown fails.
+
+- AC-2411: The MCP line in New session now says what the tool schemas cost on the chosen provider. Claude and Codex load them on demand ("~3.2k tokens of tool schemas — loaded on demand (tool search)"). Local models count the always-mounted cockpit tools too, like the driver does: up to 30 tools everything goes with every turn, above that only the always-mounted and coding tools do and the rest sits behind tool search. When that per-turn part takes more than a tenth of the local model's context window, an amber hint says "Large tool prefix: deselect servers you don't need". Other providers, or a count that is still running or unknown, keep the neutral "tools only" wording and no hint.
+
+- AC-2418: After two compactions of one conversation the assistant no longer compacts it again: the next time its context fills up it starts a new conversation from its state note ("Fresh start after 2 compactions"). It also starts fresh when a compaction leaves the context above the threshold, even if the figure did not change. Set the number under Options › Assistant, "Fresh start after … compactions" (1-10, 0 turns the limit off).
+
+- AC-2414: A session now warns when its context gets long. The usage warnings have a new "Context tokens" field per provider and for the Assistant (empty is off), next to the context percentage; whichever is passed first shows one line, "Context 72% (148.0k tokens) — long contexts cost more per turn and lose detail.", with "Compact now" where the provider can compact; the transcript then marks the compaction. It comes back only after the context has dropped below both limits. The Assistant shows no line, only the amber "ctx" figure, since it compacts on its own. The token count is what the last model request held (Claude, Codex SDK and OpenAI-compatible sessions), is unknown right after a compaction, and is now recorded in `assistant-context-events.jsonl` (Claude plugin 0.37.0, Codex 0.17.0, OpenAI-compatible 0.11.0, Grok 0.7.0, OpenRouter 0.7.0, Plugin SDK 3.103.0).
+
+- AC-2409: Productivity › Overview has a new card "Cache hit per day and model" (day, model, tokens, cache hit rate), weighted over the turns that reported their cache; it reads "n/a" for models that report none (local models) and for usage recorded before this update (Productivity plugin 0.9.0, Plugin SDK 3.102.0).
+
+- AC-2417: Before the assistant compacts its conversation or starts a fresh one, it is first asked to update its state note under five fixed headings (State, Open tasks, Decisions today, Running sessions and watches, Open questions). The request and the note appear in the assistant's panel; the reset waits for that turn for at most 3 minutes, and is put off when you send something or a question waits for you.
+
+- AC-2406: Sessions on LM Studio, Ollama and OpenAI-compatible providers (OpenAI, Gemini, Grok, OpenRouter, Hetzner and other custom endpoints) now show their token usage in the session meter, with cache reads where the server reports them; where it does not, the cache hit rate in the tooltip reads "n/a" (OpenAI-compatible plugin 0.10.0, Grok 0.6.0, OpenRouter 0.6.0).
+
+- AC-2421: A profile now says when a long conversation is cut down. Codex profiles have "Auto-compact at (tokens)" under Options: Codex then summarises the conversation at that size instead of at 90% of the model's window; empty means 45% of that window (135000 when the window is unknown), 0 leaves it to Codex, and an SDK session says in the transcript that it was compacted. Ollama and LM Studio profiles have "Start fresh at (% of context)" (55 by default, 0 is never): these models do not compact, and LM Studio silently drops older messages once its window is full, so past the line the next message starts a fresh conversation and the transcript says so. OpenAI-compatible endpoints get the same once their context window is filled in. These sessions now also show the context fill in the header.
+
+- AC-2408: The session usage meter shows the cache hit rate ("45.2k tok · 87% cache · $0.0123") and its tooltip gives it for the session and the last turn ("n/a" when the provider reports nothing about its cache). Options › Usage pill has a new "Cache hit rate (cache %)" pill, off by default; from the third turn it turns amber below 40% and red below 20%, adjustable per provider under that provider's usage warnings.
+
+- AC-2419: Cockpit records every compaction and fresh restart of the assistant in `assistant-context-events.jsonl` next to `usage-history.jsonl` (the last 10,000), and the divider in the assistant's transcript shows the context fill and the age of the state note. The tokens of a Claude compaction that Cockpit asks for (the assistant's own, or the Compact button) are now counted in the session usage meter too; before, they were missing. A compaction that is the very first turn of a resumed conversation still counts nothing (Claude plugin 0.36.4).
+
+- AC-2405: The session usage tooltip shows the cache hit rate ("unknown" when the provider reports nothing about its cache). Codex token counts are now correct per turn: every model request of a turn is added up (before, only the last one was), and cached input and reasoning output are no longer counted twice. Codex totals are therefore much higher than before in turns with tool use (Codex plugin 0.15.0, Plugin SDK 3.101.0, Cockpit 0.189.0). Usage already on record keeps its old counts.
+
+- AC-2410: What Cockpit hands a session now keeps a stable order, so a provider's prompt cache can reuse more of it. MCP tools and server instructions are listed by server and tool name whatever order the servers connected in, servers that are not connected are named after the others, and the assistant's hand-over note now follows what it remembers about you and this machine instead of sitting between the two.
+- AC-2442: A plugin can read which brain the assistant works on (Plugin SDK 3.115.0, Cockpit 0.193.0): the provider and id, read fresh so it follows a profile change, or nothing when there is no brain. No secrets or other assistant settings are shared. It works in the desktop app and on the headless server.
+- AC-2460: Options → Appearance has a Render mode on Windows: Automatic (the default, unchanged), ANGLE, OpenGL (WGL) or Software. A change offers Later or Restart now and applies at the next start; the startup log names the mode in use, and a mode that fails falls back to Automatic with a notice. The choice is backed up and synced with your settings.
+
+- AC-2401: The window freezes less. Cockpit now writes file permissions only when they are wrong, instead of rewriting them over a whole folder tree on every save. Closing a session, saving settings, refreshing the swarm sidebar and showing a desktop notification no longer do their file and process work on the window's thread.
+
+- AC-2402: Cockpit prepares settings while Avalonia starts and shows the login as soon as it is ready. The startup log includes host, plugin and UI timings and a single timeline through the first login frame.
+
+- AC-2428: Plugin session starts and MCP preflight match a configured brain name such as `Zyra` to its registered address.
+
+- AC-2427: A plugin can start successive sessions in its run worktree. Embedded Autopilot panes share the writer lease until the last pane closes, and ordinary sessions need exclusive access.
+
+- AC-2424: Apply & Close in Options no longer fails now and then with "Could not read the cockpit configuration while the lock was held for 10s". A settings read inside the Apply batch waited on the write lock that the same batch held while its first write was still loading; it now waits for that load instead.
+
+- AC-2423: A session start no longer reports an empty list of mounted MCP servers while they are still connecting. The planned servers come back marked unconfirmed (mcpServersConfirmed false) until every server has connected or failed; an empty list now means nothing is mounted.
+
+- AC-2394: A plugin can name the brain of the session it starts (Plugin SDK 3.100.0, Cockpit 0.188.0). Cockpit accepts it only when exactly one registered memory source serves that brain and the project and profile name no other brain. It then becomes the session's full brain (instruction, brain option and MCP context), and its Depot server is always allowed. Any other server stays within the plugin's allowance. Decision (Raymond, 27-11): a profile without a preselection (no list, or an empty list) allows every server Cockpit offers, for plugin starts and for ordinary session starts alike. McpSetPolicy, the delegation ceiling, disabled and internal servers and missing OAuth sign-ins still apply.
+
+- AC-2392: The approval card for a vault command now fits the window with a long command. It starts with a summary (host, program, vault references, the agent's reason), shortens long arguments such as a base64 payload to their size with a button to show the full text, and always keeps Cancel and Run in view. A card that closes without a choice (the wait ran out or the call was cancelled) now tells the agent there was no answer instead of reporting a refusal, and Run without a valid pick keeps the card open instead of counting as a refusal.
+
+- AC-2393: Options › Vault › Permissions has "Ask before every vault_run", on by default. Turned off, an agent's vault command runs without a card; item grants, output masking, verify-only and update-on-success still apply, and every such run is in the vault audit with its masked, shortened command and its result. The setting is stored encrypted on this machine only, is not carried by settings sync, and can only be changed in Options.
+
+- AC-2390: A vault command that hung (for example several vault_write calls at once) no longer freezes Cockpit or leaves every other Cockpit tool call waiting until a restart. A value command for vault_write now stops after 120 s and says a password manager may be waiting to be unlocked. Saving the conversation index no longer briefly freezes the window.
+
+- AC-2387: Plugin SDK 3.99.0 lists available models and per-model efforts for a Cockpit profile, including Codex and LM Studio. It distinguishes an unknown catalog from a verified empty list. The API requires Cockpit 0.186.0.
+
+- Windows vault commands can use private files with standard readers such as OpenSSH, Python and npm. Cockpit stores them in LocalAppData and cleans up abandoned files at startup.
+
+- Pluginupdates kunnen direct worden gepubliceerd als de beschikbare host voldoet en de minimaal vereiste hostversie niet is verhoogd.
+
+- The 1Password vault lists SSH private key references for use as OpenSSH files in vault commands.
+
+- AC-2369: Options › Algemeen biedt Automatisch en de gedetecteerde GPU’s op naam. De keuze geldt voor Cockpit en voor door Cockpit gestarte agentbrowsers. Een ontbrekende GPU valt zichtbaar terug op Automatisch. Laadanimaties stoppen zodra hun placeholders verborgen zijn.
+
+- AC-2361: Saving a private file no longer changes permissions on an existing shared parent directory, fixing workspace saves on Linux. Vault runtime directories remain private.
+
+- AC-2361: Agents can create and update 1Password and Bitwarden items when the provider's default-off write setting and account permissions allow it. Values come from private command output or internal generation; updates never delete items. Vault commands can use stdin, private files and multiple fields, verify credentials without output, and safely stage rotations with revision checks. Windows private storage now enforces verified owner-only permissions. Bitwarden 0.2.0 and 1Password 0.3.0 require Cockpit 0.184.0; 1Password installs op 2.23.0 or newer.
+
 - AC-2364: A vault connection (1Password, Bitwarden) is no longer removed when Cockpit reads credential encryption as off. A settings save could make that reading happen while encryption was on, which wiped the connection. An unavailable vault now only refuses use; only Disconnect removes a connection, together with its grants. Turning encryption off is refused while a vault is connected. A forgotten-password reset says it removes vault connections and keeps a dated copy of the encrypted cockpit.json.
 
 - Cockpit checks existing managed and PATH copies of the 1Password CLI before installing it, shows the exact version and path in Options, and keeps managed copies updated after signature verification. The masked service-account field stays within the available width, and “Turn on encryption” opens Security even when Options is already open.
@@ -58,6 +146,8 @@
 - AC-2352: The assistant now has the exact parameter names of its core tools (start_agent, send_prompt, stop_agent, remember, create_reminder and more) in its prompt, so it no longer guesses them and fails on the first call.
 
 - AC-2351: A session whose MCP server (such as the Depot gateway) fails to connect now says so to the agent in its server instructions instead of silently having no tools. A connect that times out is logged and reported as "Connection timed out" instead of "Needs a sign-in", and the log records how long each server took to connect.
+
+- AC-2403: Swarm removal delivery stops when a peer confirms the pairing is invalid. Other removal failures and unreachable local HTTP MCP servers retry less often and log once per failure episode.
 
 - AC-2350: Options › Voice has a "Keep speech models loaded" option. When on, speech recognition and the voice load in the background after Cockpit starts and stay in memory, so the first dictation starts without waiting for the model. Off by default; it uses more memory.
 

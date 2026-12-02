@@ -10,7 +10,7 @@ namespace Cockpit.Plugin.CliAgentProvider;
 // `IPluginSessionDriver` for Codex over the persistent `codex app-server` JSON-RPC protocol (#45 phase 3),
 // replacing the headless `CliSubprocessPluginSessionDriver`. Unlike `codex exec`, the app-server sends a
 // request per shell command/file edit and blocks the turn for the operator's answer — hence `SupportsPermissions`.
-internal sealed class CodexAppServerSessionDriver : IPluginSessionDriver
+internal sealed class CodexAppServerSessionDriver : IPluginSessionDriver, IPluginMcpToolAuthorization
 {
     private const string _ClientName = "cockpit";
     private const string _ClientVersion = "1.0.0";
@@ -72,6 +72,13 @@ internal sealed class CodexAppServerSessionDriver : IPluginSessionDriver
     private IReadOnlyList<string>? _writableRoots;
     private IReadOnlyDictionary<string, string>? _profileEnvironment;
 
+    // AC-2433: true only when no tool can prompt — `never` with full access or an external sandbox; a per-tool
+    // `approval_mode` in the Codex config overrides any server default. Unreported stays false. The gateway's thread
+    // reads only the volatile verdict.
+    private string? _effectiveApproval;
+    private string? _effectiveSandboxType;
+    private volatile bool _mayCallWithoutPrompt;
+
     // The controls this session can switch mid-conversation (#45 D4), built once at start from the model listing
     // and the effective model. Set on the starting thread before StartAsync returns and only read afterwards, so
     // it needs no synchronisation of its own — the same publish-on-start shape the host reads Capabilities with.
@@ -82,17 +89,21 @@ internal sealed class CodexAppServerSessionDriver : IPluginSessionDriver
     private string? _workingDirectory;
     private Task? _notificationPump;
     private Task? _serverRequestPump;
+    private Task? _turnReply;
 
     // The limits feed (#45 D7). The pump thread is the only writer of the three component fields; the immutable
     // snapshot it builds is published to the volatile field so the host's poll (a different thread) reads a
     // consistent value. Context and rate-limits arrive in separate notifications, so each is kept and recombined.
     private volatile PluginSessionStatus? _status;
     private double? _contextUsedPercent;
+    private long? _contextTokens;
     private IReadOnlyList<PluginRateLimitWindow> _rateLimits = [];
 
-    // The most recent turn's token breakdown (#45 D3), attached to the next turn/completed so the host's token
-    // meter folds it in. Updated by thread/tokenUsage/updated, which arrives around the end of the turn.
-    private PluginTokenUsage? _lastTurnUsage;
+    // AC-2405: this turn's model requests added up (#45 D3); each thread/tokenUsage/updated reports only one of them.
+    private PluginTokenUsage? _turnUsage;
+
+    // The thread total counted last, so a repeated notification does not count its request twice.
+    private long? _countedThreadTokens;
 
     // AC-126: turn/completed carries no "final text" field, unlike Claude's stream-json result — the answer
     // arrives only as item/agentMessage/delta chunks, folded here so LastAssistantText/Result aren't null.
@@ -127,6 +138,8 @@ internal sealed class CodexAppServerSessionDriver : IPluginSessionDriver
     public IReadOnlyList<PluginSessionLaunchOption> LiveOptions => _liveOptions;
 
     public IAsyncEnumerable<PluginSessionEvent> Events => _events.Events;
+
+    public bool MayCallWithoutPrompt(string canonicalName, string argumentsJson) => _mayCallWithoutPrompt;
 
     public async Task<PluginChildTranscriptPage> ReadChildTranscriptAsync(string agentId, string? runId, string? cursor, CancellationToken cancellationToken = default)
     {
@@ -232,7 +245,10 @@ internal sealed class CodexAppServerSessionDriver : IPluginSessionDriver
             environmentVariables[key] = value;
         }
 
-        var configArguments = new List<string>(mcpLaunch.ConfigArgs);
+        var modelWindow = CodexContextWindow.Read(environmentVariables.GetValueOrDefault("CODEX_HOME"), effectiveModel);
+        var compaction = _config.CompactionArguments(modelWindow);
+        _logger?.LogInformation("Codex model {Model}: context window {Window}, compaction override {Override}.", effectiveModel, modelWindow, string.Join(' ', compaction));
+        var configArguments = new List<string>([.. mcpLaunch.ConfigArgs, .. compaction]);
         if (_writableRoots is not null)
         {
             configArguments.AddRange(CodexSandbox.ConfigArguments(_writableRoots));
@@ -260,6 +276,7 @@ internal sealed class CodexAppServerSessionDriver : IPluginSessionDriver
         {
             var resumed = await _connection.SendRequestAsync("thread/resume", new { threadId = resumeSessionId, cwd, sandbox = _strictGuardrails ? sandbox : null }, cancellationToken).ConfigureAwait(false);
             _model = _TryGetString(resumed, "model", out var resumedModel) ? _NullIfBlank(resumedModel) ?? _model : _model;
+            _ReadEffectivePermissions(resumed);
             threadId = _ExtractThreadId(resumed) ?? resumeSessionId;
         }
         else
@@ -270,6 +287,7 @@ internal sealed class CodexAppServerSessionDriver : IPluginSessionDriver
             var developerInstructions = _NullIfBlank(CliAgentConfig.ResolveOption(options, WellKnownPluginSessionOptions.AppendSystemPrompt, null));
             var started = await _connection.SendRequestAsync("thread/start", new { cwd, sandbox = _NullIfBlank(sandbox), model = _NullIfBlank(effectiveModel), developerInstructions }, cancellationToken).ConfigureAwait(false);
             _model = _TryGetString(started, "model", out var startedModel) ? _NullIfBlank(startedModel) ?? _model : _model;
+            _ReadEffectivePermissions(started);
 
             // The thread id may ride the reply or only the thread/started notification — take whichever arrives,
             // so the driver does not depend on which of the two carries it in a given Codex version.
@@ -284,16 +302,14 @@ internal sealed class CodexAppServerSessionDriver : IPluginSessionDriver
     public Task SendUserMessageAsync(string text, CancellationToken cancellationToken = default) =>
         SendUserMessageAsync(text, images: null, cancellationToken);
 
-    public Task SendUserMessageAsync(string text, IReadOnlyList<PluginImageAttachment>? images, CancellationToken cancellationToken)
+    public async Task SendUserMessageAsync(string text, IReadOnlyList<PluginImageAttachment>? images, CancellationToken cancellationToken)
     {
         if (_threadId is not { Length: > 0 } threadId)
         {
             throw new InvalidOperationException($"{nameof(SendUserMessageAsync)} was called before the session started.");
         }
 
-        // Fire-and-forget: turn/start's reply lands only when the turn ends, so awaiting it would block the
-        // caller; output streams via the notification pump instead, closed by turn/completed. Live model/
-        // effort/approval/sandbox (#45 D4) are captured on the caller's thread so same-thread switches are picked up next turn.
+        // The pipe write confirms the send. The turn/start reply can arrive as late as the turn's end.
         var input = new List<object> { new { type = "text", text } };
         if (images is { Count: > 0 })
         {
@@ -308,19 +324,40 @@ internal sealed class CodexAppServerSessionDriver : IPluginSessionDriver
             }
         }
 
-        _ = _SendTurnAsync(threadId, input, _model, _effort, _approval, _sandbox, cancellationToken);
-        return Task.CompletedTask;
+        // Codex keeps a turn's override for later turns; set before the write so no call in this turn sees the old one.
+        _effectiveApproval = _NullIfBlank(_approval) ?? _effectiveApproval;
+        _effectiveSandboxType = CodexSandbox.ToPolicyType(_sandbox) ?? _effectiveSandboxType;
+        _UpdateMayCallWithoutPrompt();
+
+        Task<JsonElement> reply = await _connection.WriteRequestAsync("turn/start", new
+        {
+            threadId,
+            input,
+            model = _NullIfBlank(_model),
+            effort = _NullIfBlank(_effort),
+            approvalPolicy = _NullIfBlank(_approval),
+            sandboxPolicy = CodexSandbox.Policy(_sandbox, _writableRoots),
+        }, cancellationToken).ConfigureAwait(false);
+        _turnReply = _ObserveTurnReplyAsync(reply);
     }
 
-    private async Task _SendTurnAsync(string threadId, IReadOnlyList<object> input, string? model, string? effort, string? approval, string? sandbox, CancellationToken cancellationToken)
+    // A `thread/start` or `thread/resume` reply: `approvalPolicy` is a string (the granular object form is not
+    // "never") and `sandbox` an object with its `type`.
+    private void _ReadEffectivePermissions(JsonElement thread)
+    {
+        _effectiveApproval = _TryGetString(thread, "approvalPolicy", out var approval) ? approval : null;
+        _effectiveSandboxType = _TryGetNestedString(thread, "sandbox", "type", out var sandboxType) ? sandboxType : null;
+        _UpdateMayCallWithoutPrompt();
+    }
+
+    private void _UpdateMayCallWithoutPrompt() =>
+        _mayCallWithoutPrompt = _effectiveApproval == "never" && _effectiveSandboxType is "dangerFullAccess" or "externalSandbox";
+
+    private async Task _ObserveTurnReplyAsync(Task<JsonElement> reply)
     {
         try
         {
-            // model/effort/approvalPolicy/sandboxPolicy are per-turn overrides (#45 D4): TurnStartParams takes them all
-            // as optional, so a null simply leaves the thread's own default in place. sandboxPolicy is the tagged-union
-            // object keyed by its camelCase type (unlike thread/start's SandboxMode string), built from the kebab choice.
-            object? sandboxPolicy = CodexSandbox.Policy(sandbox, _writableRoots);
-            await _connection.SendRequestAsync("turn/start", new { threadId, input, model = _NullIfBlank(model), effort = _NullIfBlank(effort), approvalPolicy = _NullIfBlank(approval), sandboxPolicy }, cancellationToken).ConfigureAwait(false);
+            await reply.ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -409,6 +446,12 @@ internal sealed class CodexAppServerSessionDriver : IPluginSessionDriver
         }
         finally
         {
+            // AC-2429: an app-server that dies mid-turn sends no turn/completed, so close the turn here to keep its usage.
+            if (_currentTurnId is not null && _turnUsage is not null)
+            {
+                _HandleTurnCompleted(JsonSerializer.SerializeToElement(new { turn = new { status = "failed" } }));
+            }
+
             _events.TryComplete();
         }
     }
@@ -442,7 +485,7 @@ internal sealed class CodexAppServerSessionDriver : IPluginSessionDriver
                 // A new turn clears leftover usage so one that reports no tokenUsage carries none, rather than
                 // double-counting the previous turn's totals. Same reason for resetting the text accumulator
                 // (AC-126): a pure tool-use turn must not inherit the previous turn's answer as its Result.
-                _lastTurnUsage = null;
+                _turnUsage = null;
                 _turnText.Clear();
                 if (_TryGetNestedString(notification.Params, "turn", "id", out var turnId))
                 {
@@ -567,6 +610,8 @@ internal sealed class CodexAppServerSessionDriver : IPluginSessionDriver
         _events.Publish(new PluginSessionError { SessionId = sessionId, Message = $"MCP server '{displayName}' did not start, so this session has none of its tools: {reason}" });
     }
 
+    internal const string CompactedNote = "(cockpit) Codex compacted this conversation: earlier turns are now a summary.\n\n";
+
     private void _HandleToolItem(JsonElement parameters, bool completed)
     {
         if (!parameters.TryGetProperty("item", out var item)
@@ -616,6 +661,13 @@ internal sealed class CodexAppServerSessionDriver : IPluginSessionDriver
 
         switch (itemType)
         {
+            // AC-2421: Codex compacts on its own and says nothing else, so the transcript names the moment.
+            case "contextCompaction" when completed && !isChild:
+                _contextTokens = null;
+                _PublishStatus();
+                _events.Publish(new PluginAssistantTextDelta { SessionId = sessionId, BlockIndex = 0, Text = CompactedNote });
+                break;
+
             case "commandExecution" when !completed:
                 _events.Publish(new PluginToolUseRequested { SessionId = sessionId, ParentToolUseId = parentTool, ToolUseId = itemId, ToolName = "shell", InputJson = _RawOrEmpty(item, "command") });
                 break;
@@ -716,18 +768,17 @@ internal sealed class CodexAppServerSessionDriver : IPluginSessionDriver
             Result = _turnText.Length > 0 ? _turnText.ToString() : null,
             IsError = isError,
             StopReason = isInterrupted ? "interrupt" : null,
-            Usage = _lastTurnUsage,
+            Usage = _turnUsage,
         });
         _currentTurnId = null;
 
         // Belt-and-braces alongside the turn/started reset above: a missed turn/started (an app-server build that
         // skips it, a resume replay) or a duplicate turn/completed must not hand this turn's text to the next one.
         _turnText.Clear();
+        _turnUsage = null;
     }
 
-    // thread/tokenUsage/updated carries how full the context window is: the last turn's footprint (falling back to
-    // the thread total) over the model's window. "last" is the most recent turn's usage, which is the running
-    // context going into the next turn — the closest analogue to Claude's context_window.used_percentage.
+    // Context fill, as Claude's used_percentage: the last request's footprint (or the thread total) over the model's window.
     private void _HandleTokenUsage(JsonElement parameters)
     {
         // Guard the entry, not just the nested reads: a notification with no "params" reaches here as
@@ -738,8 +789,17 @@ internal sealed class CodexAppServerSessionDriver : IPluginSessionDriver
             return;
         }
 
-        // The last turn's breakdown feeds the host's token meter (#45 D3); kept for the next turn/completed to carry.
-        _lastTurnUsage = _ParseTurnUsage(_ObjectOrDefault(usage, "last")) ?? _lastTurnUsage;
+        // Each request adds to the turn's usage, which the next turn/completed carries to the host's token meter.
+        var threadTokens = _TryGetLong(_ObjectOrDefault(usage, "total"), "totalTokens");
+        if ((threadTokens is null || threadTokens != _countedThreadTokens)
+            && _ParseRequestUsage(_ObjectOrDefault(usage, "last")) is { } request)
+        {
+            _countedThreadTokens = threadTokens;
+            _turnUsage = _turnUsage is { } sum ? _Add(sum, request) : request;
+            // AC-2414: this one request is the context; the estimate Codex sends after a compaction has no input.
+            var prompt = (long)request.InputTokens + request.CacheReadInputTokens + request.CacheCreationInputTokens;
+            _contextTokens = prompt > 0 ? prompt : null;
+        }
 
         var contextWindow = _TryGetLong(usage, "modelContextWindow");
         var usedTokens = _TryGetLong(_ObjectOrDefault(usage, "last"), "totalTokens")
@@ -748,25 +808,37 @@ internal sealed class CodexAppServerSessionDriver : IPluginSessionDriver
         if (contextWindow is > 0 && usedTokens is not null)
         {
             _contextUsedPercent = Math.Clamp((double)usedTokens.Value / contextWindow.Value * 100, 0, 100);
-            _PublishStatus();
         }
+
+        _PublishStatus();
     }
 
-    // Codex's TokenUsageBreakdown → the host's per-turn token counts. Reasoning output is folded into output
-    // tokens (it is completion the turn produced); cached input maps to the cache-read bucket; Codex reports no
-    // cache-creation count, so that stays zero.
-    private static PluginTokenUsage? _ParseTurnUsage(JsonElement breakdown)
+    // AC-2405: Codex counts cached and cache-write tokens inside inputTokens, and reasoning inside outputTokens.
+    private static PluginTokenUsage? _ParseRequestUsage(JsonElement breakdown)
     {
         if (breakdown.ValueKind != JsonValueKind.Object)
         {
             return null;
         }
 
-        var input = _TryGetInt(breakdown, "inputTokens") ?? 0;
-        var output = (_TryGetInt(breakdown, "outputTokens") ?? 0) + (_TryGetInt(breakdown, "reasoningOutputTokens") ?? 0);
-        var cachedInput = _TryGetInt(breakdown, "cachedInputTokens") ?? 0;
-        return new PluginTokenUsage(input, output, cachedInput, 0);
+        var cacheRead = _TryGetInt(breakdown, "cachedInputTokens");
+        var cacheWrite = _TryGetInt(breakdown, "cacheWriteInputTokens") ?? 0;
+        var uncached = Math.Max(0, (_TryGetInt(breakdown, "inputTokens") ?? 0) - (cacheRead ?? 0) - cacheWrite);
+        return new PluginTokenUsage(uncached, _TryGetInt(breakdown, "outputTokens") ?? 0, cacheRead ?? 0, cacheWrite)
+        {
+            CacheReported = cacheRead is not null,
+        };
     }
+
+    private static PluginTokenUsage _Add(PluginTokenUsage left, PluginTokenUsage right) =>
+        new(
+            left.InputTokens + right.InputTokens,
+            left.OutputTokens + right.OutputTokens,
+            left.CacheReadInputTokens + right.CacheReadInputTokens,
+            left.CacheCreationInputTokens + right.CacheCreationInputTokens)
+        {
+            CacheReported = left.CacheReported || right.CacheReported,
+        };
 
     // account/rateLimits/updated carries the whole snapshot, so primary/secondary are replaced wholesale rather
     // than merged: a window the snapshot no longer reports is a window that no longer applies.
@@ -802,7 +874,7 @@ internal sealed class CodexAppServerSessionDriver : IPluginSessionDriver
 
     private void _PublishStatus()
     {
-        var status = new PluginSessionStatus(_contextUsedPercent, _rateLimits);
+        var status = new PluginSessionStatus(_contextUsedPercent, _rateLimits) { ContextTokens = _contextTokens };
         _status = status.HasAny ? status : null;
     }
 
@@ -1035,7 +1107,7 @@ internal sealed class CodexAppServerSessionDriver : IPluginSessionDriver
         await _lifetime.CancelAsync().ConfigureAwait(false);
         await _connection.DisposeAsync().ConfigureAwait(false);
 
-        foreach (var pump in new[] { _notificationPump, _serverRequestPump })
+        foreach (var pump in new[] { _notificationPump, _serverRequestPump, _turnReply })
         {
             if (pump is not null)
             {

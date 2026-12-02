@@ -27,12 +27,6 @@ public sealed class StartupJourney
 {
     private const string RefusedPlugin = "contract-two";
 
-    private static readonly string[] Bundled =
-    [
-        "autopilot", "claude-provider", "cli-agent-provider", "clock", "depot", "example-companion-tool", "example-workspace", "gemini-provider", "git-status",
-        "schedules", "transcript-search", "usage-trend",
-    ];
-
     [Fact]
     public async Task TheCockpitStarts_WithEveryBundledPlugin_RefusingOneBuiltForAnotherContract()
     {
@@ -63,7 +57,8 @@ public sealed class StartupJourney
         Assert.Equal(
             [$"{RefusedPlugin}: {Refusal}"],
             installed.Where(plugin => plugin.ActivationFailure is not null).Select(plugin => $"{plugin.Discovered.FolderId}: {plugin.ActivationFailure}"));
-        Assert.Equal(Bundled, services.GetRequiredService<PluginManager>().Loaded.Select(plugin => plugin.FolderId).Order());
+        var bundled = Directory.GetDirectories(Path.Combine(AppContext.BaseDirectory, BundledPluginInstaller.BundledFolderName)).Select(Path.GetFileName).Order();
+        Assert.Equal(bundled, services.GetRequiredService<PluginManager>().Loaded.Select(plugin => plugin.FolderId).Order());
         Assert.Contains(
             AssemblyLoadContext.All.OfType<PluginLoadContext>().SelectMany(context => context.Assemblies),
             assembly => assembly.GetName().Name == "Cockpit.Plugin.Depot.UI");

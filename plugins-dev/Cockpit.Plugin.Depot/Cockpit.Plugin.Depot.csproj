@@ -46,6 +46,13 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- AC-2445: a chat image's display copy for the phone. Compile-only: the host's own SkiaSharp (through Svg.Skia) loads. -->
+    <PackageReference Include="SkiaSharp" Version="3.119.4">
+      <ExcludeAssets>runtime;native</ExcludeAssets>
+    </PackageReference>
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- AC-1586: the inbox hub's client. Not in the host, so it ships in the plugin folder; its protocol is not one to
          hand-roll. Its Microsoft.Extensions dependencies resolve to the host's own copies. -->
     <PackageReference Include="Microsoft.AspNetCore.SignalR.Client" Version="10.0.14" />

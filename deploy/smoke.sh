@@ -232,9 +232,12 @@ dc exec -T -u app cockpit rm /work/smoke-probe.js
 
 echo "== the brain (AC-1364)"
 brain=/home/agent/Nextcloud/Notes/AI-OS
-brain_image=$(dc config --images | grep -m1 '^rclone/')
+# Into a variable first, here too: compose writes one line at a time, and docker turns its SIGPIPE into a silent exit 255.
+images=$(dc config --images)
+brain_image=$(grep -m1 '^rclone/' <<< "$images")
 log_of() { dc logs --no-color "$1" 2>&1; }
-log_of brain-sync | grep -qF 'no remote nc in the rclone config yet: idle' || fail "brain-sync is not idle on a placeholder config"
+brain_logged() { local out; out=$(log_of brain-sync); grep -qF -- "$1" <<< "$out"; }
+brain_logged 'no remote nc in the rclone config yet: idle' || fail "brain-sync is not idle on a placeholder config"
 # A fake Nextcloud: rclone's own WebDAV server on the compose network, with a login file beside the brain.
 brain_pass=$(openssl rand -hex 16)
 docker run -d --name "$project-webdav" --network "${project}_default" --network-alias nextcloud --entrypoint sh "$brain_image" -c \
@@ -318,7 +321,7 @@ dc start brain-sync >/dev/null
 brain_until
 [ "$(dc exec -T -u agent cockpit cat $brain/Memory/b.md)" = unsynced ] || fail "an unsynced edit was overwritten after the bisync state was lost"
 [ "$(remote 'cat Memory/b.md')" = note ] || fail "the remote changed after the bisync state was lost"
-log_of brain-sync | grep -qF 'nc stopped: files but no bisync state' || fail "brain-sync did not stop on files without bisync state"
+brain_logged 'nc stopped: files but no bisync state' || fail "brain-sync did not stop on files without bisync state"
 # The app password is brain-sync's alone: not in the cockpit's environment, files, image or log.
 for service in cockpit brain-sync; do
   if docker inspect -f '{{json .Config.Env}}' "$(dc ps -q $service)" | grep -qF -e "$brain_pass" -e "$brain_obscured"; then

@@ -58,9 +58,10 @@ public sealed class SessionStartComposer(
             profile: profile,
             globalWorkingDirectory: CockpitBuild.DefaultWorkingDirectory,
             memorySources: memorySources?.Sources.ToMemorySources());
-        var lookupDirectory = string.IsNullOrWhiteSpace(request.WorkingDirectory) ? profileOnly.WorkingDirectory : request.WorkingDirectory;
-        var projectId = request.ProjectId is { Length: > 0 } given ? given : await ProjectIdForDirectoryAsync(lookupDirectory).ConfigureAwait(false);
-        var project = projectId is null ? null : await FindProjectAsync(projectId).ConfigureAwait(false);
+        var projectId = request.ProjectId is { Length: > 0 } || request.StartingPluginId is not null
+            ? request.ProjectId
+            : await _ProjectIdForStartAsync(request.WorkingDirectory, profileOnly.WorkingDirectory).ConfigureAwait(false);
+        var project = await _FindLaunchProjectAsync(projectId, request.ResolvedPluginBrain).ConfigureAwait(false);
         var composed = project is null ? null : await ComposeAsync(project, profile, cancellationToken).ConfigureAwait(false);
         var kind = request.Kind ?? composed?.Kind ?? (TtyRoute.IsDefault(profile, ttyProviders) ? PaneSessionKind.Tty : PaneSessionKind.Sdk);
         var named = !string.IsNullOrWhiteSpace(request.SessionName);
@@ -77,9 +78,24 @@ public sealed class SessionStartComposer(
             IsolateInWorktree = request.IsolateInWorktree ?? composed?.IsolateInWorktree ?? false,
             EnabledMcpServerNames = request.EnabledMcpServerNames ?? composed?.EnabledMcpServerNames,
             LaunchOptions = request.LaunchOptions ?? profile.Defaults?.OptionDefaults,
-            SystemPrompt = request.SystemPrompt ?? composed?.SystemPrompt ?? profileOnly.SystemPrompt,
+            SystemPrompt = request.SystemPrompt ?? composed?.SystemPrompt
+                ?? await _InformationPromptAsync(request.InformationProjectId, profile, cancellationToken).ConfigureAwait(false)
+                ?? profileOnly.SystemPrompt,
             IsComposed = true,
         }, cancellationToken).ConfigureAwait(false);
+    }
+
+    // AC-2439: the project's block for a session that is not the project's; its brain stays out (#220).
+    private async Task<string?> _InformationPromptAsync(string? projectId, SessionProfile profile, CancellationToken cancellationToken)
+    {
+        if (projectId is not { Length: > 0 })
+        {
+            return null;
+        }
+
+        var project = await FindProjectAsync(projectId).ConfigureAwait(false)
+            ?? throw new InvalidOperationException($"There is no project with id '{projectId}'.");
+        return (await ComposeAsync(project with { Assistant = null }, profile, cancellationToken).ConfigureAwait(false)).SystemPrompt;
     }
 
     // AC-1992: the brain this start loads, decided here for every start, composed or not, so neither the dialog nor
@@ -90,14 +106,15 @@ public sealed class SessionStartComposer(
         {
             return request.RoleInstruction;
         }
-        var project = request.ProjectId is { Length: > 0 } projectId ? await FindProjectAsync(projectId).ConfigureAwait(false) : null;
+        var project = await _FindLaunchProjectAsync(request.ProjectId, request.ResolvedPluginBrain).ConfigureAwait(false);
         var brainInstruction = SessionStartDefaults.ResolveBrainInstruction(project, request.Profile, memorySources?.Sources.ToMemorySources());
         return request.RoleWarning is null ? brainInstruction : string.Join("\n\n", new[] { brainInstruction, request.RoleWarning }.Where(text => !string.IsNullOrWhiteSpace(text)));
     }
 
     // AC-2220: the brain reference itself, by the same precedence, for the session's MCP servers.
     public async Task<string?> BrainAsync(SessionLaunchRequest request) =>
-        SessionStartDefaults.ResolveAssistant(request.ProjectId is { Length: > 0 } projectId ? await FindProjectAsync(projectId).ConfigureAwait(false) : null, request.Profile);
+        request.ResolvedPluginBrain ?? SessionStartDefaults.ResolveAssistant(
+            await _FindLaunchProjectAsync(request.ProjectId, null).ConfigureAwait(false), request.Profile);
 
     internal async Task<SessionLaunchRequest> ComposeRoleAsync(SessionLaunchRequest request, CancellationToken cancellationToken)
     {
@@ -111,7 +128,7 @@ public sealed class SessionStartComposer(
         timeout.CancelAfter(TimeSpan.FromSeconds(5));
         try
         {
-            var project = request.ProjectId is { Length: > 0 } id ? await FindProjectAsync(id).WaitAsync(timeout.Token).ConfigureAwait(false) : null;
+            var project = await _FindLaunchProjectAsync(request.ProjectId, request.ResolvedPluginBrain).WaitAsync(timeout.Token).ConfigureAwait(false);
             var brain = await (roles ?? new SessionRoleResolver(memorySources)).ResolveAsync(project, request.Profile, timeout.Token)
                 .WaitAsync(timeout.Token).ConfigureAwait(false);
             if (brain?.Source.LoadRoleAsync is { } load)
@@ -202,6 +219,19 @@ public sealed class SessionStartComposer(
 
     public async Task<Project?> FindProjectAsync(string projectId) =>
         (await projects.LoadAsync().ConfigureAwait(false)).Projects.FirstOrDefault(project => project.Id == projectId);
+
+    private async Task<Project?> _FindLaunchProjectAsync(string? projectId, string? resolvedPluginBrain)
+    {
+        var project = projectId is { Length: > 0 } ? await FindProjectAsync(projectId).ConfigureAwait(false) : null;
+        return project is not null && resolvedPluginBrain is not null ? project with { Assistant = resolvedPluginBrain } : project;
+    }
+
+    internal Task<string?> ProjectIdForStartAsync(string? directory, SessionProfile profile) =>
+        _ProjectIdForStartAsync(directory, SessionStartDefaults.Resolve(null, profile,
+            globalWorkingDirectory: CockpitBuild.DefaultWorkingDirectory).WorkingDirectory);
+
+    private Task<string?> _ProjectIdForStartAsync(string? directory, string? defaultDirectory) =>
+        ProjectIdForDirectoryAsync(string.IsNullOrWhiteSpace(directory) ? defaultDirectory : directory);
 
     // The folder as requested, never the worktree a start derives from it: a run's own worktree belongs to no project,
     // the repository it was cut from does (AC-320). An unreadable list or registry costs that answer, not the start.

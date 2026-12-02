@@ -123,6 +123,7 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
 
     // The panes a start from this window asked to select, by the id it minted; selected when they land.
     private readonly HashSet<string> _selectOnLanding = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, SessionPanelViewModel> _lastSelectedByDesk = new(StringComparer.Ordinal);
     private readonly ISessionDialogService? _dialogService;
     private Func<CockpitViewModel, string?, Task>? _presentOptions;
     private Func<PluginManagerViewModel, PluginStoreFilter?, Task>? _presentPluginStore;
@@ -142,6 +143,7 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
     private readonly ISessionStateCache? _sessionStateRecorder;
     private readonly ISessionStateStore? _sessionStateStore;
     private readonly IConversationIndex? _conversationIndex;
+    private Task _conversationCloseStaging = Task.CompletedTask;
     private readonly SessionRestorePlanner? _sessionRestorePlanner;
     private readonly IWorktreeReconcileGate? _worktreeReconcileGate;
     private readonly ILogger<CockpitViewModel>? _logger;
@@ -714,13 +716,17 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
     // AC-1829: while the saved sessions are still coming back this area shows skeletons, never "No sessions yet".
     public bool ShowSessionsSkeleton => IsRestoringSessions && !HasSessionsHere && !OpenServerGroups.Any() && Workspaces.IsSessionsActive && !SimpleView && !IsRemoteWindow;
 
+    public bool IsLoadingWorkspace => IsRestoringSessions || IsLoadingProjects;
+
     // AC-1829: App holds these from the moment the window exists until the session restore and first project read land.
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ShowSessionEmptyState))]
     [NotifyPropertyChangedFor(nameof(ShowSessionsSkeleton))]
+    [NotifyPropertyChangedFor(nameof(IsLoadingWorkspace))]
     private bool _isRestoringSessions;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsLoadingWorkspace))]
     private bool _isLoadingProjects;
 
     // Whether the workspace now showing holds any session. Deliberately not `HasSessions`: a fresh
@@ -1924,14 +1930,27 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
 
     // ── AC-67: macOS render-backend selector (Auto / Metal / OpenGL / Software) ──────────────────────────────
     private readonly IRenderingSettingsStore? _renderingSettingsStore;
+    private readonly IGpuDeviceProvider? _gpuDeviceProvider;
 
     // The backend the app actually started on (what it is rendering with now), so a save can tell whether
     // the operator's choice differs and a restart is needed. Fixed for the session — only a restart re-reads it.
     private RenderBackendChoice _startupRenderBackend = RenderBackendChoice.Auto;
+    private bool _startupRenderBackendSet;
+    private static readonly GpuDeviceOption AutomaticGpuDevice = new("Automatisch", null);
+    private string? _startupGpuDeviceName;
 
     // Selected item in the Options render-backend dropdown (AC-67): Auto / Metal / OpenGL / Software.
     [ObservableProperty]
     private string _renderBackendSelection = "Auto";
+
+    [ObservableProperty]
+    private GpuDeviceOption _selectedGpuDevice = AutomaticGpuDevice;
+
+    [ObservableProperty]
+    private bool _gpuPreferenceNeedsRestart;
+
+    [ObservableProperty]
+    private string _gpuDeviceFallback = string.Empty;
 
     // True once a saved render-backend choice differs from what this process started on — reveals "Restart now".
     [ObservableProperty]
@@ -1942,6 +1961,49 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
 
     // The render-backend choices offered by the Options dropdown.
     public IReadOnlyList<string> RenderBackendChoices { get; } = ["Auto", "Metal", "OpenGL", "Software"];
+
+    // AC-2460: the Windows render-mode radios in Options → Appearance; the notice is set when startup fell back.
+    public bool ShowRenderModeSetting => IsWindowsPlatform && !IsRemoteWindow;
+
+    public string RenderModeFallbackNotice { get; } = Program.RenderModeFallbackNotice;
+
+    // "Later" closes the restart bar for this Options session only; nothing is written.
+    private bool _renderBarDismissed;
+
+    // The bar shows only when the saved mode differs from the one this process started on.
+    private bool RenderChoiceNeedsRestart(RenderBackendChoice saved) =>
+        saved != _startupRenderBackend && !_renderBarDismissed;
+
+    // Only picks the mode; the existing Apply/OK route saves it.
+    [RelayCommand]
+    private void SelectRenderMode(string mode) => RenderBackendSelection = mode;
+
+    [RelayCommand]
+    private void DismissRenderBackendRestart()
+    {
+        _renderBarDismissed = true;
+        RenderBackendNeedsRestart = false;
+    }
+
+    // "Nu herstarten": open changes follow the normal Apply first, then the existing restart route.
+    [RelayCommand]
+    private async Task RestartForRenderModeAsync()
+    {
+        if (RefreshPendingOptionChanges())
+        {
+            await ApplyOptionsAndStayAsync();
+            if (OptionsApplyBlocked)
+            {
+                return;
+            }
+        }
+
+        RestartApp();
+    }
+
+    public ObservableCollection<GpuDeviceOption> GpuDevices { get; } = [AutomaticGpuDevice];
+
+    public bool ShowGpuPreference => IsWindowsPlatform && !IsRemoteWindow && _gpuDeviceProvider is not null;
 
     // True on macOS, where the render backend is a real choice; gates the setting's visibility.
     public bool IsMacOsPlatform { get; } = RuntimeInformation.IsOSPlatform(OSPlatform.OSX);
@@ -1955,6 +2017,8 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
         RenderBackendChoice.Metal => "Metal",
         RenderBackendChoice.OpenGl => "OpenGL",
         RenderBackendChoice.Software => "Software",
+        RenderBackendChoice.Angle => "ANGLE",
+        RenderBackendChoice.Wgl => "WGL",
         _ => "Auto",
     };
 
@@ -1963,6 +2027,8 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
         "Metal" => RenderBackendChoice.Metal,
         "OpenGL" => RenderBackendChoice.OpenGl,
         "Software" => RenderBackendChoice.Software,
+        "ANGLE" => RenderBackendChoice.Angle,
+        "WGL" => RenderBackendChoice.Wgl,
         _ => RenderBackendChoice.Auto,
     };
 
@@ -1974,10 +2040,49 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
         }
 
         var settings = await _renderingSettingsStore.LoadAsync();
-        _startupRenderBackend = settings.Backend;
+        _startupRenderBackend = Program.StartupRenderBackend ?? (_startupRenderBackendSet ? _startupRenderBackend : settings.Backend);
+        _startupRenderBackendSet = true;
+        _renderBarDismissed = false;
         RenderBackendSelection = RenderBackendLabel(settings.Backend);
-        RenderBackendNeedsRestart = false;
+        RenderBackendNeedsRestart = RenderChoiceNeedsRestart(settings.Backend);
+        await _LoadGpuDevicesAsync(settings.GpuDeviceName);
     }
+
+    private async Task _RefreshGpuDevicesAsync()
+    {
+        if (ShowGpuPreference && _renderingSettingsStore is not null)
+        {
+            var settings = await _renderingSettingsStore.LoadAsync();
+            await _LoadGpuDevicesAsync(settings.GpuDeviceName);
+        }
+    }
+
+    private async Task _LoadGpuDevicesAsync(string deviceName)
+    {
+        if (!ShowGpuPreference || _gpuDeviceProvider is not { } provider)
+        {
+            return;
+        }
+
+        _startupGpuDeviceName ??= Program.StartupGpuDeviceName ?? deviceName;
+        var names = await Task.Run(provider.GetDeviceNames);
+        GpuDevices.Clear();
+        GpuDevices.Add(AutomaticGpuDevice);
+        foreach (var name in names)
+        {
+            GpuDevices.Add(new GpuDeviceOption(name, name));
+        }
+
+        var selected = _FindGpuDevice(deviceName) ?? AutomaticGpuDevice;
+        SelectedGpuDevice = selected;
+        GpuDeviceFallback = deviceName.Length > 0 && selected.DeviceName is null
+            ? $"‘{deviceName}’ is niet beschikbaar. Cockpit gebruikt Automatisch."
+            : string.Empty;
+        GpuPreferenceNeedsRestart = selected.DeviceName != _FindGpuDevice(_startupGpuDeviceName)?.DeviceName;
+    }
+
+    private GpuDeviceOption? _FindGpuDevice(string? name) =>
+        GpuDevices.FirstOrDefault(device => string.Equals(device.DeviceName, name, StringComparison.OrdinalIgnoreCase));
 
     // Persists the render-backend choice (AC-67). Avalonia fixes the backend once at startup, so a save that
     // changes it from what this process started on flags `RenderBackendNeedsRestart` to offer a restart.
@@ -1990,8 +2095,18 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
         }
 
         var choice = RenderBackendFromLabel(RenderBackendSelection);
-        await _renderingSettingsStore.SaveAsync(new RenderingSettings { Backend = choice });
-        RenderBackendNeedsRestart = choice != _startupRenderBackend;
+        var deviceName = ShowGpuPreference
+            ? SelectedGpuDevice?.DeviceName ?? string.Empty
+            : (await _renderingSettingsStore.LoadAsync()).GpuDeviceName;
+        if (ShowGpuPreference && deviceName.Length > 0)
+        {
+            await _LoadGpuDevicesAsync(deviceName);
+            deviceName = SelectedGpuDevice?.DeviceName ?? string.Empty;
+        }
+        await _renderingSettingsStore.SaveAsync(new RenderingSettings { Backend = choice, GpuDeviceName = deviceName });
+        GpuPreferenceNeedsRestart = SelectedGpuDevice?.DeviceName != _FindGpuDevice(_startupGpuDeviceName)?.DeviceName;
+        _renderBarDismissed = false;
+        RenderBackendNeedsRestart = RenderChoiceNeedsRestart(choice);
         RenderingSettingsStatus = "Saved";
     }
     // ─────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -2230,12 +2345,18 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
     [ObservableProperty]
     private string _transcriptDisplaySettingsStatus = string.Empty;
 
-    // Which metrics the header's usage pill shows (AC-105), as three toggles composed into the saved field list.
+    // Which metrics the header's usage pill shows (AC-105), as toggles composed into the saved field list.
     [ObservableProperty]
     private bool _showUsagePillContext = true;
 
     [ObservableProperty]
     private bool _showUsagePillSessionUsage;
+
+    [ObservableProperty]
+    private bool _showUsagePillCacheHitRate;
+
+    [ObservableProperty]
+    private bool _showUsagePillCacheTemperature;
 
     // #1105 A2: one toggle for every rolling allowance window a provider reports, replacing the earlier pair of
     // Claude-specific five-hour/weekly toggles that left a differently-shaped window (Codex's 7d) undrawable.
@@ -3122,7 +3243,11 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
 
     partial void OnShowUsagePillRateWindowsChanged(bool value) => ApplyUsagePillFields();
 
-    // The chosen usage-pill fields in display order, composed from the three toggles.
+    partial void OnShowUsagePillCacheHitRateChanged(bool value) => ApplyUsagePillFields();
+
+    partial void OnShowUsagePillCacheTemperatureChanged(bool value) => ApplyUsagePillFields();
+
+    // The chosen usage-pill fields in display order, composed from the toggles.
     private IReadOnlyList<UsagePillField> ComposeUsagePillFields()
     {
         var fields = new List<UsagePillField>();
@@ -3134,6 +3259,16 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
         if (ShowUsagePillSessionUsage)
         {
             fields.Add(UsagePillField.SessionUsage);
+        }
+
+        if (ShowUsagePillCacheHitRate)
+        {
+            fields.Add(UsagePillField.CacheHitRate);
+        }
+
+        if (ShowUsagePillCacheTemperature)
+        {
+            fields.Add(UsagePillField.CacheTemperature);
         }
 
         if (ShowUsagePillRateWindows)
@@ -3192,6 +3327,10 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
         if (newValue is not null)
         {
             newValue.IsSelected = true;
+            if (SessionWorkspacePlacement.Resolve(newValue, SessionWorkspacePlacement.FirstSessionsWorkspaceId(Workspaces.Settings)) is { } deskId)
+            {
+                _lastSelectedByDesk[deskId] = newValue;
+            }
         }
 
         RefreshPaneVisibility();
@@ -3457,6 +3596,17 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
             OnPropertyChanged(nameof(GridColumns));
             OnPropertyChanged(nameof(ShowZoomButton));
 
+            // A selection left on another desk would point the sidebar and `list_sessions` at a hidden pane.
+            if (!SimpleView && SelectedSession is { } selected && !BelongsToActiveWorkspace(selected))
+            {
+                SelectedSession = Workspaces.Active is { } desk
+                    && _lastSelectedByDesk.TryGetValue(desk.Id, out var last)
+                    && Sessions.Contains(last)
+                    && BelongsToActiveWorkspace(last)
+                    ? last
+                    : Sessions.FirstOrDefault(BelongsToActiveWorkspace);
+            }
+
             // A desk can arrange itself differently from the last one, so switching re-reads the effective layout
             // and re-docks the TTY headers — the same work Options changing does, for the same reason.
             // It ends in RefreshPaneVisibility, which is also what keeps the other desks' sessions alive but unshown.
@@ -3707,7 +3857,8 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
         Cockpit.Core.HeavyRuns.IHeavyRunSettingsStore? heavyRunSettingsStore = null,
         Cockpit.Core.HeavyRuns.IHeavyRunSettingsRefresh? heavyRunSettingsRefresh = null,
         IEnumerable<Cockpit.Core.Abstractions.Mentions.IMentionSource>? mentionSources = null,
-        bool deferOptionsLoad = false)
+        bool deferOptionsLoad = false,
+        IGpuDeviceProvider? gpuDeviceProvider = null)
     {
         MentionSources = mentionSources;
         _heavyRunSettingsStore = heavyRunSettingsStore;
@@ -3952,6 +4103,7 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
         // Read fresh on every refresh rather than captured, because the desk follows the operator's selection.
         AgentLineInspector.Desk = _SelectedSessionDesk;
         _renderingSettingsStore = renderingSettingsStore;
+        _gpuDeviceProvider = gpuDeviceProvider;
         _transcriptionAdvisor = transcriptionAdvisor;
         _transcriptionCalibrator = transcriptionCalibrator;
         _transcriptionCalibrationStore = transcriptionCalibrationStore;
@@ -4520,6 +4672,8 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
         var settings = await _usagePillSettingsStore.LoadAsync();
         ShowUsagePillContext = settings.VisibleFields.Contains(UsagePillField.Context);
         ShowUsagePillSessionUsage = settings.VisibleFields.Contains(UsagePillField.SessionUsage);
+        ShowUsagePillCacheHitRate = settings.VisibleFields.Contains(UsagePillField.CacheHitRate);
+        ShowUsagePillCacheTemperature = settings.VisibleFields.Contains(UsagePillField.CacheTemperature);
         ShowUsagePillRateWindows = settings.VisibleFields.Contains(UsagePillField.RateWindows);
     }
 
@@ -6667,9 +6821,9 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
 
         // Hold the prompt until the started pane is ready, then submit it as the first turn. Target by pane id so a
         // concurrently opened session cannot catch the prompt.
-        if (paneId is not null && !string.IsNullOrWhiteSpace(prompt))
+        if (!string.IsNullOrWhiteSpace(prompt) && Sessions.FirstOrDefault(session => session.PaneId == paneId) is { } pane)
         {
-            Sessions.FirstOrDefault(session => session.PaneId == paneId)?.SubmitPromptWhenReady(prompt);
+            await pane.SubmitPromptWhenReadyAsync(prompt);
         }
 
         return name;
@@ -7078,7 +7232,7 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
     // A landed pane closes as the operator's close does; one that never landed lets go of what was made for it.
     internal async Task StopHostedAsync(SessionPanelHandle handle)
     {
-        if (handle.Pane is { } pane && Sessions.Contains(pane))
+        if (handle.Pane is { } pane && (pane.IsClosing || Sessions.Contains(pane)))
         {
             await CloseSessionAsync(pane);
             return;
@@ -7518,6 +7672,7 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
         BeginOptionsEdit();
         var shown = present(this, category);
         await Task.WhenAll(
+            _LoadOptionsPageAsync("general", _RefreshGpuDevicesAsync),
             _LoadOptionsPageAsync("voice", _RefreshAudioDevicesAsync),
             _LoadOptionsPageAsync("profiles", () => Profiles?.LoadAsync() ?? Task.CompletedTask),
             _LoadOptionsPageAsync("mcp-servers", () => McpServers?.LoadAsync() ?? Task.CompletedTask),
@@ -7534,7 +7689,7 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
         await shown;
     }
 
-    private static readonly string[] _OptionsPagesLoadedAfterOpen = ["voice", "profiles", "mcp-servers", "swarm"];
+    private static readonly string[] _OptionsPagesLoadedAfterOpen = ["general", "voice", "profiles", "mcp-servers", "swarm"];
 
     private bool _optionsOpenPresented;
 
@@ -7897,7 +8052,7 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
         await SaveVoiceSettingsCommand.ExecuteAsync(null);
         _optionsSavingCategory = "shortcuts";
         await SaveShortcutSettingsCommand.ExecuteAsync(null);
-        _optionsSavingCategory = "appearance";
+        _optionsSavingCategory = ShowGpuPreference ? "general" : "appearance";
         await SaveRenderingSettingsCommand.ExecuteAsync(null);
     }
 
@@ -8374,6 +8529,8 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
         var usagePill = new UsagePillSettings();
         ShowUsagePillContext = usagePill.VisibleFields.Contains(UsagePillField.Context);
         ShowUsagePillSessionUsage = usagePill.VisibleFields.Contains(UsagePillField.SessionUsage);
+        ShowUsagePillCacheHitRate = usagePill.VisibleFields.Contains(UsagePillField.CacheHitRate);
+        ShowUsagePillCacheTemperature = usagePill.VisibleFields.Contains(UsagePillField.CacheTemperature);
         ShowUsagePillRateWindows = usagePill.VisibleFields.Contains(UsagePillField.RateWindows);
 
         var behavior = new SessionBehaviorSettings();
@@ -8446,6 +8603,8 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
         OrchestratorMcpEnabled = true;
 
         RenderBackendSelection = RenderBackendLabel(new RenderingSettings().Backend);
+        SelectedGpuDevice = AutomaticGpuDevice;
+        GpuDeviceFallback = string.Empty;
         WorktreeRoot = new WorktreeSettings().Root ?? string.Empty;
         CloneRoot = new CloneSettings().Root ?? string.Empty;
 
@@ -9984,12 +10143,14 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
     private async Task CloseSessionAsync(SessionPanelViewModel session)
     {
         var index = Sessions.IndexOf(session);
-        if (index < 0)
+        if (index < 0 || session.IsClosing)
         {
             return;
         }
 
-        await RecordConversationAsync(session, closed: true);
+        session.IsClosing = true;
+        string paneId = session.PaneId;
+        ConversationRecord? close = _ConversationRecord(session, closed: true);
 
         session.PropertyChanged -= OnSessionPropertyChanged;
         session.CloseRequested -= OnSessionCloseRequested;
@@ -10008,34 +10169,45 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
 
         Sessions.RemoveAt(index);
 
-        // AC-410: a pane persisted at AddSession time (an AI session, started or merely restored) must stop
-        // offering to come back once it is deliberately closed. A plain terminal never set HasPersistedPane, so
-        // this is a no-op for it rather than a workspace write nothing asked for.
-        if (session.HasPersistedPane)
-        {
-            _ = Workspaces.RemovePaneAsync(session.WorkspaceId, session.PaneId);
-        }
-
         // AC-410: the plan and the resolved working directory are only ever read again by _StartRestoredSessionAsync
         // for this pane's own RestoreDecided — a closed pane raises neither again, so holding these past close
         // would only grow the two dictionaries for the life of the app.
         _restorePlans.Remove(session.PaneId);
         _restoreWorkingDirectories.Remove(session.PaneId);
 
-        // Best-effort, for the same reason the worktree release below is: the panel is already out of the collection,
-        // so a dispose that throws must not take the host-side teardown with it.
-        try
+        if (ReferenceEquals(SelectedSession, session))
         {
-            await session.DisposeAsync();
-        }
-        catch (Exception)
-        {
-            // The panel is already gone from the UI; what still matters is the teardown below.
+            SelectedSession = Sessions.Count == 0
+                ? null
+                : Sessions[Math.Min(index, Sessions.Count - 1)];
         }
 
-        // AC-834: the diagram (AC-810) and whiteboard (AC-823) registries are the same shape and were never released
-        // here at all, so their "agent connected" bar outlived the agent — a coupling nobody could disconnect held the
-        // surface against every other session (IsCoupledByAnother) for the life of the app (AC-34).
+        if (ReferenceEquals(SimpleSelectedSession, session))
+        {
+            SimpleSelectedSession = null;
+        }
+
+        if (Sessions.Count == 0)
+        {
+            IsZoomed = false;
+        }
+
+        Task dispose = _TearDownPaneStepAsync(paneId, "pane dispose", () => session.DisposeAsync().AsTask());
+        if (close is not null && _conversationIndex is { } conversationIndex)
+        {
+            Task previous = _conversationCloseStaging;
+            _conversationCloseStaging = Task.Run(async () =>
+            {
+                await previous.ConfigureAwait(false);
+                await _TearDownPaneStepAsync(paneId, "conversation close staging", () => conversationIndex.StageCloseAsync(close)).ConfigureAwait(false);
+            });
+        }
+
+        Task workspaceRemove = session.HasPersistedPane
+            ? _TearDownPaneStepAsync(session.PaneId, "workspace remove", () => Workspaces.RemovePaneAsync(session.WorkspaceId, session.PaneId))
+            : Task.CompletedTask;
+        await dispose;
+
         _terminals?.SessionEnded(session.PaneId);
         _diagrams?.SessionEnded(session.PaneId);
         _whiteboards?.SessionEnded(session.PaneId);
@@ -10053,56 +10225,53 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
         // worktree_create MCP tool never sets it, and used to outlive its own pane's close because of that gap (AC-85).
         if (_worktreeManager is not null)
         {
-            try
-            {
-                await _worktreeManager.ReleaseAsync(session.PaneId);
-            }
-            catch (Exception)
-            {
-                // Left for the startup reconcile.
-            }
+            await _TearDownPaneStepAsync(session.PaneId, "worktree release", () => _worktreeManager.ReleaseAsync(session.PaneId));
 
             // A closed session's worktree was just removed or retained; keep the status-bar counter current.
-            _ = Worktrees.RefreshCountAsync();
+            await _TearDownPaneStepAsync(session.PaneId, "worktree count refresh", Worktrees.RefreshCountAsync);
         }
 
-        if (ReferenceEquals(SelectedSession, session))
-        {
-            SelectedSession = Sessions.Count == 0
-                ? null
-                : Sessions[Math.Min(index, Sessions.Count - 1)];
-        }
+        await workspaceRemove;
+    }
 
-        // AC-1304 criterion 1(a): the Simple stand's own selection, which nothing cleared — closing the conversation
-        // it drew left the column pointing at a session that no longer exists. Null, not the neighbour the panels
-        // stand falls back to: this stand then draws the assistant, or the start screen — the second of its doors.
-        if (ReferenceEquals(SimpleSelectedSession, session))
+    private async Task _TearDownPaneStepAsync(string paneId, string step, Func<Task> action)
+    {
+        long started = Stopwatch.GetTimestamp();
+        try
         {
-            SimpleSelectedSession = null;
+            await action().ConfigureAwait(false);
         }
-
-        if (Sessions.Count == 0)
+        catch (Exception exception)
         {
-            IsZoomed = false;
+            _logger?.LogWarning("Pane {PaneId} {Step} failed ({ErrorType}).", paneId, step, exception.GetType().Name);
+        }
+        finally
+        {
+            _logger?.LogInformation("Pane {PaneId} {Step} finished after {ElapsedMs} ms.", paneId, step, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
         }
     }
 
     // AC-1531: what the pane knows of its conversation; profile, provider, place and conversation id the index takes from
     // the session-state recorder. A plain terminal never persisted a pane, and a pane on a server is not this machine's.
     // The transcript path is spelled out here because its owner (`SessionTranscriptLog.LogPath`) is internal to Infrastructure.
-    private Task RecordConversationAsync(SessionPanelViewModel session, bool closed)
+    private Task RecordConversationAsync(SessionPanelViewModel session, bool closed) =>
+        _conversationIndex is { } index && _ConversationRecord(session, closed) is { } record
+            ? index.RecordAsync(record)
+            : Task.CompletedTask;
+
+    private ConversationRecord? _ConversationRecord(SessionPanelViewModel session, bool closed)
     {
         if (_conversationIndex is null || !session.HasPersistedPane || session.IsRemote)
         {
-            return Task.CompletedTask;
+            return null;
         }
 
         var now = DateTimeOffset.UtcNow;
-        return _conversationIndex.RecordAsync(new ConversationRecord(
+        return new ConversationRecord(
             session.PaneId, session.Title, session.ProjectId, session.WorkingDirectory, session.ActiveProfileLabel, null, null,
             SessionConversationIdState.Unknown, now, now, session.SessionStatus.ToString(), closed ? now : null, session.StartedByTheAssistant,
             IsAssistant: false,
-            session is SessionViewModel ? Path.Combine(CockpitBuild.StateRoot, "transcripts", session.PaneId + ".jsonl") : null));
+            session is SessionViewModel ? Path.Combine(CockpitBuild.StateRoot, "transcripts", session.PaneId + ".jsonl") : null);
     }
 
     // AC-1531: a conversation from the index back on screen — the open pane or the assistant selected, otherwise a new pane
@@ -10292,6 +10461,7 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
     // self-close, or the isolation refusal below — so an embedder (Autopilot) awaiting the session can tell it died
     // rather than hang.
     private readonly Dictionary<SessionPanelViewModel, TaskCompletionSource<string?>> _embeddedSessionEnded = [];
+    private readonly Dictionary<SessionPanelViewModel, Task> _embeddedSessionStarts = [];
 
     // AC-1389: the one view each embedded session has, by pane id, so a plugin's UI part can ask for it by id.
     private readonly Dictionary<string, Control> _embeddedSessionViews = new(StringComparer.Ordinal);
@@ -10432,6 +10602,7 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
             return;
         }
 
+        TaskCompletionSource? starting = null;
         try
         {
             var profiles = await _sessionProfileStore.LoadAsync();
@@ -10457,10 +10628,16 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
 
             // Isolate first when asked (AC-85): an embedded run that edits files — Autopilot — gets its own worktree
             // and branch rather than the operator's real checkout, keyed on this session's pane like the dialog path.
+            starting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _embeddedSessionStarts.Add(session, starting.Task);
             string? workingDirectory;
             try
             {
                 workingDirectory = await _ResolveEmbeddedWorkingDirectoryAsync(session, request, profile);
+                if (_worktreeManager is not null && !string.IsNullOrWhiteSpace(workingDirectory))
+                {
+                    await _worktreeManager.HoldRunWorktreeAsync(workingDirectory, session.PaneId);
+                }
             }
             catch (Exception isolationFailure)
             {
@@ -10468,7 +10645,13 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
                 // prevent.
                 var reason = $"Could not isolate this run: {isolationFailure.Message}";
                 session.Statusline = reason;
+                starting.TrySetResult();
                 await _CloseEmbeddedSessionAsync(session, reason);
+                return;
+            }
+
+            if (!_IsEmbeddedSessionLive(session))
+            {
                 return;
             }
 
@@ -10476,6 +10659,10 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
             // plugin what it gives a starting session, and that answer may depend on the project, so a project
             // established afterwards would arrive too late to be used.
             await _ApplyEmbeddedProjectAsync(session, request);
+            if (!_IsEmbeddedSessionLive(session))
+            {
+                return;
+            }
 
             // A self-driving run (AC-152) asks for a more autonomous mode, and when it opts into the "worktree is the
             // boundary" stance (PreApproveAllTools, AC-215) its SDK tool permissions — including shell and edits — are
@@ -10496,11 +10683,9 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
                 preApprovedTools: request.PreApprovedTools,
                 preApproveAllTools: request.PreApproveAllTools);
 
-            // Closed while the driver was launching: the teardown that ran then disposed a session whose runtime did
-            // not exist yet, so tear it down now that it does — or its pty and child process outlive the workspace.
+            starting.TrySetResult();
             if (!_IsEmbeddedSessionLive(session))
             {
-                await _TeardownEmbeddedSessionAsync(session);
                 return;
             }
 
@@ -10532,6 +10717,7 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
         }
         catch (Exception)
         {
+            starting?.TrySetResult();
             // A failed embedded start must not take the app down — and it must not leave the session's Completion
             // unresolved either, or an embedder awaiting it (an Autopilot step) hangs forever.
             try
@@ -10545,6 +10731,11 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
             {
                 // Nothing more to do; the session surfaces its own failed state.
             }
+        }
+        finally
+        {
+            starting?.TrySetResult();
+            _embeddedSessionStarts.Remove(session);
         }
     }
 
@@ -10726,13 +10917,11 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
     public async Task<Cockpit.Plugins.Abstractions.Workspaces.PluginWorktreeInfo?> CreateRunWorktreeAsync(string repositoryDirectory, string? label, string? baseRef, CancellationToken cancellationToken)
     {
         if (_worktreeManager is null
-            || string.IsNullOrWhiteSpace(repositoryDirectory)
-            || await _worktreeManager.DetectRepositoryAsync(repositoryDirectory, cancellationToken) is null)
+            || await _worktreeManager.CreateForRunAsync(repositoryDirectory, label, baseRef, cancellationToken) is not { } worktree)
         {
             return null;
         }
 
-        var worktree = await _worktreeManager.CreateForSessionAsync(Guid.NewGuid().ToString("N"), label, repositoryDirectory, baseRef: baseRef, cancellationToken: cancellationToken);
         return new Cockpit.Plugins.Abstractions.Workspaces.PluginWorktreeInfo(worktree.Path, worktree.Branch);
     }
 
@@ -10806,6 +10995,12 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
         if (_embeddedSessionEnded.Remove(session, out var ended))
         {
             ended.TrySetResult(endReason);
+        }
+
+        // Disposal and lease release must follow an in-flight start, including one still acquiring its hold.
+        if (_embeddedSessionStarts.TryGetValue(session, out var starting))
+        {
+            await starting;
         }
 
         // Best-effort for the same reason as the grid close path — and more so here, because this runs
@@ -10990,6 +11185,7 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
         Sessions.Clear();
         _lastStatus.Clear();
 
+        await _conversationCloseStaging;
         Cockpit.App.Logging.LifecycleLog.Write("Cockpit teardown complete.");
     }
 

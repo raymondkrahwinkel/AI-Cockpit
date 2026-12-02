@@ -1,3 +1,4 @@
+using Cockpit.Infrastructure.Plugins;
 using Cockpit.App.Composition;
 using Cockpit.App.Services;
 using Cockpit.App.ViewModels;
@@ -36,10 +37,13 @@ internal static class AssistantAgentGatewayGraph
         ProjectCatalog? projects = null,
         IProviderModelIntelligence? providerIntelligence = null,
         TimeSpan? modelIntelligenceBudget = null,
-        Cockpit.Core.Sessions.SessionMcpMounts? mcpMounts = null) =>
+        Cockpit.Core.Sessions.SessionMcpMounts? mcpMounts = null,
+        SessionLauncher? launcher = null,
+        IProjectMemorySourceRegistry? memorySources = null,
+        SessionStartComposer? sessionStartComposer = null) =>
         new(
             sessions,
-            DesktopLauncher.Over(cockpit, sessions, worktreeManager, mcpServerCatalog),
+            launcher ?? DesktopLauncher.Over(cockpit, sessions, worktreeManager, mcpServerCatalog),
             projects ?? TestProjects.Catalog(sharedSources: sharedProjectSources),
             new ProjectComposerAdapter(new ProjectComposer(profiles, mcpServerCatalog)),
             watcher,
@@ -56,5 +60,7 @@ internal static class AssistantAgentGatewayGraph
             worktreeManager,
             projectFields,
             mcpServers: mcpServerCatalog,
-            mcpMounts: mcpMounts);
+            mcpMounts: mcpMounts,
+            memorySources: memorySources,
+            sessionStartComposer: sessionStartComposer);
 }

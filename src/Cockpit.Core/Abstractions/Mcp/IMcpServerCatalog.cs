@@ -20,4 +20,8 @@ public interface IMcpServerCatalog
     /// pickers today: a <em>remove</em> overlay takes full effect, but <em>add or replace</em> does not — fan-out resolves selected names against the unscoped registry, where a project-owned server stays invisible.
     /// </summary>
     Task<IReadOnlyList<McpServerConfig>> GetServersForProjectAsync(string? projectId, CancellationToken cancellationToken = default);
+
+    // AC-2439: the offered servers that serve the project's memory rows, its brain's own aside, and not turned off by it.
+    Task<IReadOnlyList<string>> GetMemoryServerNamesAsync(string projectId, CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlyList<string>>([]);
 }

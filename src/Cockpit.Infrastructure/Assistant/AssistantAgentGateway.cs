@@ -50,7 +50,8 @@ internal sealed partial class AssistantAgentGateway(
     Cockpit.Core.Sessions.SessionMcpMounts? mcpMounts = null,
     SessionRoleResolver? roles = null,
     Cockpit.Infrastructure.Plugins.IProjectMemorySourceRegistry? memorySources = null,
-    IAssistantSettingsStore? assistantSettings = null) : IAssistantAgentGateway, ISingletonService
+    IAssistantSettingsStore? assistantSettings = null,
+    SessionStartComposer? sessionStartComposer = null) : IAssistantAgentGateway, ISingletonService
 {
     private static readonly StringComparison _PathComparison =
         OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
@@ -74,6 +75,8 @@ internal sealed partial class AssistantAgentGateway(
 
     private async Task<AgentSpawnResult> _SpawnAsync(AgentSpawnRequest request, CancellationToken cancellationToken)
     {
+        var pluginId = request.Target.PluginId;
+
         // Read before anything else: this is file-backed and the only genuinely slow step in the whole call.
         var known = await profiles.LoadAsync(cancellationToken).ConfigureAwait(false);
 
@@ -83,7 +86,9 @@ internal sealed partial class AssistantAgentGateway(
         if (workspace is null)
         {
             return await _RefuseSpawnAsync(request, workspaceName: null,
-                $"There is no workspace with id '{request.Target.WorkspaceId}'. List the workspaces and name one of those.",
+                pluginId is not null && request.Target.WorkspaceId.Length == 0
+                    ? "There is no Sessions desk available."
+                    : $"There is no workspace with id '{request.Target.WorkspaceId}'. List the workspaces and name one of those.",
                 cancellationToken).ConfigureAwait(false);
         }
 
@@ -99,15 +104,31 @@ internal sealed partial class AssistantAgentGateway(
         // AC-773: the project named by id, if any — looked up via `ISessionLauncher.FindProjectByIdAsync`, never
         // re-derived here. An unknown id is refused rather than silently falling back to a folder guess.
         Project? project = null;
-        if (request.ProjectId is { Length: > 0 } requestedProjectId)
+        var informationProjectId = request.InformationProjectId is { Length: > 0 } named ? named : null;
+        if (informationProjectId is not null && request.ProjectId is { Length: > 0 })
         {
-            project = await launcher.FindProjectByIdAsync(requestedProjectId).ConfigureAwait(false);
-            if (project is null)
+            return await _RefuseSpawnAsync(request, workspace.Name,
+                "Name a projectId or an informationProjectId, not both: a session belongs to a project or is only told about one.",
+                cancellationToken).ConfigureAwait(false);
+        }
+
+        if ((informationProjectId ?? request.ProjectId) is { Length: > 0 } requestedProjectId)
+        {
+            var found = await launcher.FindProjectByIdAsync(requestedProjectId).ConfigureAwait(false);
+            if (found is null)
             {
+                var reason = $"There is no project with id '{requestedProjectId}'. Call list_projects and name one of those.";
+                if (pluginId is not null)
+                {
+                    var available = await projects.ListLocalProjectsAsync().ConfigureAwait(false);
+                    var names = available.Count == 0 ? "none are configured" : string.Join(", ", available.Select(item => $"'{item.Name}' ({item.Id})"));
+                    reason = $"There is no project with id '{requestedProjectId}'. Available projects: {names}.";
+                }
                 return await _RefuseSpawnAsync(request, workspace.Name,
-                    $"There is no project with id '{requestedProjectId}'. Call list_projects and name one of those.",
+                    reason,
                     cancellationToken).ConfigureAwait(false);
             }
+            project = informationProjectId is null ? found : null;
         }
 
         // The label to look up: the caller's own, or — only when they left it out — the resolved project's
@@ -133,6 +154,20 @@ internal sealed partial class AssistantAgentGateway(
                 $"There is no profile called '{profileLabel}'. The profiles this cockpit knows are: {labels}.",
                 cancellationToken).ConfigureAwait(false);
         }
+
+        if (request.DeriveProject && pluginId is not null && project is null && informationProjectId is null && sessionStartComposer is not null
+            && await sessionStartComposer.ProjectIdForStartAsync(request.WorkingDirectory, profile).ConfigureAwait(false) is { } inferredProjectId)
+        {
+            project = await launcher.FindProjectByIdAsync(inferredProjectId).ConfigureAwait(false);
+        }
+
+        var (brainProject, brainProfile, resolvedBrain, brainRefusal) = await _WithPluginBrainAsync(project, profile, request.Brain, cancellationToken).ConfigureAwait(false);
+        if (brainRefusal is not null)
+        {
+            return await _RefuseSpawnAsync(request, workspace.Name, brainRefusal, cancellationToken).ConfigureAwait(false);
+        }
+        project = brainProject;
+        profile = brainProfile;
 
         var (requestedKind, kindRefusal) = _ParseKind(request.Kind);
         if (kindRefusal is not null)
@@ -174,14 +209,39 @@ internal sealed partial class AssistantAgentGateway(
         }
 
         IReadOnlyList<string> outsideProject = [];
+        IReadOnlySet<string>? pluginOwnedMcpNames = null;
         var mcpServerNames = request.McpServers;
-        if (mcpServerNames is not null && _BrainServer(project, profile) is { } brainServer
+        // AC-2439: the memory servers join an explicit list and a profile's preselection; none of either means all anyway.
+        if (informationProjectId is not null && mcpServers is not null)
+        {
+            var memory = await mcpServers.GetMemoryServerNamesAsync(informationProjectId, cancellationToken).ConfigureAwait(false);
+            if (mcpServerNames is not null)
+            {
+                mcpServerNames = [.. mcpServerNames.Union(memory, StringComparer.OrdinalIgnoreCase)];
+            }
+            if (profile.EnabledMcpServerNames is { Count: > 0 } preselected)
+            {
+                profile = profile with { EnabledMcpServerNames = [.. preselected.Union(memory, StringComparer.OrdinalIgnoreCase)] };
+            }
+        }
+
+        if (pluginId is not null && mcpServerNames is not null)
+        {
+            var (selection, ownedNames, refusal) = await _PluginMcpSelectionAsync(pluginId, project, profile, mcpServerNames, cancellationToken).ConfigureAwait(false);
+            if (refusal is not null)
+            {
+                return await _RefuseSpawnAsync(request, workspace.Name, refusal, cancellationToken).ConfigureAwait(false);
+            }
+            mcpServerNames = selection;
+            pluginOwnedMcpNames = ownedNames;
+        }
+        else if (mcpServerNames is not null && _BrainServer(project, profile) is { } brainServer
             && !mcpServerNames.Contains(brainServer, StringComparer.OrdinalIgnoreCase))
         {
             mcpServerNames = [.. mcpServerNames, brainServer];
         }
 
-        if (mcpServerNames is { } requestedServers)
+        if (pluginId is null && mcpServerNames is { } requestedServers)
         {
             var refusal = await new McpSetPolicy(mcpServers, oauthTokens).RefusalAsync(
                 project?.Id, requestedServers, cancellationToken: cancellationToken).ConfigureAwait(false);
@@ -230,6 +290,10 @@ internal sealed partial class AssistantAgentGateway(
             StartedByTheAssistant: request.Target.Caller == SpawnCaller.Assistant)
         {
             Role = knownRole?.Name,
+            ResolvedPluginBrain = resolvedBrain,
+            InformationProjectId = informationProjectId,
+            StartingPluginId = pluginId,
+            PluginOwnedMcpNames = pluginOwnedMcpNames,
             EnabledMcpServerNames = mcpServerNames is null ? null : new ExactMcpServerSelection(mcpServerNames) { AssistantManaged = request.Target.Caller == SpawnCaller.Assistant },
             McpServersOverride = mcpServerNames,
         }).ConfigureAwait(false);
@@ -254,7 +318,7 @@ internal sealed partial class AssistantAgentGateway(
                 "The cockpit could not start a session just now.", cancellationToken).ConfigureAwait(false);
         }
 
-        // AC-2005: the assistant's own spawns carry the persisted stamp above; an agent's or the controller's only this.
+        // AC-2005: every non-assistant spawn also counts toward the live agent roster.
         if (request.Target.Caller != SpawnCaller.Assistant)
         {
             agentCoordinator?.MarkStartedByAnAgent(pane.PaneId);
@@ -275,9 +339,11 @@ internal sealed partial class AssistantAgentGateway(
             ProjectId: project?.Id,
             McpServers: request.McpServers,
             McpServersOutsideProject: outsideProject,
-            Role: knownRole?.Name ?? role), cancellationToken).ConfigureAwait(false);
+            Role: knownRole?.Name ?? role) { CallerPluginId = pluginId }, cancellationToken).ConfigureAwait(false);
 
-        var mcpReport = mcpMounts?.ConnectionReport(pane.PaneId);
+        // AC-2423: a report that is still connecting is no answer; the planned servers stand in, unconfirmed.
+        var mcpReport = mcpMounts?.ConnectionReport(pane.PaneId) is { Settled: true } settled ? settled : null;
+        var mountedNow = mcpMounts?.Set(pane.PaneId)?.ServerNames;
         return AgentSpawnResult.Started(pane.PaneId, pane.Name, request.WorkingDirectory, pane.PromptDelivered, resolvedProfileLabel: profile.Label) with
         {
             Role = knownRole?.Name ?? (withoutRole ? role : null),
@@ -285,7 +351,9 @@ internal sealed partial class AssistantAgentGateway(
             RoleHint = roleList.Roles.Count == 0 && roleList.Outcome != RoleSourceOutcome.Unavailable
                 ? "This brain has no agents (roles) yet; offer the operator to build one together with fitting skills."
                 : null,
-            McpServers = mcpReport?.ConnectedServerNames,
+            McpServers = mcpReport?.ConnectedServerNames ?? (pluginId is null
+                ? null
+                : mountedNow is { Count: > 0 } ? mountedNow.ToArray() : mcpServerNames),
             McpServersConfirmed = mcpReport is not null,
         };
     }
@@ -737,7 +805,7 @@ internal sealed partial class AssistantAgentGateway(
             reason,
             ProjectId: request.ProjectId,
             McpServers: request.McpServers,
-            Role: request.Role), cancellationToken).ConfigureAwait(false);
+            Role: request.Role) { CallerPluginId = request.Target.PluginId }, cancellationToken).ConfigureAwait(false);
 
         return AgentSpawnResult.Refused(reason);
     }

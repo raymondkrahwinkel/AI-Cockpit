@@ -22,6 +22,22 @@ internal sealed class McpServerCatalog(
 {
     public async Task<IReadOnlyList<McpServerConfig>> GetServersForProjectAsync(string? projectId, CancellationToken cancellationToken = default)
     {
+        var (project, servers) = await _ScopedAsync(projectId, withBrain: true, cancellationToken).ConfigureAwait(false);
+        return project?.McpOverlay.ApplyTo(servers) ?? servers;
+    }
+
+    public async Task<IReadOnlyList<string>> GetMemoryServerNamesAsync(string projectId, CancellationToken cancellationToken = default)
+    {
+        // Ahead of the overlay: a replacement drops ProjectLinked, and the told session takes no overlay anyway.
+        var (project, servers) = await _ScopedAsync(projectId, withBrain: false, cancellationToken).ConfigureAwait(false);
+        return project is null ? [] : [.. McpServerRegistryFilter.OfferedToOperator(servers)
+            .Where(server => server.ProjectLinked && project.McpOverlay.IsSelectedByDefault(server))
+            .Select(server => server.Name)];
+    }
+
+    private async Task<(Project? Project, IReadOnlyList<McpServerConfig> Servers)> _ScopedAsync(
+        string? projectId, bool withBrain, CancellationToken cancellationToken)
+    {
         var registry = await store.LoadAsync(cancellationToken).ConfigureAwait(false);
 
         // The cockpit's own loopback endpoints (AC-40): answered live, never in the store, so the manager never
@@ -29,7 +45,7 @@ internal sealed class McpServerCatalog(
         var internalServers = internalProviders.SelectMany(_ServersOf).ToList();
 
         // Loaded once, ahead of both places this session's project matters below: which Memory-role scheme(s) it
-        // carries (AC-504) and, further down, its McpOverlay. Null when there is no projectId or nothing in the
+        // carries (AC-504) and, in the callers, its McpOverlay. Null when there is no projectId or nothing in the
         // store answers to it — the same "no project" case the overlay step always treated as a no-op.
         var projects = await projectStore.LoadAsync(cancellationToken).ConfigureAwait(false);
         Project? project = string.IsNullOrEmpty(projectId) ? null : projects.Find(projectId);
@@ -42,7 +58,7 @@ internal sealed class McpServerCatalog(
                 .Where(resource => resource.Role == ProjectResourceRole.Memory && resource.ReachesSessions)
                 .Select(resource => resource.Reference)
                 // AC-2083: the brain's server comes along too, even when it sits on another Depot than the memory.
-                .Concat(ProjectMemoryRef.IsBrainReference(candidate.Assistant) ? [candidate.Assistant!] : []))
+                .Concat(withBrain && ProjectMemoryRef.IsBrainReference(candidate.Assistant) ? [candidate.Assistant!] : []))
             .Select(reference => ProjectMemoryRef.TryParse(reference.Trim(), out var scheme, out _) ? scheme : null)
             .OfType<string>()
             .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -51,22 +67,21 @@ internal sealed class McpServerCatalog(
         // AC-500/AC-504: projectId and memory schemes reach each provider directly, so a plugin can contribute
         // a project-only server. AC-736/AC-766: `schemeless` is the same answer without those schemes, so
         // scheme-gated servers can be told apart; an unscoped query has no project, so nothing is marked linked.
-        var providers = pluginProviders.Providers;
+        var providers = pluginProviders.Registrations;
         var schemeless = project is null || projectMemorySchemes.Count == 0
             ? null
             : providers
-                .SelectMany(provider => _ServersOf(provider, projectId, []))
+                .SelectMany(entry => _ServersOf(entry.Provider, projectId, []))
                 .Select(contribution => contribution.Name)
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         var pluginServers = providers
-            .SelectMany(provider => _ServersOf(provider, projectId, projectMemorySchemes))
-            .Select(PluginMcpMapping.ToServerConfig)
+            .SelectMany(entry => _ServersOf(entry.Provider, projectId, projectMemorySchemes)
+                .Select(contribution => PluginMcpMapping.ToServerConfig(contribution) with { ContributingPluginId = entry.PluginId }))
             .Select(server => schemeless?.Contains(server.Name) == false ? server with { ProjectLinked = true } : server)
             .ToList();
 
-        var servers = Merge(registry, [.. internalServers, .. pluginServers]);
-        return project?.McpOverlay.ApplyTo(servers) ?? servers;
+        return (project, Merge(registry, [.. internalServers, .. pluginServers]));
     }
 
     public Task<IReadOnlyList<McpServerConfig>> GetServersAsync(CancellationToken cancellationToken = default) =>

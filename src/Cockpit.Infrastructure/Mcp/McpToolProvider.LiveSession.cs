@@ -99,7 +99,7 @@ internal sealed partial class McpToolProvider
                         }
                         var registry = await _provider._catalog.GetServersForSessionAsync(_projectId, new ExactMcpServerSelection(set.ServerNames), ct);
                         var servers = _EffectiveServers(McpServerRegistryFilter.ApplySessionSelection(registry, new ExactMcpServerSelection(set.ServerNames)))
-                            .Where(server => server.Enabled && (server.AlwaysMounted || set.ServerNames.Contains(server.Name))).ToList();
+                            .Where(server => server.Enabled && set.AllowsServer(server) && (server.AlwaysMounted || set.ServerNames.Contains(server.Name))).ToList();
                         await UpdateServersAsync(confineRoot is null ? servers : _ConfinedServers(servers, confineRoot));
                     }
                     catch (Exception) when (!ct.IsCancellationRequested)
@@ -122,11 +122,16 @@ internal sealed partial class McpToolProvider
             {
                 lock (_sync)
                 {
-                    return [.. _servers.Values.SelectMany(server => server.Tools.Select(tool => new McpSessionTool(
+                    return [.. _ServersByName().SelectMany(server => _ByName(server.Tools).Select(tool => new McpSessionTool(
                         new MountedTool(tool, this, server, _toolNames.ForTool(server.Config.Name, tool.Name)), server.Config.Name, server.Config.AlwaysMounted)))];
                 }
             }
         }
+
+        // AC-2410: tools head the prompt-cache prefix, so neither mount order nor upstream listing order may move them.
+        private IEnumerable<Upstream> _ServersByName() => _servers.Values.OrderBy(server => server.Config.Name, StringComparer.Ordinal);
+
+        private static IEnumerable<AIFunction> _ByName(IReadOnlyList<AIFunction> tools) => tools.OrderBy(tool => tool.Name, StringComparer.Ordinal);
 
         public IReadOnlyList<McpServerTool> ForwardTools
         {
@@ -135,9 +140,9 @@ internal sealed partial class McpToolProvider
                 lock (_sync)
                 {
                     var tools = new List<McpServerTool>();
-                    foreach (var server in _servers.Values.OrderBy(server => server.Config.Name, StringComparer.Ordinal))
+                    foreach (var server in _ServersByName())
                     {
-                        foreach (var tool in server.Tools.OfType<McpClientTool>())
+                        foreach (var tool in _ByName(server.Tools).OfType<McpClientTool>())
                         {
                             var name = _toolNames.ForTool(server.Config.Name, tool.Name);
                             tools.Add(new ForwardMcpServerTool(name, tool.ProtocolTool, server, (context, ct) => _CallAsync(server, tool.Name, context, ct)));
@@ -198,7 +203,8 @@ internal sealed partial class McpToolProvider
             lock (_sync)
             {
                 var instructions = new List<string>();
-                foreach (var server in _servers.Values)
+                var unavailable = new List<string>();
+                foreach (var server in _ServersByName())
                 {
                     if (server.Connection?.Client.ServerInstructions is { Length: > 0 } text)
                     {
@@ -208,10 +214,11 @@ internal sealed partial class McpToolProvider
                     else if (server.Connection is null && server.Issue is { Length: > 0 } issue)
                     {
                         // The agent must hear that a selected server delivers no tools, not just the operator panel.
-                        instructions.Add($"## {server.Config.Name}\nNot connected, so it has no tools in this session: {issue}");
+                        unavailable.Add($"## {server.Config.Name}\nNot connected, so it has no tools in this session: {issue}");
                     }
                 }
-                return string.Join("\n\n", instructions);
+                // AC-2410: connection failures differ per start, so they follow the stable instructions.
+                return string.Join("\n\n", instructions.Concat(unavailable));
             }
         }
 
@@ -382,7 +389,7 @@ internal sealed partial class McpToolProvider
                         {
                             config = _ConfinedServers([config], root)[0];
                         }
-                        var outcome = config.Enabled
+                        var outcome = config.Enabled && (_paneId is null || (_provider._mounts?.Set(_paneId)?.AllowsServer(config) ?? true))
                             ? await _provider._ConnectServerAsync(config, PaneToken, deadline.Token, _agentName, gateway: true, paneId: _paneId)
                             : (Connection: (ServerConnection?)null, FailureReason: "Server disabled.");
                         client = outcome.Connection?.Client;
@@ -502,11 +509,17 @@ internal sealed partial class McpToolProvider
 
         private void _FinishConnecting(Upstream server)
         {
+            bool wasConnecting;
             lock (_sync)
             {
+                wasConnecting = server.Connecting is not null;
                 server.Connecting?.TrySetResult();
                 server.Connecting = null;
                 server.Initial.TrySetResult();
+            }
+            if (wasConnecting)
+            {
+                _ReportConnections();
             }
         }
 
@@ -721,10 +734,31 @@ internal sealed partial class McpToolProvider
                     _provider._logger.LogWarning("MCP tools-changed handler failed.");
                 }
             }
-            if (_paneId is not null && (!_ownsToken || IsLive))
+            _ReportConnections();
+        }
+
+        private readonly object _reportSync = new();
+
+        // Snapshot and write share one lock, so two concurrent reports cannot land in the reverse order.
+        private void _ReportConnections()
+        {
+            if (_paneId is null || (_ownsToken && !IsLive))
             {
+                return;
+            }
+            lock (_reportSync)
+            {
+                bool settled;
+                lock (_sync)
+                {
+                    if (_disposed)
+                    {
+                        return;
+                    }
+                    settled = _servers.Values.All(server => server.Connecting is null);
+                }
                 _provider._mounts?.ReportConnections(_paneId, ConnectedServerNames, ConnectionIssues,
-                    _ => _provider._logger.LogWarning("MCP connection-report handler failed."));
+                    _ => _provider._logger.LogWarning("MCP connection-report handler failed."), settled);
             }
         }
 

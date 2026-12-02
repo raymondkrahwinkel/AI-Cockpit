@@ -60,8 +60,7 @@ public partial class App : Application
     private UnlockWindow? _screenLockWindow;
     private DispatcherTimer? _pluginUpdateTimer;
 
-    // The teardown this app is already running, so a second shutdown request rides along with the first (AC-958).
-    private Task? _teardown;
+    internal CockpitViewModel? CockpitForTeardown { get; private set; }
 
     // True once a real quit was requested (tray "Quit"), so `MainWindow` lets the close
     // through instead of hiding to tray (#33). Distinguishes a genuine quit from a close-to-tray.
@@ -75,6 +74,7 @@ public partial class App : Application
 
     public override void Initialize()
     {
+        using var phase = Program.Timeline?.Measure("Avalonia app styles", summarize: false);
         AvaloniaXamlLoader.Load(this);
 
         // macOS builds its Apple-menu/About/Hide/Quit labels from Application.Name, not the bundle's Info.plist.
@@ -110,11 +110,12 @@ public partial class App : Application
                 _ = TearDownThenShutdownAsync();
             };
 
-            // AC-1827: the window first, then the heavy steps behind it; the cockpit itself is built once they are done.
-            if (Program.Startup is { } startup && Program.Services is null)
+            // AC-1827: the splash tracks the essential steps, even when the backend is already ready.
+            if (Program.Startup is { } startup && Program.StartupWork is { } startupWork)
             {
-                _ShowSplash(desktop, startup);
+                _ShowSplash(desktop, startup, startupWork);
                 base.OnFrameworkInitializationCompleted();
+                Program.CompleteAvaloniaStartup();
 
                 return;
             }
@@ -180,34 +181,51 @@ public partial class App : Application
 #endif
 
     // AC-1827: the cockpit is built once the essential steps are done, its window shown at the end over the fading splash.
-    private void _ShowSplash(IClassicDesktopStyleApplicationLifetime desktop, StartupSequence startup)
+    private void _ShowSplash(IClassicDesktopStyleApplicationLifetime desktop, StartupSequence startup, Task startupWork)
     {
         var viewModel = new SplashViewModel(startup);
-        var splash = new SplashWindow(viewModel, Cockpit.Infrastructure.Layout.StartupWindowBounds.ReadMain());
+        var splash = new SplashWindow(viewModel, Program.StartupMainBounds);
         _splash = splash;
         _splashViewModel = viewModel;
         desktop.MainWindow = splash;
-
         // A tick as well, so the countdown moves while a step does not.
         var clock = new DispatcherTimer(TimeSpan.FromMilliseconds(250), DispatcherPriority.Normal, (_, _) => viewModel.Refresh());
         clock.Start();
-        splash.Closed += (_, _) => clock.Stop();
-        startup.Changed += () => Dispatcher.UIThread.Post(viewModel.Refresh);
+        void Refresh() => Dispatcher.UIThread.Post(viewModel.Refresh);
+        startup.Changed += Refresh;
+        viewModel.Refresh();
+        splash.Closed += (_, _) =>
+        {
+            clock.Stop();
+            startup.Changed -= Refresh;
+        };
 
-        _ = _StartBehindSplashAsync(desktop, startup);
+        _ = _StartBehindSplashAsync(desktop, startup, startupWork);
     }
 
-    private async Task _StartBehindSplashAsync(IClassicDesktopStyleApplicationLifetime desktop, StartupSequence startup)
+    private async Task _StartBehindSplashAsync(IClassicDesktopStyleApplicationLifetime desktop, StartupSequence startup, Task startupWork)
     {
         try
         {
-            await startup.RunPendingAsync();
+            await startupWork;
             await Dispatcher.UIThread.InvokeAsync(() => _UnlockInSplashAsync(startup));
-            await Dispatcher.UIThread.InvokeAsync(() => _BeginCockpit(desktop));
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                if (!IsQuitting)
+                {
+                    _BeginCockpit(desktop);
+                }
+            });
         }
         catch (Exception exception)
         {
-            await Dispatcher.UIThread.InvokeAsync(() => _ReportStartFailed(desktop, exception));
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                if (!IsQuitting)
+                {
+                    _ReportStartFailed(desktop, exception);
+                }
+            });
         }
     }
 
@@ -215,6 +233,7 @@ public partial class App : Application
     private void _ReportStartFailed(IClassicDesktopStyleApplicationLifetime desktop, Exception exception)
     {
         LifecycleLog.Write($"Cockpit could not start: {exception}");
+        Program.Timeline?.Complete("failed");
         var dialog = new ConfirmationDialog
         {
             DataContext = new ConfirmationDialogViewModel("Cockpit could not start", exception.Message, "Close"),
@@ -228,8 +247,13 @@ public partial class App : Application
 
     private async Task _UnlockInSplashAsync(StartupSequence startup)
     {
+        if (IsQuitting || _splash is not { } splash || _splashViewModel is not { } model)
+        {
+            return;
+        }
+
         var protection = Program.Services.GetRequiredService<ISecretProtectionService>();
-        if (_splash is not { } splash || _splashViewModel is not { } model || !_IsLockedAtStartup(protection))
+        if (!_IsLockedAtStartup(protection))
         {
             return;
         }
@@ -241,6 +265,7 @@ public partial class App : Application
         startup.AddOperatorStep("Unlocking…", _ => completed.Task);
         model.BeginUnlock(unlock);
         splash.TakeFocus();
+        _ = _LogFirstCommittedFrameAsync("login first render");
         // The Hello prompt runs beside the step: an unlock either way completes it, a cancel leaves the password.
         await Task.WhenAll(startup.RunPendingAsync(), splash.OfferHelloAsync(unlock));
         model.EndUnlock();
@@ -403,6 +428,7 @@ public partial class App : Application
 
         // Avalonia auto-shows only the first MainWindow; after startup unlock, this replacement needs Show().
         window.Show();
+        _ = _LogFirstCommittedFrameAsync("onboarding first render");
         _splash?.Close();
         _splash = null;
     }
@@ -428,6 +454,7 @@ public partial class App : Application
     {
         var viewModel = new UnlockViewModel(protection);
         var window = new UnlockWindow { DataContext = viewModel };
+        window.Opened += (_, _) => _ = _LogFirstCommittedFrameAsync("login first render");
         var milestone = new StartupMilestone(Program.Services.GetRequiredService<ILogger<App>>(), "unlock");
 
         viewModel.Unlocked += (_, _) =>
@@ -557,6 +584,7 @@ public partial class App : Application
     private async Task _StartCockpitAsync(IClassicDesktopStyleApplicationLifetime desktop)
     {
         var cockpitViewModel = Program.Services.GetRequiredService<CockpitViewModel>();
+        CockpitForTeardown = cockpitViewModel;
 
         // AC-1829: the restore only starts further down; the skeletons wait on it, not the splash.
         var restoreStarted = new TaskCompletionSource<Task>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -692,6 +720,10 @@ public partial class App : Application
         // #14 Plugins — phase 2: now the container and the cockpit view model exist, hand each loaded
         // plugin the host built for it so it can register its Options tab / side-menu section.
         BeginStartupNotifications(cockpitViewModel);
+        if (Program.RenderModeFallbackNotice.Length > 0)
+        {
+            Program.Services.GetRequiredService<IToastService>().Show(Program.RenderModeFallbackNotice, ToastSeverity.Warning);
+        }
         await _YieldToPaintAsync();
         InitializePlugins();
         await _YieldToPaintAsync();
@@ -816,24 +848,31 @@ public partial class App : Application
         _ = _LogFirstCommittedFrameAsync();
     }
 
-    private static async Task _LogFirstCommittedFrameAsync()
+    private static async Task _LogFirstCommittedFrameAsync(string phase = "first committed frame")
     {
         var logger = Program.Services.GetRequiredService<ILogger<App>>();
-        if (Compositor.TryGetDefaultCompositor() is not { } compositor)
-        {
-            return;
-        }
-
-        var clock = System.Diagnostics.Stopwatch.StartNew();
-        logger.LogInformation("startup first committed frame begin");
+        var timeline = Program.Timeline;
         try
         {
-            await compositor.RequestCommitAsync();
-            logger.LogInformation("startup first committed frame end duration={ElapsedMs}ms", clock.ElapsedMilliseconds);
+            // Give bindings and layout a chance to submit the new content before requesting a render batch.
+            using (timeline?.Measure(phase) ?? new StartupMilestone(logger, phase))
+            {
+                await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
+                if (Compositor.TryGetDefaultCompositor() is not { } compositor)
+                {
+                    timeline?.Complete("render unavailable");
+                    return;
+                }
+
+                await compositor.RequestCompositionBatchCommitAsync().Rendered.ConfigureAwait(false);
+            }
+
+            timeline?.Complete("ready");
         }
         catch (Exception exception)
         {
-            logger.LogWarning("Startup frame probe failed ({ErrorType}).", exception.GetType().Name);
+            logger.LogWarning(exception, "Startup frame probe failed for {Phase}.", phase);
+            timeline?.Complete("render probe failed");
         }
     }
 
@@ -1351,10 +1390,10 @@ public partial class App : Application
         const string ownerId = "first-party-companion-tools";
         return new PluginStorage(
             store.LoadDataAsync(ownerId).GetAwaiter().GetResult(),
-            // AC-1343: fire-and-forget by contract (IPluginStorage.Set is void) — safe because
-            // PluginRegistrationStore.DisposeAsync drains it through CockpitConfigFileAccess.FlushAsync
-            // before the container releases the store on exit.
-            data => _ = store.SaveDataAsync(ownerId, data));
+            // AC-1343: Set is fire-and-forget — safe because PluginRegistrationStore.DisposeAsync drains it through
+            // CockpitConfigFileAccess.FlushAsync before the container releases the store on exit. AC-2444: the write
+            // is returned, so SetAsync can wait for it.
+            data => store.SaveDataAsync(ownerId, data));
     }
 
     // Restores and focuses the main window from the tray. A non-null window proves onboarding already ran, so this
@@ -1397,7 +1436,7 @@ public partial class App : Application
             return;
         }
 
-        await (_teardown ??= Program.TearDownCockpitAsync());
+        await Program.TearDownCockpitAsync();
 
         // Posted, not called: with nothing to tear down this returns inside the ShutdownRequested handler that just
         // cancelled, and re-entering the lifetime's shutdown from there is asking for it.

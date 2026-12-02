@@ -25,6 +25,8 @@ internal sealed class WindowsToastNotifier(ILogger<WindowsToastNotifier> logger)
     // it (a build that did not ship it) the toast is still shown, silently, and the click is not reported.
     public async Task<bool> NotifySilentlyAsync(AttentionNotification notification, CancellationToken cancellationToken = default)
     {
+        // AC-2401: building the toast and starting its process never run on the calling (UI) thread.
+        await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
         if (!File.Exists(NotifyHelperPath))
         {
             logger.LogWarning("{Helper} is missing, so a plugin notification is shown without reporting its click.", NotifyHelperPath);
@@ -64,6 +66,7 @@ internal sealed class WindowsToastNotifier(ILogger<WindowsToastNotifier> logger)
 
     private async Task _RunPowerShellToastAsync(AttentionNotification notification, bool silent, CancellationToken cancellationToken)
     {
+        await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
         var script = BuildToastScript(notification, silent);
         var startInfo = new ProcessStartInfo
         {

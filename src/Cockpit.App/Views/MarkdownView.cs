@@ -626,6 +626,8 @@ public sealed class MarkdownView : ContentControl
             Content = code,
             HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
             VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
+            // AC-2397: an auto-hiding bar overlays the content, so it covered the last line and took its clicks.
+            AllowAutoHide = false,
         };
 
         var grid = new Grid();

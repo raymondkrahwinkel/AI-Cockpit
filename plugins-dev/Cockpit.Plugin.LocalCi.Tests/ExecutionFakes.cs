@@ -32,6 +32,12 @@ internal sealed class FakeWorktreeManager : IWorktreeManager
     public Task<WorktreeRecord> CreateForSessionAsync(string sessionId, string? sessionLabel, string directory, WorktreeSourceHandling handling = WorktreeSourceHandling.BringUpToDate, bool isAgentCreated = false, string? baseRef = null, CancellationToken cancellationToken = default) =>
         throw new NotSupportedException();
 
+    public Task<WorktreeRecord?> CreateForRunAsync(string directory, string? label, string? baseRef, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
+
+    public Task HoldRunWorktreeAsync(string directory, string paneId, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
+
     public Task<IReadOnlyList<WorktreeStatus>> GetStatusesAsync(CancellationToken cancellationToken = default) =>
         throw new NotSupportedException();
 
