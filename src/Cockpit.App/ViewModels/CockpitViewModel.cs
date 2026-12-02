@@ -1961,6 +1961,18 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
     // The render-backend choices offered by the Options dropdown.
     public IReadOnlyList<string> RenderBackendChoices { get; } = ["Auto", "Metal", "OpenGL", "Software"];
 
+    // AC-2460: the Windows render-mode radios in Options → Appearance; the notice is set when startup fell back.
+    public bool ShowRenderModeSetting => IsWindowsPlatform && !IsRemoteWindow;
+
+    public string RenderModeFallbackNotice { get; } = Program.RenderModeFallbackNotice;
+
+    [RelayCommand]
+    private void SelectRenderMode(string mode) => RenderBackendSelection = mode;
+
+    // "Later": the choice stays saved and applies at the next start.
+    [RelayCommand]
+    private void DismissRenderBackendRestart() => RenderBackendNeedsRestart = false;
+
     public ObservableCollection<GpuDeviceOption> GpuDevices { get; } = [AutomaticGpuDevice];
 
     public bool ShowGpuPreference => IsWindowsPlatform && !IsRemoteWindow && _gpuDeviceProvider is not null;
@@ -1977,6 +1989,8 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
         RenderBackendChoice.Metal => "Metal",
         RenderBackendChoice.OpenGl => "OpenGL",
         RenderBackendChoice.Software => "Software",
+        RenderBackendChoice.Angle => "ANGLE",
+        RenderBackendChoice.Wgl => "WGL",
         _ => "Auto",
     };
 
@@ -1985,6 +1999,8 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
         "Metal" => RenderBackendChoice.Metal,
         "OpenGL" => RenderBackendChoice.OpenGl,
         "Software" => RenderBackendChoice.Software,
+        "ANGLE" => RenderBackendChoice.Angle,
+        "WGL" => RenderBackendChoice.Wgl,
         _ => RenderBackendChoice.Auto,
     };
 

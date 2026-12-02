@@ -727,14 +727,47 @@ sealed class Program
         }
         if (OperatingSystem.IsWindows())
         {
-            builder = builder.With(new Win32PlatformOptions
+            var options = new Win32PlatformOptions
             {
                 GraphicsAdapterSelectionCallback = adapters => _SelectWindowsAdapter(adapters, settings.GpuDeviceName),
-            });
+            };
+            if (RenderBackendOverride.WindowsModes(settings.Backend) is { } modes)
+            {
+                options.RenderingMode = [.. modes];
+            }
+
+            builder = builder.With(options).AfterSetup(_ => _LogWindowsRenderMode(settings.Backend));
         }
 
         return builder;
     }
+
+    // AC-2460: the startup log names the chosen and the actual render mode; a chosen mode that did not take is
+    // recorded for Options to report, and Avalonia has already fallen through to Automatisch.
+    private static void _LogWindowsRenderMode(RenderBackendChoice choice)
+    {
+        // AvaloniaLocator is internal in Avalonia 12 and nothing public names the live render mode, so ask it by reflection.
+        var locator = Type.GetType("Avalonia.AvaloniaLocator, Avalonia.Base")?.GetProperty("Current")?.GetValue(null);
+        if (locator is null)
+        {
+            Cockpit.App.Logging.LifecycleLog.Write($"Render mode: chosen {choice}, in use unknown.");
+            return;
+        }
+
+        var graphics = locator.GetType().GetMethod("GetService", [typeof(Type)])
+            ?.Invoke(locator, [typeof(Avalonia.Platform.IPlatformGraphics)])?.GetType().Name ?? "";
+        var actual = graphics.Contains("Wgl", StringComparison.OrdinalIgnoreCase) ? RenderBackendChoice.Wgl
+            : graphics.Length > 0 ? RenderBackendChoice.Angle
+            : RenderBackendChoice.Software;
+        Cockpit.App.Logging.LifecycleLog.Write($"Render mode: chosen {choice}, in use {actual} ({(graphics.Length > 0 ? graphics : "software")}).");
+        if (choice != RenderBackendChoice.Auto && choice != actual)
+        {
+            RenderModeFallbackNotice = $"Render-modus {choice} werkte niet; Cockpit gebruikt Automatisch.";
+            Cockpit.App.Logging.LifecycleLog.Write(RenderModeFallbackNotice);
+        }
+    }
+
+    internal static string RenderModeFallbackNotice { get; private set; } = string.Empty;
 
     private static int _SelectWindowsAdapter(
         IReadOnlyList<PlatformGraphicsDeviceAdapterDescription> adapters, string deviceName)

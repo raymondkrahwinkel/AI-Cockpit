@@ -823,6 +823,32 @@
                             <CheckBox Content="Cache warmth (time left)" IsChecked="{Binding ShowUsagePillCacheTemperature}"/>
                             <CheckBox Content="Rate windows (e.g. 5-hour, weekly — whatever the provider reports)" IsChecked="{Binding ShowUsagePillRateWindows}"/>
                         </StackPanel>
+
+                        <!-- AC-2460: Windows render mode. Shares RenderBackendSelection with the macOS combo in Debug. -->
+                        <StackPanel Spacing="4" IsVisible="{Binding ShowRenderModeSetting}">
+                            <TextBlock Classes="optionsSectionHeader" Text="5. RENDER-MODUS"/>
+                            <TextBlock Classes="hint" TextWrapping="Wrap"
+                                       Text="Hoe Cockpit het venster tekent. Wijzig dit alleen bij beeldproblemen, zoals flikkeren of een venster dat pas reageert na wegklikken."/>
+                            <RadioButton GroupName="RenderMode" Content="Automatisch (aanbevolen) — Cockpit kiest zelf. Dit is het huidige gedrag."
+                                         IsChecked="{Binding RenderBackendSelection, Converter={x:Static ObjectConverters.Equal}, ConverterParameter=Auto, Mode=OneWay}"
+                                         Command="{Binding SelectRenderModeCommand}" CommandParameter="Auto"/>
+                            <RadioButton GroupName="RenderMode" Content="ANGLE (DirectX) — GPU via DirectX. Werkt met de meeste drivers."
+                                         IsChecked="{Binding RenderBackendSelection, Converter={x:Static ObjectConverters.Equal}, ConverterParameter=ANGLE, Mode=OneWay}"
+                                         Command="{Binding SelectRenderModeCommand}" CommandParameter="ANGLE"/>
+                            <RadioButton GroupName="RenderMode" Content="OpenGL (WGL) — GPU via OpenGL. Een alternatief als ANGLE problemen geeft."
+                                         IsChecked="{Binding RenderBackendSelection, Converter={x:Static ObjectConverters.Equal}, ConverterParameter=WGL, Mode=OneWay}"
+                                         Command="{Binding SelectRenderModeCommand}" CommandParameter="WGL"/>
+                            <RadioButton GroupName="RenderMode" Content="Software — Zonder GPU. Het stabielst, maar zwaarder voor de processor."
+                                         IsChecked="{Binding RenderBackendSelection, Converter={x:Static ObjectConverters.Equal}, ConverterParameter=Software, Mode=OneWay}"
+                                         Command="{Binding SelectRenderModeCommand}" CommandParameter="Software"/>
+                            <TextBlock Classes="optionsHint" Text="{Binding RenderModeFallbackNotice}" TextWrapping="Wrap"
+                                       IsVisible="{Binding RenderModeFallbackNotice, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
+                            <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding RenderBackendNeedsRestart}">
+                                <TextBlock Classes="optionsHint" Text="Herstart Cockpit om de nieuwe render-modus te gebruiken." VerticalAlignment="Center"/>
+                                <Button Content="Later" Command="{Binding DismissRenderBackendRestartCommand}"/>
+                                <Button Content="Nu herstarten" Classes="Accent" Command="{Binding RestartAppCommand}"/>
+                            </StackPanel>
+                        </StackPanel>
                     </StackPanel>
                 </ScrollViewer>
 
