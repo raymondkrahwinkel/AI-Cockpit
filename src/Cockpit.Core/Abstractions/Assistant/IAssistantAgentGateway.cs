@@ -494,6 +494,8 @@ public sealed record AgentSpawnRequest(
 
     // AC-2439: a project the session is told about without belonging to it.
     public string? InformationProjectId { get; init; }
+
+    public bool DeriveProject { get; init; } = true;
 }
 
 // AC-1013: What came of a spawn — a refusal carries Error and no pane, so a failed spawn is a sentence the

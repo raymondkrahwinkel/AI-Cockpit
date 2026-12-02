@@ -250,6 +250,24 @@ public class AssistantSpawnProjectIsolationTests
             }
         }
 
+        var fromProjectDirectory = told with { InformationProjectId = null };
+        var inheritedStart = await toldPlugin.StartSessionAsync(fromProjectDirectory);
+        Assert.True(inheritedStart.Ok, inheritedStart.Error);
+        var inherited = Assert.IsType<NewSessionResult>(Dispatcher.UIThread.Invoke(() =>
+            toldCockpit.Sessions.Single(session => session.PaneId == inheritedStart.PaneId).LaunchResult));
+        Assert.Equal(toldProject.Id, inherited.ProjectId);
+        Assert.Contains("Keep the log.", inherited.SystemPrompt);
+        Assert.True(inherited.IsolateInWorktree);
+
+        var optedOutStart = await toldPlugin.StartSessionAsync(fromProjectDirectory with { DeriveProject = false });
+        Assert.True(optedOutStart.Ok, optedOutStart.Error);
+        var optedOut = Assert.IsType<NewSessionResult>(Dispatcher.UIThread.Invoke(() =>
+            toldCockpit.Sessions.Single(session => session.PaneId == optedOutStart.PaneId).LaunchResult));
+        Assert.Null(optedOut.ProjectId);
+        Assert.DoesNotContain("Keep the log.", optedOut.SystemPrompt ?? string.Empty);
+        Assert.False(optedOut.IsolateInWorktree);
+        Assert.Equal(Repository, optedOut.WorkingDirectory);
+
         var namedProject = managedProject with { Assistant = "Zyra" };
         var namedServices = new ServiceCollection();
         var (_, namedCockpit, _, namedDeskId) = Dispatcher.UIThread.Invoke(() => _Gateway(managedProfile, namedProject,
@@ -458,8 +476,9 @@ public class AssistantSpawnProjectIsolationTests
         ]));
         mcpCatalog.GetMemoryServerNamesAsync(project.Id, Arg.Any<CancellationToken>())
             .Returns(Task.FromResult<IReadOnlyList<string>>(["depot-acme"]));
-        var quickStart = new ProjectQuickStart(profileStore, new SessionStartComposer(
-            projectStore, mcpCatalog, Substitute.For<ITtySessionProviderResolver>(), new ProjectMemorySourceRegistry(), worktreeManager));
+        var composer = new SessionStartComposer(
+            projectStore, mcpCatalog, Substitute.For<ITtySessionProviderResolver>(), new ProjectMemorySourceRegistry(), worktreeManager);
+        var quickStart = new ProjectQuickStart(profileStore, composer);
 
         var notificationSettingsStore = Substitute.For<INotificationSettingsStore>();
         notificationSettingsStore.LoadAsync().Returns(new NotificationSettings());
@@ -515,7 +534,7 @@ public class AssistantSpawnProjectIsolationTests
                 Substitute.For<IAssistantSessionHost>(),
                 worktreeManager,
                 mcpServerCatalog: mcpCatalog,
-                mcpMounts: mcpMounts, launcher: launcher, memorySources: memorySources);
+                mcpMounts: mcpMounts, launcher: launcher, memorySources: memorySources, sessionStartComposer: composer);
         pluginServices?.AddSingleton<ISessionLauncher>(launcher).AddSingleton<IAssistantAgentGateway>(gateway);
         return (gateway, cockpit, trail, desk.Id);
     }

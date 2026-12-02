@@ -39,7 +39,8 @@ internal static class AssistantAgentGatewayGraph
         TimeSpan? modelIntelligenceBudget = null,
         Cockpit.Core.Sessions.SessionMcpMounts? mcpMounts = null,
         SessionLauncher? launcher = null,
-        IProjectMemorySourceRegistry? memorySources = null) =>
+        IProjectMemorySourceRegistry? memorySources = null,
+        SessionStartComposer? sessionStartComposer = null) =>
         new(
             sessions,
             launcher ?? DesktopLauncher.Over(cockpit, sessions, worktreeManager, mcpServerCatalog),
@@ -60,5 +61,6 @@ internal static class AssistantAgentGatewayGraph
             projectFields,
             mcpServers: mcpServerCatalog,
             mcpMounts: mcpMounts,
-            memorySources: memorySources);
+            memorySources: memorySources,
+            sessionStartComposer: sessionStartComposer);
 }

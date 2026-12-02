@@ -1822,6 +1822,10 @@ Set `minHostVersion` to `0.191.0` if your plugin sets this property. An older ho
 var request = new PluginSessionStartRequest("Work", WorkingDirectory: worktree) { InformationProjectId = projectId };
 ```
 
+SDK 3.114.0 adds `PluginSessionStartRequest.DeriveProject`. It defaults to `true`. With `false` and neither
+project ID supplied, the session starts in the requested working directory without inheriting a project from
+that directory. Explicit `ProjectId` and `InformationProjectId` retain their usual behavior.
+
 ### `Task SetClipboardTextAsync(string text)` {#task-setclipboardtextasyncstring-text}
 Puts `text` on the system clipboard. Use as a fallback when there is no active session to inject into.
 
