@@ -846,7 +846,7 @@
                             <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding RenderBackendNeedsRestart}">
                                 <TextBlock Classes="optionsHint" Text="Herstart Cockpit om de nieuwe render-modus te gebruiken." VerticalAlignment="Center"/>
                                 <Button Content="Later" Command="{Binding DismissRenderBackendRestartCommand}"/>
-                                <Button Content="Nu herstarten" Classes="Accent" Command="{Binding RestartAppCommand}"/>
+                                <Button Content="Nu herstarten" Classes="Accent" Command="{Binding RestartForRenderModeCommand}"/>
                             </StackPanel>
                         </StackPanel>
                     </StackPanel>

@@ -1966,12 +1966,34 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
 
     public string RenderModeFallbackNotice { get; } = Program.RenderModeFallbackNotice;
 
-    [RelayCommand]
-    private void SelectRenderMode(string mode) => RenderBackendSelection = mode;
+    // The choice for which the operator already pressed "Later"; the bar stays hidden until another choice is made.
+    private RenderBackendChoice? _laterRenderBackend;
 
-    // "Later": the choice stays saved and applies at the next start.
+    private bool RenderChoiceNeedsRestart(RenderBackendChoice choice) =>
+        choice != _startupRenderBackend && choice != _laterRenderBackend;
+
     [RelayCommand]
-    private void DismissRenderBackendRestart() => RenderBackendNeedsRestart = false;
+    private void SelectRenderMode(string mode)
+    {
+        RenderBackendSelection = mode;
+        RenderBackendNeedsRestart = RenderChoiceNeedsRestart(RenderBackendFromLabel(mode));
+    }
+
+    // "Later": the choice is saved with Apply and applies at the next start.
+    [RelayCommand]
+    private void DismissRenderBackendRestart()
+    {
+        _laterRenderBackend = RenderBackendFromLabel(RenderBackendSelection);
+        RenderBackendNeedsRestart = false;
+    }
+
+    // "Nu herstarten": store the chosen mode first, then take the existing restart route.
+    [RelayCommand]
+    private async Task RestartForRenderModeAsync()
+    {
+        await SaveRenderingSettingsAsync();
+        RestartApp();
+    }
 
     public ObservableCollection<GpuDeviceOption> GpuDevices { get; } = [AutomaticGpuDevice];
 
@@ -2075,7 +2097,7 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
         }
         await _renderingSettingsStore.SaveAsync(new RenderingSettings { Backend = choice, GpuDeviceName = deviceName });
         GpuPreferenceNeedsRestart = SelectedGpuDevice?.DeviceName != _FindGpuDevice(_startupGpuDeviceName)?.DeviceName;
-        RenderBackendNeedsRestart = choice != _startupRenderBackend;
+        RenderBackendNeedsRestart = RenderChoiceNeedsRestart(choice);
         RenderingSettingsStatus = "Saved";
     }
     // ─────────────────────────────────────────────────────────────────────────────────────────────────────────

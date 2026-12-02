@@ -720,6 +720,10 @@ public partial class App : Application
         // #14 Plugins — phase 2: now the container and the cockpit view model exist, hand each loaded
         // plugin the host built for it so it can register its Options tab / side-menu section.
         BeginStartupNotifications(cockpitViewModel);
+        if (Program.RenderModeFallbackNotice.Length > 0)
+        {
+            Program.Services.GetRequiredService<IToastService>().Show(Program.RenderModeFallbackNotice, ToastSeverity.Warning);
+        }
         await _YieldToPaintAsync();
         InitializePlugins();
         await _YieldToPaintAsync();
