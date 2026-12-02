@@ -1935,6 +1935,7 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
     // The backend the app actually started on (what it is rendering with now), so a save can tell whether
     // the operator's choice differs and a restart is needed. Fixed for the session — only a restart re-reads it.
     private RenderBackendChoice _startupRenderBackend = RenderBackendChoice.Auto;
+    private bool _startupRenderBackendSet;
     private static readonly GpuDeviceOption AutomaticGpuDevice = new("Automatisch", null);
     private string? _startupGpuDeviceName;
 
@@ -1966,70 +1967,38 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
 
     public string RenderModeFallbackNotice { get; } = Program.RenderModeFallbackNotice;
 
-    // The choice for which the operator already pressed "Later"; the bar stays hidden until another choice is made.
-    private RenderBackendChoice? _laterRenderBackend;
+    // "Later" closes the restart bar for this Options session only; nothing is written.
+    private bool _renderBarDismissed;
 
-    private bool RenderChoiceNeedsRestart(RenderBackendChoice choice) =>
-        choice != _startupRenderBackend && choice != _laterRenderBackend;
+    // The bar shows only when the saved mode differs from the one this process started on.
+    private bool RenderChoiceNeedsRestart(RenderBackendChoice saved) =>
+        saved != _startupRenderBackend && !_renderBarDismissed;
+
+    // Only picks the mode; the existing Apply/OK route saves it.
+    [RelayCommand]
+    private void SelectRenderMode(string mode) => RenderBackendSelection = mode;
 
     [RelayCommand]
-    private void SelectRenderMode(string mode)
+    private void DismissRenderBackendRestart()
     {
-        var choice = RenderBackendFromLabel(mode);
-        if (choice != _laterRenderBackend)
-        {
-            _laterRenderBackend = null;
-        }
-
-        RenderBackendSelection = mode;
-        RenderBackendNeedsRestart = RenderChoiceNeedsRestart(choice);
+        _renderBarDismissed = true;
+        RenderBackendNeedsRestart = false;
     }
 
-    // "Later": save the chosen mode now (it applies at the next start) and hide the bar once that worked.
-    [RelayCommand]
-    private async Task DismissRenderBackendRestartAsync()
-    {
-        _laterRenderBackend = RenderBackendFromLabel(RenderBackendSelection);
-        if (!await TrySaveRenderingSettingsAsync(backendOnly: true))
-        {
-            _laterRenderBackend = null;
-        }
-    }
-
-    // "Nu herstarten": store the chosen mode first, then take the existing restart route; a failed save keeps the bar.
+    // "Nu herstarten": open changes follow the normal Apply first, then the existing restart route.
     [RelayCommand]
     private async Task RestartForRenderModeAsync()
     {
-        if (await TrySaveRenderingSettingsAsync())
+        if (RefreshPendingOptionChanges())
         {
-            RestartApp();
-        }
-    }
-
-    // backendOnly ("Later") writes just the backend; a not yet applied GPU choice stays for Apply.
-    private async Task<bool> TrySaveRenderingSettingsAsync(bool backendOnly = false)
-    {
-        try
-        {
-            if (backendOnly && _renderingSettingsStore is not null)
+            await ApplyOptionsAndStayAsync();
+            if (OptionsApplyBlocked)
             {
-                var current = await _renderingSettingsStore.LoadAsync();
-                await _renderingSettingsStore.SaveAsync(current with { Backend = RenderBackendFromLabel(RenderBackendSelection) });
-                RenderBackendNeedsRestart = false;
+                return;
             }
-            else
-            {
-                await SaveRenderingSettingsAsync();
-            }
+        }
 
-            return true;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            RenderingSettingsStatus = $"Opslaan mislukt: {ex.Message}";
-            RenderBackendNeedsRestart = true;
-            return false;
-        }
+        RestartApp();
     }
 
     public ObservableCollection<GpuDeviceOption> GpuDevices { get; } = [AutomaticGpuDevice];
@@ -2071,9 +2040,11 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
         }
 
         var settings = await _renderingSettingsStore.LoadAsync();
-        _startupRenderBackend = settings.Backend;
+        _startupRenderBackend = Program.StartupRenderBackend ?? (_startupRenderBackendSet ? _startupRenderBackend : settings.Backend);
+        _startupRenderBackendSet = true;
+        _renderBarDismissed = false;
         RenderBackendSelection = RenderBackendLabel(settings.Backend);
-        RenderBackendNeedsRestart = false;
+        RenderBackendNeedsRestart = RenderChoiceNeedsRestart(settings.Backend);
         await _LoadGpuDevicesAsync(settings.GpuDeviceName);
     }
 
@@ -2134,6 +2105,7 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
         }
         await _renderingSettingsStore.SaveAsync(new RenderingSettings { Backend = choice, GpuDeviceName = deviceName });
         GpuPreferenceNeedsRestart = SelectedGpuDevice?.DeviceName != _FindGpuDevice(_startupGpuDeviceName)?.DeviceName;
+        _renderBarDismissed = false;
         RenderBackendNeedsRestart = RenderChoiceNeedsRestart(choice);
         RenderingSettingsStatus = "Saved";
     }

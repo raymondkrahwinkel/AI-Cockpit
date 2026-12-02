@@ -33,6 +33,7 @@ namespace Cockpit.App;
 sealed class Program
 {
     private static RenderingSettings? _startupRenderingSettings;
+    internal static RenderBackendChoice? StartupRenderBackend => _startupRenderingSettings?.Backend;
     internal static string? StartupGpuDeviceName => _startupRenderingSettings?.GpuDeviceName;
 
     // AC-883: internal rather than private so a view test can populate the container and then prove a pane did
