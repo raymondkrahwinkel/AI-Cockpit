@@ -1379,7 +1379,7 @@ internal class PluginBackendHost(
 
         try
         {
-            var brain = await resolver.ResolveAsync(null, null, cancellationToken).ConfigureAwait(false);
+            var brain = await resolver.ResolveForAssistantAsync(cancellationToken).ConfigureAwait(false);
             return brain is null ? null : new PluginBrainRef(brain.Source.Scheme, brain.Value);
         }
         catch (Exception) when (!cancellationToken.IsCancellationRequested)

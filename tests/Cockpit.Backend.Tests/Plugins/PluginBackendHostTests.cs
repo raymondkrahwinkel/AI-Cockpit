@@ -205,10 +205,14 @@ public class PluginBackendHostTests
 
         // AC-2442: the assistant's brain is read fresh, follows a profile change, and is null without one.
         var memory = new ProjectMemorySourceRegistry();
-        memory.Register(new ProjectMemorySourceRegistration("depot", "Depot", "Depot memory") { BrainInstruction = id => "Load " + id });
+        memory.Register(new ProjectMemorySourceRegistration("depot", "Depot", "Depot memory") { BrainInstruction = id => "Load " + id, ListBrainsAsync = _ => Task.FromResult(ProjectMemorySourceLocationsResult.Success([new ProjectMemorySourceLocation("zyra@h", "Zyra")])) });
         var assistant = Substitute.For<IAssistantProfileStore>();
         var brainHost = _Host(registry, _InlineLauncher(), services => services.AddSingleton(new SessionRoleResolver(memory, assistant)));
         assistant.LoadAsync(Arg.Any<CancellationToken>()).Returns(new AssistantProfileSlot());
+        Assert.Null(await brainHost.GetAssistantBrainAsync());
+        assistant.LoadAsync(Arg.Any<CancellationToken>()).Returns(new AssistantProfileSlot(new SessionProfile("a", new PluginProviderConfig("echo", "{}")), AssistantRole: "dev"));
+        Assert.Equal(new PluginBrainRef("depot", "zyra@h"), await brainHost.GetAssistantBrainAsync());
+        assistant.LoadAsync(Arg.Any<CancellationToken>()).Returns(new AssistantProfileSlot(new SessionProfile("a", new PluginProviderConfig("echo", "{}"))));
         Assert.Null(await brainHost.GetAssistantBrainAsync());
         assistant.LoadAsync(Arg.Any<CancellationToken>()).Returns(new AssistantProfileSlot(new SessionProfile("a", new PluginProviderConfig("echo", "{}")) { Assistant = "depot:zyra@h" }));
         Assert.Equal(new PluginBrainRef("depot", "zyra@h"), await brainHost.GetAssistantBrainAsync());

@@ -69,5 +69,15 @@ public sealed class SessionRoleResolver(
         return brains.Count == 1 ? brains.Values.Single() : null;
     }
 
+    // AC-2442: the assistant start's own choice — a brain the profile names, or the automatic one only where a role is loaded.
+    public async Task<BrainSource?> ResolveForAssistantAsync(CancellationToken cancellationToken)
+    {
+        var slot = assistantProfiles is null ? null : await assistantProfiles.LoadAsync(cancellationToken).ConfigureAwait(false);
+        var hasRole = !string.IsNullOrWhiteSpace(slot?.AssistantRole) && !string.Equals(slot.AssistantRole.Trim(), "none", StringComparison.OrdinalIgnoreCase);
+        return hasRole || ProjectMemoryRef.IsBrainReference(slot?.Profile?.Assistant)
+            ? await ResolveAsync(null, null, cancellationToken).ConfigureAwait(false)
+            : null;
+    }
+
     public sealed record BrainSource(string Reference, string Value, ProjectMemorySource Source);
 }
