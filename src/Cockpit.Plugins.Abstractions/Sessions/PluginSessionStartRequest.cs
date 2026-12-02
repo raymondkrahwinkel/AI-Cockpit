@@ -50,6 +50,9 @@ public sealed record PluginSessionStartRequest(
     /// changes nothing. It is not kept for a restore after a restart.
     /// </remarks>
     public string? InformationProjectId { get; init; }
+
+    /// <summary>Whether the host can infer a project from the working directory when neither project ID is supplied. Defaults to true.</summary>
+    public bool DeriveProject { get; init; } = true;
 }
 
 /// <summary>The session that started, or the host's refusal reason.</summary>

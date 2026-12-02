@@ -57,6 +57,7 @@ public sealed class PluginScopedActions(string pluginId, string pluginName, ICoc
         {
             Brain = request.Brain,
             InformationProjectId = request.InformationProjectId,
+            DeriveProject = request.DeriveProject,
         }).ConfigureAwait(false);
 
         return new(result.Ok, result.PaneId, result.SessionName, result.ResolvedProfileLabel,

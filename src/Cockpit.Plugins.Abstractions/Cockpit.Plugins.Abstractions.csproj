@@ -712,6 +712,7 @@
     <!-- 3.111.0 (AC-2437): optional profile quota and project detail reads; requires host 0.191.0, contract stays 3. -->
     <!-- 3.112.0 (AC-2439): PluginSessionStartRequest.InformationProjectId and memory rows by project id; requires host 0.191.0, contract stays 3. -->
     <!-- 3.113.0 (AC-2444): IPluginStorage.SetAsync completes once the value is saved; requires host 0.192.0, contract stays 3. -->
+    <!-- 3.114.0 (AC-2459): PluginSessionStartRequest.DeriveProject lets plugins skip working-directory project inference. -->
     <!-- 3.115.0 (AC-2442): ICockpitHost.GetAssistantBrainAsync and PluginBrainRef (default null); requires host 0.193.0, contract stays 3. -->
     <Version>3.115.0</Version>
     <AssemblyVersion>1.17.0.0</AssemblyVersion>
