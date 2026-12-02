@@ -552,6 +552,16 @@ public interface ICockpitHost
     Task<bool> NotifyAssistantAsync(string kind, string body) => Task.FromResult(false);
 
     /// <summary>
+    /// The brain the cockpit-assistant works on right now (AC-2442): the one its profile names, else the only brain
+    /// the registered memory sources offer. Read it on every call; it follows a profile change.
+    /// </summary>
+    /// <remarks>
+    /// Null when there is no brain, no memory source serves it, or the brain list cannot be reached. Never throws
+    /// but for cancellation. Needs no capability. The default returns null, the answer of a host before 0.189.0.
+    /// </remarks>
+    ValueTask<Projects.PluginBrainRef?> GetAssistantBrainAsync(CancellationToken cancellationToken = default) => ValueTask.FromResult<Projects.PluginBrainRef?>(null);
+
+    /// <summary>
     /// Asks the machine-wide queue for heavy runs (AC-1535) for a place for <paramref name="request"/>. Returns at
     /// once; the slot's <see cref="HeavyRuns.IHeavyRunSlot.Admitted"/> completes when the run may start.
     /// </summary>

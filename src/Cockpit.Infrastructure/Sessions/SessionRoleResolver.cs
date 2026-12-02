@@ -117,6 +117,31 @@ public sealed class SessionRoleResolver(
         return brains.Count == 1 ? brains.Values.Single() : null;
     }
 
+    // AC-2442: the assistant start's own choice — the profile's explicit brain, or the automatic one only when its role loads.
+    public async Task<BrainSource?> ResolveForAssistantAsync(CancellationToken cancellationToken)
+    {
+        var slot = assistantProfiles is null ? null : await assistantProfiles.LoadAsync(cancellationToken).ConfigureAwait(false);
+        var sources = memorySources?.Sources ?? [];
+        var chosen = SessionStartDefaults.ResolveAssistant(null, slot?.Profile);
+        if (ProjectMemoryRef.IsBrainReference(chosen))
+        {
+            return await _ResolveBrainAsync(chosen, sources, cancellationToken).ConfigureAwait(false);
+        }
+
+        var role = slot?.AssistantRole?.Trim();
+        if (string.IsNullOrEmpty(role) || string.Equals(role, "none", StringComparison.OrdinalIgnoreCase) || slot?.Profile is null)
+        {
+            return null;
+        }
+        var brain = await _ResolveBrainAsync(null, sources, cancellationToken).ConfigureAwait(false);
+        if (brain?.Source.LoadRoleAsync is not { } load)
+        {
+            return null;
+        }
+        var loaded = await load(brain.Value, role, cancellationToken).ConfigureAwait(false);
+        return loaded.Outcome == RoleSourceOutcome.Success && !string.IsNullOrWhiteSpace(loaded.Instructions) ? brain : null;
+    }
+
     private sealed record CachedRoles(IReadOnlyList<ProjectMemorySourceRegistration> Sources, long ReadAt, RoleListResult Result);
 
     public sealed record BrainSource(string Reference, string Value, ProjectMemorySource Source);

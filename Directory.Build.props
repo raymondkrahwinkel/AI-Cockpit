@@ -482,7 +482,8 @@
     <!-- 0.191.0 (AC-2437): plugin profile quota and project detail reads (SDK 3.111.0). -->
     <!-- 0.191.0 (AC-2439): project information for a session outside the project and memory rows by project id (SDK 3.112.0). -->
     <!-- 0.192.0 (AC-2444): IPluginStorage.SetAsync, connections.log appends and rolls over daily (SDK 3.113.0). -->
-    <VersionPrefix>0.192.0</VersionPrefix>
+    <!-- 0.193.0 (AC-2442): a plugin can read the assistant's brain (SDK 3.115.0). -->
+    <VersionPrefix>0.193.0</VersionPrefix>
 
     <Authors>Raymond Krahwinkel</Authors>
     <Company>Krahwinkel-IT</Company>

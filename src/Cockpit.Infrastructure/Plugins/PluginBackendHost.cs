@@ -1442,6 +1442,25 @@ internal class PluginBackendHost(
         return await act(decided).ConfigureAwait(false);
     }
 
+    // AC-2442: the assistant's brain as the session resolver sees it, read fresh so a profile change shows at once.
+    public async ValueTask<PluginBrainRef?> GetAssistantBrainAsync(CancellationToken cancellationToken = default)
+    {
+        if (services.GetService<SessionRoleResolver>() is not { } resolver)
+        {
+            return null;
+        }
+
+        try
+        {
+            var brain = await resolver.ResolveForAssistantAsync(cancellationToken).ConfigureAwait(false);
+            return brain is null ? null : new PluginBrainRef(brain.Source.Scheme, brain.Value);
+        }
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            return null;
+        }
+    }
+
     // AC-1338: the same inbox a session's `notify cockpit-assistant` lands in, with this plugin as the stated sender —
     // the shape CiWatcher/SessionWatcher already use for a non-pane sender. The assistant is not in the registry's
     // panes (deliberately unwakeable through SendToSessionAsync), so this is a plugin's only door to it.

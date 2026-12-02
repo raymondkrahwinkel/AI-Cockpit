@@ -50,6 +50,7 @@
 - AC-2405: The session usage tooltip shows the cache hit rate ("unknown" when the provider reports nothing about its cache). Codex token counts are now correct per turn: every model request of a turn is added up (before, only the last one was), and cached input and reasoning output are no longer counted twice. Codex totals are therefore much higher than before in turns with tool use (Codex plugin 0.15.0, Plugin SDK 3.101.0, Cockpit 0.189.0). Usage already on record keeps its old counts.
 
 - AC-2410: What Cockpit hands a session now keeps a stable order, so a provider's prompt cache can reuse more of it. MCP tools and server instructions are listed by server and tool name whatever order the servers connected in, servers that are not connected are named after the others, and the assistant's hand-over note now follows what it remembers about you and this machine instead of sitting between the two.
+- AC-2442: A plugin can read which brain the assistant works on (Plugin SDK 3.115.0, Cockpit 0.193.0): the provider and id, read fresh so it follows a profile change, or nothing when there is no brain. No secrets or other assistant settings are shared. It works in the desktop app and on the headless server.
 
 - AC-2401: The window freezes less. Cockpit now writes file permissions only when they are wrong, instead of rewriting them over a whole folder tree on every save. Closing a session, saving settings, refreshing the swarm sidebar and showing a desktop notification no longer do their file and process work on the window's thread.
 

@@ -3,10 +3,12 @@ using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using NSubstitute;
+using Cockpit.Core.Abstractions.Assistant;
 using Cockpit.Core.Abstractions.Delegation;
 using Cockpit.Core.Abstractions.Profiles;
 using Cockpit.Core.Abstractions.Projects;
 using Cockpit.Core.Abstractions.Sessions;
+using Cockpit.Core.Assistant;
 using Cockpit.Core.Profiles;
 using Cockpit.Infrastructure.Plugins;
 using Cockpit.Infrastructure.BackendApi;
@@ -231,6 +233,24 @@ public class PluginBackendHostTests
         Assert.True(JsonNode.DeepEquals(JsonNode.Parse(expected), JsonNode.Parse(after)), after);
         Assert.Equal(0, second);
         Assert.Equal(after, await File.ReadAllTextAsync(path));
+
+        // AC-2442: the assistant's brain is read fresh, follows a profile change, and is null without one.
+        var memory = new ProjectMemorySourceRegistry();
+        memory.Register(new ProjectMemorySourceRegistration("depot", "Depot", "Depot memory") { BrainInstruction = id => "Load " + id, LoadRoleAsync = (_, role, _) => Task.FromResult(role == "dev" ? new Cockpit.Plugins.Abstractions.Projects.RoleLoadResult(Cockpit.Plugins.Abstractions.Projects.RoleSourceOutcome.Success, "Be a dev") : new Cockpit.Plugins.Abstractions.Projects.RoleLoadResult(Cockpit.Plugins.Abstractions.Projects.RoleSourceOutcome.NoRoles)), ListBrainsAsync = _ => Task.FromResult(ProjectMemorySourceLocationsResult.Success([new ProjectMemorySourceLocation("zyra@h", "Zyra")])) });
+        var assistant = Substitute.For<IAssistantProfileStore>();
+        var brainHost = _Host(registry, _InlineLauncher(), services => services.AddSingleton(new SessionRoleResolver(memory, assistant)));
+        assistant.LoadAsync(Arg.Any<CancellationToken>()).Returns(new AssistantProfileSlot());
+        Assert.Null(await brainHost.GetAssistantBrainAsync());
+        assistant.LoadAsync(Arg.Any<CancellationToken>()).Returns(new AssistantProfileSlot(new SessionProfile("a", new PluginProviderConfig("echo", "{}")), AssistantRole: "dev"));
+        Assert.Equal(new PluginBrainRef("depot", "zyra@h"), await brainHost.GetAssistantBrainAsync());
+        assistant.LoadAsync(Arg.Any<CancellationToken>()).Returns(new AssistantProfileSlot(new SessionProfile("a", new PluginProviderConfig("echo", "{}")), AssistantRole: "gone"));
+        Assert.Null(await brainHost.GetAssistantBrainAsync());
+        assistant.LoadAsync(Arg.Any<CancellationToken>()).Returns(new AssistantProfileSlot(new SessionProfile("a", new PluginProviderConfig("echo", "{}"))));
+        Assert.Null(await brainHost.GetAssistantBrainAsync());
+        assistant.LoadAsync(Arg.Any<CancellationToken>()).Returns(new AssistantProfileSlot(new SessionProfile("a", new PluginProviderConfig("echo", "{}")) { Assistant = "depot:zyra@h" }));
+        Assert.Equal(new PluginBrainRef("depot", "zyra@h"), await brainHost.GetAssistantBrainAsync());
+        assistant.LoadAsync(Arg.Any<CancellationToken>()).Returns(new AssistantProfileSlot(new SessionProfile("a", new PluginProviderConfig("echo", "{}")) { Assistant = "depot:aura@h" }));
+        Assert.Equal(new PluginBrainRef("depot", "aura@h"), await brainHost.GetAssistantBrainAsync());
     }
 
     private static PluginBackendHost _Host(
