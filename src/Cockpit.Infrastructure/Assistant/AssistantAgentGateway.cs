@@ -155,7 +155,7 @@ internal sealed partial class AssistantAgentGateway(
                 cancellationToken).ConfigureAwait(false);
         }
 
-        if (pluginId is not null && project is null && informationProjectId is null && sessionStartComposer is not null
+        if (request.DeriveProject && pluginId is not null && project is null && informationProjectId is null && sessionStartComposer is not null
             && await sessionStartComposer.ProjectIdForStartAsync(request.WorkingDirectory, profile).ConfigureAwait(false) is { } inferredProjectId)
         {
             project = await launcher.FindProjectByIdAsync(inferredProjectId).ConfigureAwait(false);
