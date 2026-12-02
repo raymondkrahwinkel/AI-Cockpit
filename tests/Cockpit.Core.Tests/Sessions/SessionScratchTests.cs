@@ -4,7 +4,6 @@ using Cockpit.Core.Sessions;
 
 namespace Cockpit.Core.Tests.Sessions;
 
-[UnsupportedOSPlatform("windows")]
 public sealed class SessionScratchTests : IDisposable
 {
     private readonly string? _previousBase = Environment.GetEnvironmentVariable(SessionScratch.BaseVariable);
@@ -19,9 +18,15 @@ public sealed class SessionScratchTests : IDisposable
     }
 
     // AC-1989, layer 2: private desktop scratch and agent-group sharing on the base, new pane and reused pane.
-    [UnixFact("Unix file permissions")]
-    public void Create_SharesOnlyWithConfiguredAgentGroup_AndKeepsDesktopScratchPrivate()
+    [Fact]
+    public void Create_KeepsScratchUsableWithPlatformSpecificFilesystemConstraints()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            _AssertFreshScratchWhenAnUnownedDirectoryIsLocked();
+            return;
+        }
+
         var privatePath = SessionScratch.Create("private");
         Assert.Equal(OwnerMode, File.GetUnixFileMode(privatePath));
         var gid = _ReadCommand("id", "-g");
@@ -36,6 +41,23 @@ public sealed class SessionScratchTests : IDisposable
         _AssertShared(reusedPath, gid);
     }
 
+    private static void _AssertFreshScratchWhenAnUnownedDirectoryIsLocked()
+    {
+        const string pane = "locked";
+        var oldPath = SessionScratch.PathFor(pane);
+        Directory.CreateDirectory(oldPath);
+        var oldFile = Path.Combine(oldPath, "held-open");
+
+        using var handle = File.Open(oldFile, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        var freshPath = SessionScratch.Create(pane);
+        Assert.NotEqual(oldPath, freshPath);
+        Assert.Equal(pane, SessionScratch.OwnerOf(freshPath));
+        Assert.Equal(freshPath, SessionScratch.PathFor(pane));
+        Assert.True(File.Exists(oldFile));
+        SessionScratch.Delete(freshPath, pane, []);
+    }
+
+    [UnsupportedOSPlatform("windows")]
     private static void _AssertShared(string path, string gid)
     {
         Assert.Equal(OwnerMode | UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute,
@@ -64,9 +86,4 @@ public sealed class SessionScratchTests : IDisposable
         Environment.SetEnvironmentVariable("COCKPIT_AGENT_GROUP", _previousGroup);
         Directory.Delete(_basis, recursive: true);
     }
-}
-
-internal sealed class UnixFactAttribute : FactAttribute
-{
-    public UnixFactAttribute(string unixOnly) => Skip = OperatingSystem.IsWindows() ? unixOnly : null;
 }
