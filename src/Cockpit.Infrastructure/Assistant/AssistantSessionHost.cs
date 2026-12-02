@@ -50,7 +50,6 @@ public sealed class AssistantSessionHost : IAssistantSessionHost, ISingletonServ
     internal Task StandbyPublication { get; private set; } = Task.CompletedTask;
     internal Task LeadershipTransition { get; private set; } = Task.CompletedTask;
     private double _contextCompactionPercent = AssistantSettings.DefaultCompactionPercent;
-    private int _compactionsBeforeRestart = AssistantSettings.DefaultCompactionsBeforeRestart;
 
     private async Task<string?> _BrainAndRoleAsync(AssistantProfileSlot slot, CancellationToken cancellationToken)
     {
@@ -504,7 +503,6 @@ public sealed class AssistantSessionHost : IAssistantSessionHost, ISingletonServ
     {
         var settings = await _settings.LoadAsync(cancellationToken).ConfigureAwait(true);
         _contextCompactionPercent = _ContextCompactionPercent(settings);
-        _compactionsBeforeRestart = AssistantSettings.NormalizeCompactionsBeforeRestart(settings.CompactionsBeforeRestart);
 
         // AC-1013: Re-applies everything the start path applies from these settings, so a save reaches the running
         // assistant. Reuses the start path's own call rather than hand-picking fields — hand-picking is what
@@ -577,7 +575,6 @@ public sealed class AssistantSessionHost : IAssistantSessionHost, ISingletonServ
     {
         var settings = await _settings.LoadAsync(cancellationToken).ConfigureAwait(true);
         _contextCompactionPercent = _ContextCompactionPercent(settings);
-        _compactionsBeforeRestart = AssistantSettings.NormalizeCompactionsBeforeRestart(settings.CompactionsBeforeRestart);
         if (!settings.IsEnabled)
         {
             // Criterion 1: with the feature off the hotkey does nothing — and says why, rather than being a key
@@ -710,11 +707,7 @@ public sealed class AssistantSessionHost : IAssistantSessionHost, ISingletonServ
         _RunExclusive(() =>
         {
             _askedTheProviderToCompact = _askedForTheNote = false;
-            // AC-2418: a resume carries the conversation and its compactions on; every other start begins a new one.
-            if (resume.Mode != SessionResumeMode.BySessionId)
-            {
-                _compactions = 0;
-            }
+            _compactionFailed = false;
         });
         Session = session;
         if (standby is not null)
@@ -747,8 +740,6 @@ public sealed class AssistantSessionHost : IAssistantSessionHost, ISingletonServ
         }
     }
 
-    // AC-1379: the session says which change it is — busy, waiting on the operator, or the fill moved. Its flag is what
-    // the old property-name filter carried beyond "reconsider": whether this change brings a newly read fill.
     private void _OnSessionStateChanged(object? sender, bool fillWasJustRead)
     {
         if (sender is not IAssistantSession session)
@@ -756,25 +747,21 @@ public sealed class AssistantSessionHost : IAssistantSessionHost, ISingletonServ
             return;
         }
 
-        // The session refreshes the provider's limits after it has published IsBusy false, so the busy transition
-        // arrives with the previous turn's figure still standing. Why that matters: _ShouldRelieveTheFullContext.
         var reading = SessionReading.Of(session);
+        var canCompact = session.SupportsContextCompaction;
         if (!reading.IsBusy && _takeover is not null)
         {
             StandbyPublication = _takeover.PublishAsync();
         }
-        // Before the relief, so a compaction that did not help is on record ahead of its restart.
         _CompleteCompactionMeasurement(session, sessionEnds: false);
 
         var relieve = _RunExclusive(() =>
         {
             _SyncActivityWithSession(reading);
-            return _ShouldRelieveTheFullContext(session, reading, fillWasJustRead);
+            return _ShouldRelieveTheFullContext(session, reading, canCompact);
         });
 
-        // Not awaited: this runs off a state change with nowhere to put a failure, and both branches report their
-        // own — _StartOrReplaceAsync leaves the chip unavailable with the reason on it, and a compaction that could
-        // not be asked for falls through to that restart rather than being lost.
+        // The state change cannot await the note and compaction turns.
         if (relieve)
         {
             _ = _RelieveTheFullContextAsync(session);
@@ -879,33 +866,25 @@ public sealed class AssistantSessionHost : IAssistantSessionHost, ISingletonServ
 
     // Relieves a context that is nearly full (AC-596) — but only while nothing is running and nothing is waiting on
     // the operator: that permission row belongs to a session that would no longer exist to receive the answer.
-    // AC-664: a provider that can summarise its own conversation is asked to, and the restart is what is left.
-    private bool _ShouldRelieveTheFullContext(IAssistantSession session, SessionReading reading, bool fillWasJustRead)
+    private bool _ShouldRelieveTheFullContext(IAssistantSession session, SessionReading reading, bool canCompact)
     {
         if (!ReferenceEquals(session, Session))
         {
             return false;
         }
 
-        // Once a compaction has been asked for, only a fresh reading may decide anything: its turn ends with the
-        // pre-compaction fill still standing, and judged there the hand-over would throw away the very conversation
-        // the compaction had just saved.
-        if (_askedTheProviderToCompact)
-        {
-            // AC-2418: the compaction turn's own reading can arrive while still busy, so it stays good until idle.
-            _compactionWasRead |= fillWasJustRead && reading.Turns > _turnsBeforeCompaction;
-            if (!fillWasJustRead && !_compactionWasRead)
-            {
-                return false;
-            }
-        }
-
-        // A fill that came back under the line re-arms the ask: this is the only place that can tell a compaction
-        // that worked from one that did not, and the next crossing is a new episode rather than a repeat of this one.
+        // A fill below the line re-arms the ask for the next crossing.
         if (reading.ContextUsedPercent < _contextCompactionPercent)
         {
             _askedTheProviderToCompact = false;
+            _compactionFailed = false;
             _askedForTheNote = false;
+            return false;
+        }
+
+        if ((_askedTheProviderToCompact && !_compactionFailed)
+            || ((!canCompact || _compactionFailed) && reading.ContextUsedPercent is not >= FullContextPercent))
+        {
             return false;
         }
 
@@ -1005,15 +984,11 @@ public sealed class AssistantSessionHost : IAssistantSessionHost, ISingletonServ
         }
     }
 
-    // Whether the provider has already been asked to compact this fill. Without it, every property change above the
-    // line would send another `/compact` at a provider that answered the first one with "nothing to compact" — and
-    // the ask is what makes the fill move, so the condition that triggered it is still true when the reply lands.
-    private bool _askedTheProviderToCompact;
+    private const double FullContextPercent = 100;
 
-    // AC-2418: this conversation's compactions, and what tells whether the last one's turn has been read.
-    private int _compactions;
-    private int? _turnsBeforeCompaction;
-    private bool _compactionWasRead;
+    // Keep one compaction request per crossing, including when its result stays above the line.
+    private bool _askedTheProviderToCompact;
+    private bool _compactionFailed;
 
     private async Task _RelieveTheFullContextAsync(IAssistantSession session)
     {
@@ -1044,20 +1019,17 @@ public sealed class AssistantSessionHost : IAssistantSessionHost, ISingletonServ
         var canCompact = session.SupportsContextCompaction;
         var before = session.UsageTotals;
         // AC-1382: checked and set in one section. No reason to start over means: compact.
-        var (startOverBecause, compactions) = _RunExclusive(() =>
+        var startOverBecause = _RunExclusive(() =>
         {
             var because = !canCompact ? AssistantContextEvent.NoCompactionSupport
-                : _askedTheProviderToCompact ? AssistantContextEvent.CompactionIneffective
-                : _compactionsBeforeRestart > 0 && _compactions >= _compactionsBeforeRestart ? AssistantContextEvent.CompactionLimit
+                : _compactionFailed ? AssistantContextEvent.CompactFailed
                 : null;
             if (because is null)
             {
                 _askedTheProviderToCompact = true;
-                _turnsBeforeCompaction = before?.Turns;
-                _compactionWasRead = false;
             }
 
-            return (because, _compactions);
+            return because;
         });
 
         var atTrigger = new AssistantContextEvent(
@@ -1078,31 +1050,40 @@ public sealed class AssistantSessionHost : IAssistantSessionHost, ISingletonServ
                     // here — the provider reports it as a system line the transcript does not render — so the
                     // assistant's memory of the early part would quietly thin out with nothing to say that it had.
                     session.AddDivider(atTrigger.Describe());
-                    _RunExclusive(() =>
-                    {
-                        _compactions += ReferenceEquals(session, Session) ? 1 : 0;
-                        _compaction = new CompactionMeasurement(session, atTrigger, before);
-                    });
+                    _RunExclusive(() => _compaction = new CompactionMeasurement(session, atTrigger, before));
                     return;
                 }
             }
             catch (Exception exception)
             {
-                // Nobody awaits this: a compaction that threw falls through to the restart below rather than being lost.
                 _logger.LogWarning(exception, "Asking the provider to compact the assistant's context failed.");
             }
+            _RunExclusive(() =>
+            {
+                if (ReferenceEquals(session, Session) && _askedTheProviderToCompact)
+                {
+                    _compactionFailed = true;
+                }
+            });
+        }
+
+        var after = SessionReading.Of(session);
+        if (after.ContextUsedPercent is not >= FullContextPercent || !_RunExclusive(() => _MayResetNow(session, after)))
+        {
+            return;
         }
 
         var restart = atTrigger with
         {
             Kind = AssistantContextEvent.Restart,
             Reason = startOverBecause ?? AssistantContextEvent.CompactFailed,
+            FillPercent = after.ContextUsedPercent,
         };
         _logger.LogInformation(
             "The assistant's context is {Fill:0}% full; restarting it on a fresh conversation ({Reason}).",
             session.ContextUsedPercent, restart.Reason);
         await _StartOrReplaceAsync(
-            replaceALiveInstance: true, startFresh: true, CancellationToken.None, startFreshBecause: restart.Describe(compactions)).ConfigureAwait(true);
+            replaceALiveInstance: true, startFresh: true, CancellationToken.None, startFreshBecause: restart.Describe()).ConfigureAwait(true);
 
         // After the restart, so the log cannot delay it; a held line replaces nothing and writes nothing.
         if (_contextEvents is not null && !ReferenceEquals(session, Session))
@@ -1418,11 +1399,10 @@ public sealed class AssistantSessionHost : IAssistantSessionHost, ISingletonServ
     // AC-1382: what a section decides on, read off the session before it is entered. The headless session's getters
     // take its own lock, which it holds while it raises rows into this host; read under `_gate`, that deadlocks.
     private readonly record struct SessionReading(
-        bool IsBusy, bool IsWaitingOnOperator, double? ContextUsedPercent, bool CanTakeAPrompt, int? Turns)
+        bool IsBusy, bool IsWaitingOnOperator, double? ContextUsedPercent, bool CanTakeAPrompt)
     {
         public static SessionReading Of(IAssistantSession session) =>
-            new(session.IsBusy, session.IsWaitingOnOperator, session.ContextUsedPercent, session.CanTakeAPrompt,
-                session.UsageTotals?.Turns);
+            new(session.IsBusy, session.IsWaitingOnOperator, session.ContextUsedPercent, session.CanTakeAPrompt);
     }
 
     // AC-1382: the F1 pattern (`SessionLauncher.RunExclusiveAsync`), private since nothing outside decides here. The

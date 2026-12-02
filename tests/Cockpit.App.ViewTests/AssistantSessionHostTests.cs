@@ -191,7 +191,7 @@ public class AssistantSessionHostTests
     /// is idle above the line and would hand over the conversation the compaction had just saved.
     /// </summary>
     [Fact]
-    public void TheCompactionTurnEnding_IsNotJudgedOnTheFillFromBeforeIt()
+    public void TheCompactionTurnEnding_KeepsTheConversationEvenWhenTheFillStaysAboveTheThreshold()
     {
         var (host, first, driver) = _StartedAssistantOn(_CompactingProvider());
 
@@ -202,6 +202,10 @@ public class AssistantSessionHostTests
         Dispatcher.UIThread.Invoke(() => first.IsBusy = false);
 
         // A wrongly triggered hand-over is posted to the dispatcher; a background job runs only after it.
+        Dispatcher.UIThread.Invoke(() => { }, DispatcherPriority.Background);
+        Assert.Same(first, host.View());
+
+        _ReportAFullContext(first, driver, fill: 85);
         Dispatcher.UIThread.Invoke(() => { }, DispatcherPriority.Background);
         Assert.Same(first, host.View());
         driver.Received(1).CompactContextAsync(AssistantSystemPrompt.CompactionFocus, Arg.Any<CancellationToken>());
