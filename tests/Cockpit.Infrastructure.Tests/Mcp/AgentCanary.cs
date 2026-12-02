@@ -141,10 +141,10 @@ internal sealed class AgentCanaryDesk : IAsyncDisposable
 
         // There is no turn to start on a canary pane, and saying so is honest where a stub claiming Woken would not
         // be. Every wake-side assertion belongs to WorkspaceAgentGatewayWakeTests, against real session panels.
-        public Task<AgentWakeOutcome> TryWakeAsync(string callerPaneId, string targetPaneId, string kind) =>
+        public Task<AgentWakeOutcome> TryWakeAsync(string callerPaneId, string targetPaneId, string kind, AgentMessage? message = null) =>
             Task.FromResult(AgentWakeOutcome.CannotTakeATurn);
 
-        public Task<AgentWakeOutcome> TryWakeForWaitingMailAsync(string fromPaneId, string targetPaneId, string kind) =>
+        public Task<AgentWakeOutcome> TryWakeForWaitingMailAsync(string fromPaneId, string targetPaneId, string kind, AgentMessage? message = null) =>
             Task.FromResult(AgentWakeOutcome.CannotTakeATurn);
     }
 }

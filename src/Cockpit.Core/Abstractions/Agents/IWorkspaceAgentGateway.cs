@@ -6,7 +6,10 @@ public sealed record WorkspaceAgentPane(string PaneId, string Name, string? Prof
 
 // AC-1013: A caller's workspace as the agent coordination line sees it. WorkspaceId is the boundary
 // `IWorkspaceAgentGateway` itself enforces on `Panes` — unlike the coordinator's roster, which is keyed on pane id alone.
-public sealed record WorkspaceAgentSnapshot(string WorkspaceId, IReadOnlyList<WorkspaceAgentPane> Panes);
+public sealed record WorkspaceAgentSnapshot(string WorkspaceId, IReadOnlyList<WorkspaceAgentPane> Panes)
+{
+    public string EffectiveManagerPaneId { get; init; } = Cockpit.Core.Assistant.AssistantIdentity.PaneId;
+}
 
 /// <summary>
 /// Resolves the workspace a pane belongs to, host-side over the running workspaces (AC-391); live workspaces are an
@@ -27,14 +30,14 @@ public interface IWorkspaceAgentGateway
     /// marked a message urgent (AC-395), and says what became of it. Every refusal is decided <em>here</em>, against
     /// the panes right now rather than an earlier snapshot, so a recipient that goes busy, opens a consent banner, or leaves never gets an interruption. Consent is checked earlier, keeping a never-opted-in session untouched.
     /// </summary>
-    Task<AgentWakeOutcome> TryWakeAsync(string callerPaneId, string targetPaneId, string kind);
+    Task<AgentWakeOutcome> TryWakeAsync(string callerPaneId, string targetPaneId, string kind, AgentMessage? message = null);
 
     /// <summary>
     /// Starts a turn on <paramref name="targetPaneId"/> because mail from <paramref name="fromPaneId"/> is waiting in
     /// its inbox (AC-656) — the host delivering a pane's own already-accepted mail, not a peer interrupting it. Checks
     /// everything <see cref="TryWakeAsync"/> does except the desk boundary, already enforced at delivery time. Consent-free by design — see the ticket for why this isn't <see cref="TryWakeAsync"/> with the check skipped by a flag.
     /// </summary>
-    Task<AgentWakeOutcome> TryWakeForWaitingMailAsync(string fromPaneId, string targetPaneId, string kind);
+    Task<AgentWakeOutcome> TryWakeForWaitingMailAsync(string fromPaneId, string targetPaneId, string kind, AgentMessage? message = null);
 }
 
 // What became of one wake — recorded on the append-only trail for every urgent message, and handed back to the

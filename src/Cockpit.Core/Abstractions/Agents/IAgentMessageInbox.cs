@@ -18,7 +18,8 @@ public sealed record AgentMessage(
     bool ProfileWide = false,
 
     // The pane a report is about when its sender is no pane (the session watcher), so it files under that project.
-    string? SubjectPaneId = null);
+    string? SubjectPaneId = null,
+    string? WorkspaceId = null);
 
 // What became of one `IAgentMessageInbox.Deliver` call.
 public enum AgentMessageDeliveryOutcome
@@ -44,7 +45,7 @@ public sealed record AgentInboxBatch(IReadOnlyList<AgentMessage> Messages, int R
 /// <summary>
 /// The pending messages agent sessions have addressed to each other (AC-392): what <c>notify</c> writes into and
 /// <c>read_inbox</c> drains. Runtime, not durable — the notify trail (<see cref="IAgentNotifyAuditLog"/>) is that
-/// record. Keyed on the recipient's pane id alone, not (workspace, pane), since the workspace boundary is enforced upstream in <c>AgentsMcpTools</c> anyway.
+/// record. Workspace messages carry the workspace in which the host accepted them.
 /// </summary>
 public interface IAgentMessageInbox
 {
@@ -55,7 +56,7 @@ public interface IAgentMessageInbox
     /// The sender's profile and project travel with the message for <see cref="ReadFor"/> to judge; a message for the
     /// controller's queue is stamped with the live holder, and any queued for a holder no longer live falls back locally.
     /// </summary>
-    AgentMessageDelivery Deliver(string fromPaneId, string toPaneId, string kind, string body, string? senderProfile = null, string? senderProjectId = null, bool profileWide = false, string? subjectPaneId = null);
+    AgentMessageDelivery Deliver(string fromPaneId, string toPaneId, string kind, string body, string? senderProfile = null, string? senderProjectId = null, bool profileWide = false, string? subjectPaneId = null, string? workspaceId = null);
 
     /// <summary>
     /// Reads <paramref name="paneId"/>'s inbox for one reader with the controller held still and under the lock
@@ -70,21 +71,21 @@ public interface IAgentMessageInbox
     /// them once each (see <see cref="AgentInboxBatch.Remaining"/>). Bounded because a full <c>MaxWaitingPerPane</c>
     /// inbox is hundreds of thousands of tokens a neighbour could spend without consent (AC-392/AC-394), so the cap is the recipient's call, never a sender's.
     /// </summary>
-    AgentInboxBatch Drain(string paneId, int limit);
+    AgentInboxBatch Drain(string paneId, int limit, Func<AgentMessage, bool>? mayRead = null);
 
     /// <summary>
     /// The oldest message waiting for <paramref name="paneId"/>, without taking it — for a caller that only needs
     /// to know whether there is unread mail (AC-656's inbox-linked wake). Null when nothing is waiting; a message
     /// already in flight (<see cref="TakeForDelivery"/>) does not count, since something already took it.
     /// </summary>
-    AgentMessage? PeekOldest(string paneId);
+    AgentMessage? PeekOldest(string paneId, Func<AgentMessage, bool>? mayRead = null);
 
     /// <summary>
     /// Takes up to <paramref name="limit"/> of <paramref name="paneId"/>'s waiting messages like <see cref="Drain"/>,
     /// but holds them <em>in flight</em> until the caller reports which way it went via <see cref="ConfirmDelivered"/>
     /// or <see cref="ReturnUndelivered"/> — needed because turn-start delivery (AC-394) reads the inbox before the send that carries them exists, so a failed send must not leave the sender told "arrived" for a batch nobody saw.
     /// </summary>
-    AgentInboxBatch TakeForDelivery(string paneId, int limit);
+    AgentInboxBatch TakeForDelivery(string paneId, int limit, Func<AgentMessage, bool>? mayRead = null);
 
     /// <summary>
     /// Says the messages <see cref="TakeForDelivery"/> handed over did reach <paramref name="paneId"/>, so they are

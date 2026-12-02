@@ -6,7 +6,8 @@ namespace Cockpit.Infrastructure.Agents;
 // Turn-start delivery over the inbox store (AC-394). Thin by intent: the store already knows how to hold a batch
 // in flight and how to put one back, so all that lives here is how much one turn may carry and the fact that
 // nothing waiting means no notice at all.
-internal sealed class AgentTurnInboxDelivery(IAgentMessageInbox inbox, IWorkspaceAgentCoordinator coordinator)
+internal sealed class AgentTurnInboxDelivery(IAgentMessageInbox inbox, IWorkspaceAgentCoordinator coordinator,
+    WorkspaceAgentChannel? channel = null)
     : IAgentTurnInboxDelivery, ISingletonService
 {
     // AC-1013: far below `read_inbox`'s 25 — this mail rides a turn the operator started and pays for, unasked,
@@ -17,9 +18,11 @@ internal sealed class AgentTurnInboxDelivery(IAgentMessageInbox inbox, IWorkspac
     // 2000-char body fivefold (e.g. ampersands), so 5 messages could render 10x what "5 messages" sounds like.
     internal const int MaxRenderedCharsPerTurn = 12_000;
 
-    public AgentInboxTurnNotice? TakeForTurn(string paneId)
+    public async Task<AgentInboxTurnNotice?> TakeForTurnAsync(string paneId)
     {
-        var batch = inbox.TakeForDelivery(paneId, MaxMessagesPerTurn);
+        var batch = channel is null
+            ? inbox.TakeForDelivery(paneId, MaxMessagesPerTurn)
+            : await channel.RunAsync(() => inbox.TakeForDelivery(paneId, MaxMessagesPerTurn, message => channel.CanRead(message, paneId))).ConfigureAwait(false);
         if (batch.Messages.Count == 0)
         {
             return null;

@@ -584,7 +584,9 @@ public sealed partial class SessionHost : ISessionTurnGate, ISessionTranscript, 
         }
 
         // Only a runtime that is actually running can carry a turn, and "did not throw" is not enough to tell.
-        var waiting = runtime.IsRunning ? _turnInboxDelivery?.TakeForTurn(_paneId()) : null;
+        var waiting = runtime.IsRunning && _turnInboxDelivery is not null
+            ? await _turnInboxDelivery.TakeForTurnAsync(_paneId())
+            : null;
 
         try
         {

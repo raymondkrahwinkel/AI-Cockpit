@@ -217,7 +217,7 @@ internal sealed partial class SessionMcpGatewayHost : IHostedService, IAsyncDisp
                         };
                     }
                     var result = await next(context, ct);
-                    return McpInboxPiggyback.Attach(result, _inbox, _loggerFactory.CreateLogger<SessionMcpGatewayHost>());
+                    return await McpInboxPiggyback.AttachAsync(result, _inbox, _loggerFactory.CreateLogger<SessionMcpGatewayHost>());
                 });
                 session.Filters.Request.ListToolsFilters.Add(next => async (context, ct) =>
                 {

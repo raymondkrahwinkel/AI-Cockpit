@@ -5,6 +5,7 @@ using Cockpit.Core.Abstractions.Assistant;
 using Cockpit.Core.Abstractions.Agents;
 using Cockpit.Core.Abstractions.Mcp;
 using Cockpit.Core.Abstractions.Toasts;
+using Cockpit.Core.Assistant;
 using Cockpit.Core.Mcp;
 using Cockpit.Core.Swarm;
 using Cockpit.Core.Toasts;
@@ -101,7 +102,10 @@ public sealed class SwarmTakeoverCoordinator(IServiceProvider services, ISwarmLe
             return null;
         }
         var memory = services.GetRequiredService<IAssistantMemory>();
-        var pending = (services.GetService<IAgentMessageInbox>() as AgentMessageInbox)?.CaptureAssistantStandby() ?? [];
+        AgentMessage[] CapturePending() => (services.GetService<IAgentMessageInbox>() as AgentMessageInbox)?.CaptureAssistantStandby() ?? [];
+        var pending = services.GetService<WorkspaceAgentChannel>() is { } channel
+            ? await channel.RunAsync(() => CapturePending().Where(message => channel.CanRead(message, AssistantIdentity.PaneId)).ToArray())
+            : CapturePending();
         var rows = session.Rows.ToArray();
         var recorded = rows.Select(row => row.Id).ToHashSet(StringComparer.Ordinal);
         return new SwarmStandbySnapshot(services.GetRequiredService<SwarmIdentity>().MemberId.Value, _generation, Interlocked.Increment(ref _revision),

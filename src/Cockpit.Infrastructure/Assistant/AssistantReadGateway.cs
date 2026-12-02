@@ -5,6 +5,8 @@ using Cockpit.Core.Mcp;
 using Cockpit.Core.Abstractions.Projects;
 using Cockpit.Core.Abstractions.Sessions;
 using Cockpit.Core.Abstractions.Workspaces;
+using Cockpit.Infrastructure.Agents;
+using Cockpit.Infrastructure.Mcp;
 using Cockpit.Infrastructure.Projects;
 
 namespace Cockpit.Infrastructure.Assistant;
@@ -19,14 +21,19 @@ internal sealed class AssistantReadGateway(
     IWorkspaceSettingsStore workspaceStore,
     IMcpServerCatalog? mcpServers = null,
     Cockpit.Core.Sessions.SessionMcpMounts? mcpMounts = null,
-    ISessionDesks? desks = null)
+    ISessionDesks? desks = null,
+    WorkspaceAgentChannel? workspaceChannel = null)
     : IAssistantReadGateway, ISingletonService
 {
     private const int MaxActivityLength = 120;
 
     public async Task<IReadOnlyList<AssistantSessionRow>> ListSessionsAsync()
     {
-        var panes = sessions.All.Where(session => !session.IsTerminal).ToList();
+        var channel = McpRequestContext.IsBackendApiRequest ? null : workspaceChannel;
+        var panes = channel is null
+            ? sessions.All.Where(session => !session.IsTerminal).ToList()
+            : await channel.RunAsync(() => sessions.All
+                .Where(session => !session.IsTerminal && channel.CanReadSession(session.PaneId)).ToList()).ConfigureAwait(false);
         if (panes.Count == 0)
         {
             return [];
@@ -38,7 +45,10 @@ internal sealed class AssistantReadGateway(
         // AC-2187: read at the moment of the question, on the desktop's UI thread; a backend has no screen.
         var selectedPaneId = desks is null ? null : await desks.RunExclusiveAsync(() => desks.SelectedPaneId).ConfigureAwait(false);
 
-        return await Task.WhenAll(panes.Select(session => _RowAsync(session, namesById, selectedPaneId))).ConfigureAwait(false);
+        var rows = await Task.WhenAll(panes.Select(session => _RowAsync(session, namesById, selectedPaneId))).ConfigureAwait(false);
+        return channel is null ? rows : await channel.RunAsync(() => rows
+            .Where(row => channel.CanReadSession(row.PaneId) && channel.WorkspaceOf(row.PaneId) == row.WorkspaceId)
+            .ToArray()).ConfigureAwait(false);
     }
 
     private async Task<AssistantSessionRow> _RowAsync(ISessionHandle session, IReadOnlyDictionary<string, string> namesById, string? selectedPaneId)
@@ -164,7 +174,19 @@ internal sealed class AssistantReadGateway(
             return null;
         }
 
+        var channel = McpRequestContext.IsBackendApiRequest ? null : workspaceChannel;
+        var workspaceId = session.PlacedWorkspaceId;
+        if (channel is not null && !await channel.RunAsync(() => channel.CanReadSession(paneId)).ConfigureAwait(false))
+        {
+            return null;
+        }
+
         var slice = await session.ReadTranscriptAsync(count).ConfigureAwait(false);
+        if (channel is not null && !await channel.RunAsync(() => channel.CanReadSession(paneId)
+            && channel.WorkspaceOf(paneId) == workspaceId).ConfigureAwait(false))
+        {
+            return null;
+        }
 
         return new AssistantTranscript(
             session.PaneId,

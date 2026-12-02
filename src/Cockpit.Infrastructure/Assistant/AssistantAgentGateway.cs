@@ -13,6 +13,8 @@ using Cockpit.Core.Profiles;
 using Cockpit.Core.Projects;
 using Cockpit.Core.Worktrees;
 using Cockpit.Core.Workspaces;
+using Cockpit.Infrastructure.Agents;
+using Cockpit.Infrastructure.Mcp;
 using Cockpit.Infrastructure.Projects;
 using Cockpit.Infrastructure.Sessions;
 using Cockpit.Plugins.Abstractions.Sessions;
@@ -51,7 +53,8 @@ internal sealed partial class AssistantAgentGateway(
     SessionRoleResolver? roles = null,
     Cockpit.Infrastructure.Plugins.IProjectMemorySourceRegistry? memorySources = null,
     IAssistantSettingsStore? assistantSettings = null,
-    SessionStartComposer? sessionStartComposer = null) : IAssistantAgentGateway, ISingletonService
+    SessionStartComposer? sessionStartComposer = null,
+    WorkspaceAgentChannel? channel = null) : IAssistantAgentGateway, ISingletonService
 {
     private static readonly StringComparison _PathComparison =
         OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
@@ -471,7 +474,16 @@ internal sealed partial class AssistantAgentGateway(
                     $"There is no agent session with pane id '{paneId}' that can be written to — it may have closed, or it may be a terminal pane with no agent on the other end.").ConfigureAwait(false);
             }
 
-            var delivery = inbox.Deliver(AssistantIdentity.PaneId, paneId, kind, body);
+            var delivery = channel is null
+                ? inbox.Deliver(AssistantIdentity.PaneId, paneId, kind, body)
+                : await channel.RunAsync(() => channel.SendWorkspace(AssistantIdentity.PaneId, paneId) == snapshot.WorkspaceId
+                    ? inbox.Deliver(AssistantIdentity.PaneId, paneId, kind, body, workspaceId: snapshot.WorkspaceId)
+                    : null).ConfigureAwait(false);
+            if (delivery is null)
+            {
+                return await _RefuseMessageAsync(paneId, kind, body, AgentNotifyOutcome.RefusedNotInWorkspace,
+                    WorkspaceAgentChannel.Refusal).ConfigureAwait(false);
+            }
             if (delivery is not { Message: { } message })
             {
                 return await _RefuseMessageAsync(
@@ -525,7 +537,17 @@ internal sealed partial class AssistantAgentGateway(
         // Held rather than dropped when the session is still coming up, and the caller is told which of the two
         // happened. Null when a pane still coming up already holds its one brief: a second one arriving first would
         // otherwise be misread as belonging to this call. Told plainly, so it doesn't read as an invitation to retry.
-        if (await pane.Session.SubmitPromptWhenReadyAsync(prompt).ConfigureAwait(false) is not { } delivered)
+        var submission = channel is null || McpRequestContext.IsBackendApiRequest
+            ? pane.Session.SubmitPromptWhenReadyAsync(prompt)
+            : await channel.RunAsync(() => channel.SendWorkspace(AssistantIdentity.PaneId, paneId) == pane.WorkspaceId
+                ? pane.Session.SubmitPromptWhenReadyAsync(prompt)
+                : null).ConfigureAwait(false);
+        if (submission is null)
+        {
+            return await _RefusePromptAsync(paneId, WorkspaceAgentChannel.Refusal, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (await submission.ConfigureAwait(false) is not { } delivered)
         {
             return await _RefusePromptAsync(
                 paneId,
