@@ -848,6 +848,8 @@
                                 <Button Content="Later" Command="{Binding DismissRenderBackendRestartCommand}"/>
                                 <Button Content="Nu herstarten" Classes="Accent" Command="{Binding RestartForRenderModeCommand}"/>
                             </StackPanel>
+                            <TextBlock Classes="optionsHint" Text="{Binding RenderingSettingsStatus}" TextWrapping="Wrap"
+                                       IsVisible="{Binding RenderingSettingsStatus, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
                         </StackPanel>
                     </StackPanel>
                 </ScrollViewer>

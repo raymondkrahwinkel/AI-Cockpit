@@ -1990,7 +1990,7 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
     private async Task DismissRenderBackendRestartAsync()
     {
         _laterRenderBackend = RenderBackendFromLabel(RenderBackendSelection);
-        if (!await TrySaveRenderingSettingsAsync())
+        if (!await TrySaveRenderingSettingsAsync(backendOnly: true))
         {
             _laterRenderBackend = null;
         }
@@ -2006,11 +2006,22 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
         }
     }
 
-    private async Task<bool> TrySaveRenderingSettingsAsync()
+    // backendOnly ("Later") writes just the backend; a not yet applied GPU choice stays for Apply.
+    private async Task<bool> TrySaveRenderingSettingsAsync(bool backendOnly = false)
     {
         try
         {
-            await SaveRenderingSettingsAsync();
+            if (backendOnly && _renderingSettingsStore is not null)
+            {
+                var current = await _renderingSettingsStore.LoadAsync();
+                await _renderingSettingsStore.SaveAsync(current with { Backend = RenderBackendFromLabel(RenderBackendSelection) });
+                RenderBackendNeedsRestart = false;
+            }
+            else
+            {
+                await SaveRenderingSettingsAsync();
+            }
+
             return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
