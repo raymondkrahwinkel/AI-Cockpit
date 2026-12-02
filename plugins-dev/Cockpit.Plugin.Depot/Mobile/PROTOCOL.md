@@ -311,6 +311,7 @@ phone only after the phone's `ready` opened (§ 9.4), apart from its own initial
 | `assistant.chat` | `{ "open": bool }` | The chat is on screen on the phone (`true`) or not (`false`). Live rows go out only while it is open. A new stream starts closed. |
 | `cockpit.status` | `{}` | Answered with `cockpit.status`. |
 | `attachment.chunk` | `{ "attachmentId", "seq", "total", "mime", "data" }` | One piece of an image (§ 12). No answer, unless it is refused. |
+| `attachment.get` | `{ "imageId": string }` | One image a row names in `images` (§ 12a). Answered with `attachment.image`. |
 
 **Cockpit → phone.**
 
@@ -327,16 +328,17 @@ phone only after the phone's `ready` opened (§ 9.4), apart from its own initial
 | `notify` | `{ "kind": "assistantMessage" }` | The assistant finished a turn with a new answer while the chat was not open. No text, nothing of the answer; only to a phone with an open stream. |
 | `cockpit.status` | `{ "replyTo", "name": string, "version": string?, "assistant": bool, "images": bool }` | After `cockpit.status`, and unsolicited with `replyTo: null` when image support changes: the machine name, the Cockpit version, whether this Cockpit has an assistant, and whether the assistant sees images right now (§ 12). |
 | `attachment.refused` | `{ "attachmentId", "error": string }` | An image was dropped (§ 12). |
+| `attachment.image` | `{ "replyTo", "imageId", "seq", "total", "mime", "data" }` or `{ "replyTo", "imageId", "error" }` | After `attachment.get` (§ 12a). |
 
 Status attempts are logged at Information with the exact `images` value, stream/device ids, queue acceptance and
 the reason: `first status`, `capability change`, `reconnect`, or `requested` for another request on the same stream.
 Queue acceptance does not prove delivery to the phone. Runtime image decisions log pane/runtime ids, model and source
 when first known or changed; neither log contains message content or keys, and ordinary frames add no log entries.
 
-A `row` is `{ "id", "kind", "text", "timestamp", "toolName"?, "resultText"?, "senderTitle"?, "questionId"?, "questionJson"?, "pendingQuestion": bool, "truncated": bool }`. `kind` is one of
+A `row` is `{ "id", "kind", "text", "timestamp", "toolName"?, "resultText"?, "senderTitle"?, "questionId"?, "questionJson"?, "pendingQuestion": bool, "truncated": bool, "images"?: [string] }`. `kind` is one of
 `assistantText`, `userText`, `toolUse`, `toolResult`, `thinking`, `question`, `turnCompleted`, `error`, `divider`, `inbox`, `status`. Inbox and Status retain their real type and visible sender name in history and live rows; clients ignore unknown kinds. `questionJson` carries saved answers or a resolution, and `questionId` matches the current operator action. A row
-too big for one frame keeps the start of its text and says `truncated: true`. Images go from the phone to the Cockpit
-only (§ 12); nothing of an image comes back.
+too big for one frame keeps the start of its text and says `truncated: true`. `images` names the row's images by id, the
+operator's own first and then the assistant's; the bytes come only on request (§ 12a). Null or absent means none.
 
 **History comes from the host.** The Cockpit reads the page from the assistant's own transcript (`ReadRowsAsync`, host 0.171.0),
 which a resumed conversation repaints from its log, so it works after a restart of Cockpit as well and nothing is kept by this
@@ -480,6 +482,28 @@ phone offers no button there. An older phone never sends them, and text works as
 
 The vectors' `attachment` object is a two-chunk JPEG and the `assistant.send` that names it, as the phone sends them.
 
+
+## 12a. Images of a chat row (AC-2445)
+
+A row of § 10 names its images in `images`: the ones the operator sent with a `userText` row (from the desktop or a
+phone), and the images the assistant attached to a reply. The phone asks for one at a time:
+
+```json
+{ "type": "attachment.get", "id": "p8", "body": { "imageId": "3f2a…-0" } }
+```
+
+The Cockpit answers with the image as a display copy: a JPEG of at most 1280 pixels a side (quality 80, a transparent
+image on white), in chunks shaped like § 12's (`seq` from 0 to `total − 1`, `data` base64 of at most 48 000 bytes):
+
+```json
+{ "type": "attachment.image", "id": "c12", "body": { "replyTo": "p8", "imageId": "3f2a…-0", "seq": 0, "total": 4, "mime": "image/jpeg", "data": "…" } }
+```
+
+An id the Cockpit no longer holds, or bytes that do not decode, get one frame with `"error": "Image unavailable"`. The
+Cockpit holds the images of the rows it sent on this stream, up to 64 MiB, oldest forgotten first, and forgets them all
+when the stream ends; a history page names them again. A chunk that does not fit the queue (back-pressure, § 10) is
+dropped with the rest of that image, so the phone gives up on an image that stops arriving and may ask again later.
+The host keeps the operator's images only while the conversation runs, so a row restored after a restart names none.
 
 ## 13. Pending decisions and structured answers (AC-2273)
 

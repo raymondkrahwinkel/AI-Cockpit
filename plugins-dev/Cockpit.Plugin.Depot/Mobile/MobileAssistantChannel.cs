@@ -137,6 +137,9 @@ internal sealed partial class MobileAssistantChannel : IDisposable
             case "assistant.send":
                 _ = _SendToAssistantAsync(id, _String(body, "text"), _attachments.Take(_Strings(body, "attachmentIds")));
                 break;
+            case "attachment.get":
+                _ = _SendImageAsync(id, _String(body, "imageId"));
+                break;
             case "assistant.history":
                 _ = _HistoryAsync(id, _Int(body, "limit") ?? HistoryLimit, _String(body, "before"));
                 break;
@@ -192,6 +195,7 @@ internal sealed partial class MobileAssistantChannel : IDisposable
         }
 
         _attachments.Clear();
+        _ClearImages();
         _StopOperatorChannel();
     }
 
@@ -211,6 +215,7 @@ internal sealed partial class MobileAssistantChannel : IDisposable
         }
 
         _attachments.Dispose();
+        _ClearImages();
         _StopOperatorChannel();
         if (_gateway is not null)
         {
@@ -588,8 +593,9 @@ internal sealed partial class MobileAssistantChannel : IDisposable
         });
 
     // A row too big for a frame on its own keeps the start of its text and says it was cut.
-    private static byte[] _Row(AssistantChannelRow row, int budget)
+    private byte[] _Row(AssistantChannelRow row, int budget)
     {
+        var images = _ImageIds(row);
         var text = row.Text;
         var result = row.ResultText;
         var questionJson = row.QuestionJson;
@@ -609,6 +615,7 @@ internal sealed partial class MobileAssistantChannel : IDisposable
                 pendingQuestion = row.IsPendingQuestion,
                 resultText = result,
                 truncated,
+                images,
             });
             if (encoded.Length <= budget)
             {
