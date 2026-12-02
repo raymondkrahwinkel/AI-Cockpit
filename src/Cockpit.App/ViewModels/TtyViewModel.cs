@@ -162,6 +162,10 @@ public partial class TtyViewModel : SessionPanelViewModel, ITransientService
     private int _pendingTurnOutputTokens;
     private int _pendingTurnCacheReadTokens;
     private int _pendingTurnCacheCreationTokens;
+    private int? _pendingTurnCacheCreation5mTokens;
+    private int? _pendingTurnCacheCreation1hTokens;
+    private DateTimeOffset? _pendingTurnCacheRequestStartedAt;
+    private bool _pendingTurnCacheReported;
 
     // Parameterless constructor for the Avalonia previewer/Screenshotter design-time context.
     public TtyViewModel()
@@ -686,6 +690,25 @@ public partial class TtyViewModel : SessionPanelViewModel, ITransientService
                         _pendingTurnOutputTokens += usage.OutputTokens;
                         _pendingTurnCacheReadTokens += usage.CacheReadInputTokens;
                         _pendingTurnCacheCreationTokens += usage.CacheCreationInputTokens;
+                        if (usage.CacheCreation5mInputTokens is { } fiveMinutes)
+                        {
+                            _pendingTurnCacheCreation5mTokens = (_pendingTurnCacheCreation5mTokens ?? 0) + fiveMinutes;
+                        }
+                        if (usage.CacheCreation1hInputTokens is { } oneHour)
+                        {
+                            _pendingTurnCacheCreation1hTokens = (_pendingTurnCacheCreation1hTokens ?? 0) + oneHour;
+                        }
+                        _pendingTurnCacheReported |= usage.CacheReported;
+                        // AC-2413: the newest request that touched the cache decides, an unknown start included.
+                        if (usage.CacheReadInputTokens > 0 || usage.CacheCreationInputTokens > 0)
+                        {
+                            _pendingTurnCacheRequestStartedAt = usage.CacheRequestStartedAt;
+                        }
+                        // AC-2414: one transcript usage line is one model request, so it is what the context holds now.
+                        if ((long)usage.InputTokens + usage.CacheReadInputTokens + usage.CacheCreationInputTokens is var prompt and > 0)
+                        {
+                            ReportContextTokens(prompt);
+                        }
                     }
 
                     // AC-1013: RawLine is null for the reader's synthetic keep-alive readings (a background sub-agent's
@@ -780,11 +803,21 @@ public partial class TtyViewModel : SessionPanelViewModel, ITransientService
     private void _AccumulateTurnUsage()
     {
         var usage = new TokenUsage(
-            _pendingTurnInputTokens, _pendingTurnOutputTokens, _pendingTurnCacheReadTokens, _pendingTurnCacheCreationTokens);
+            _pendingTurnInputTokens, _pendingTurnOutputTokens, _pendingTurnCacheReadTokens, _pendingTurnCacheCreationTokens)
+        {
+            CacheReported = _pendingTurnCacheReported,
+            CacheCreation5mInputTokens = _pendingTurnCacheCreation5mTokens,
+            CacheCreation1hInputTokens = _pendingTurnCacheCreation1hTokens,
+            CacheRequestStartedAt = _pendingTurnCacheRequestStartedAt,
+        };
+        _pendingTurnCacheReported = false;
         _pendingTurnInputTokens = 0;
         _pendingTurnOutputTokens = 0;
         _pendingTurnCacheReadTokens = 0;
         _pendingTurnCacheCreationTokens = 0;
+        _pendingTurnCacheCreation5mTokens = null;
+        _pendingTurnCacheCreation1hTokens = null;
+        _pendingTurnCacheRequestStartedAt = null;
 
         _usage.Add(usage, costUsd: null);
         HasUsage = _usage.HasData;
@@ -1018,6 +1051,10 @@ public partial class TtyViewModel : SessionPanelViewModel, ITransientService
         return text.Length - 1;
     }
 
+    private PluginUsageSignal? _declaredContextSignal;
+
+    protected override PluginUsageSignal? DeclaredContextSignal => _declaredContextSignal ?? base.DeclaredContextSignal;
+
     // AC-1013: Starts reading this session's usage from the file the provider plugin's statusline writes,...
     public void TrackLimits(
         string? statusFile,
@@ -1028,6 +1065,7 @@ public partial class TtyViewModel : SessionPanelViewModel, ITransientService
         // what the transcript reader identifies its record by, and that matters just as much for a provider that
         // declares no usage signals as for one that does.
         StatusFile = statusFile;
+        _declaredContextSignal = signals.FirstOrDefault(signal => signal.Kind is PluginUsageSignalKind.Fill);
 
         if (string.IsNullOrWhiteSpace(statusFile) || readUsage is null || signals.Count == 0)
         {
@@ -1079,7 +1117,8 @@ public partial class TtyViewModel : SessionPanelViewModel, ITransientService
         // terminating end_turn line arrives) would otherwise lose its tokens entirely rather than fold into the
         // next turn's total that never comes — flush whatever was pending as this pane's own last, partial turn.
         if (_pendingTurnInputTokens > 0 || _pendingTurnOutputTokens > 0
-            || _pendingTurnCacheReadTokens > 0 || _pendingTurnCacheCreationTokens > 0)
+            || _pendingTurnCacheReadTokens > 0 || _pendingTurnCacheCreationTokens > 0
+            || _pendingTurnCacheCreation5mTokens > 0 || _pendingTurnCacheCreation1hTokens > 0)
         {
             _AccumulateTurnUsage();
         }

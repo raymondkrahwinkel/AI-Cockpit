@@ -106,9 +106,10 @@ public interface ISessionControl : IAsyncDisposable
     Task SetAutoApproveToolsAsync(bool autoApprove);
 
     /// <summary>
-    /// Asks the provider to summarise the conversation and carry on in it (AC-664).
+    /// Asks the provider to summarise the conversation and carry on in it (AC-664), keeping what
+    /// <paramref name="focus"/> names (AC-2420).
     /// </summary>
-    Task CompactContextAsync();
+    Task CompactContextAsync(string? focus = null);
 
     /// <summary>
     /// Answers the permission prompt for <paramref name="toolUseId"/>, with the operator's answers when it asked any (AC-715).
@@ -139,6 +140,11 @@ public interface ISessionControl : IAsyncDisposable
     /// True while a turn is in flight.
     /// </summary>
     bool IsBusy { get; set; }
+
+    /// <summary>
+    /// What the events have folded to, current the moment a turn ends, ahead of any consumer's copy (AC-2419).
+    /// </summary>
+    SessionLiveState LiveState { get; }
 
     /// <summary>
     /// Why no new turn may start (AC-1321), else null. Lifting it while no turn runs sends what was queued behind it.
@@ -215,6 +221,8 @@ public interface ISessionControl : IAsyncDisposable
     /// The session's usage reading, else what a session on the same credential last published (AC-775).
     /// </summary>
     SessionStatusFeed? ReadUsageStatus(ProviderConfig? config);
+
+    SessionContextUsage? ContextUsage => null;
 
     /// <summary>
     /// The rows as they stand, for a consumer that missed some of their upserts.

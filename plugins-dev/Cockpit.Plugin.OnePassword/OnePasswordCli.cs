@@ -1,20 +1,41 @@
+using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Cockpit.Plugins.Abstractions;
 using Cockpit.Plugins.Abstractions.ManagedCli;
+using Cockpit.Plugins.Abstractions.Vault;
 
 namespace Cockpit.Plugin.OnePassword;
 
-internal sealed class OnePasswordException(string reason) : Exception(reason)
+internal sealed class OnePasswordException(string reason, bool limited = false, TimeSpan? retryAfter = null) : VaultProviderException(reason)
 {
-    public string Reason { get; } = reason;
+    public bool Limited { get; } = limited;
+
+    public TimeSpan? RetryAfter { get; } = retryAfter;
+
+    public static OnePasswordException RateLimited(TimeSpan? delay) => new(delay is { } wait
+        ? FormattableString.Invariant($"rate-limited (retry in {Math.Ceiling(wait.TotalSeconds)} seconds)")
+        : "rate-limited", limited: true, retryAfter: delay);
 }
 
 // Runs the official `op` CLI. The service-account token goes only into the child's environment, never into an argument.
 internal sealed class OnePasswordCli(ICockpitHost host)
 {
+    private readonly SemaphoreSlim _requests = new(1, 1);
+    private readonly ConcurrentDictionary<string, OnePasswordUsage> _usage = new(StringComparer.Ordinal);
+    private string? _executable;
+
+    public event Action? StatusChanged;
+
+    internal static string TokenIdentity(string token) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(token)));
+
+    public (string? Error, UsageReply Usage) Status(string token) => _Usage(token).Snapshot(DateTimeOffset.UtcNow);
+
+    private OnePasswordUsage _Usage(string token) => _usage.GetOrAdd(TokenIdentity(token), static _ => new OnePasswordUsage());
+
     internal async Task<ManagedCliInstallResult?> FindInstalledAsync(CancellationToken cancellationToken)
     {
         foreach (var candidate in _Candidates())
@@ -74,7 +95,7 @@ internal sealed class OnePasswordCli(ICockpitHost host)
         var result = await host.InstallManagedCliAsync("op", cancellationToken).ConfigureAwait(false);
         return result.Success && result.ExecutablePath is { Length: > 0 }
             ? result
-            : throw new OnePasswordException(result.Error ?? "Could not install the 1Password CLI.");
+            : throw new OnePasswordException("op CLI missing");
     }
 
     public const string TokenVariable = "OP_SERVICE_ACCOUNT_TOKEN";
@@ -83,9 +104,94 @@ internal sealed class OnePasswordCli(ICockpitHost host)
 
     public async Task<string> RunAsync(string token, IReadOnlyList<string> arguments, CancellationToken cancellationToken, string? input = null)
     {
-        var installed = await EnsureInstalledAsync(cancellationToken).ConfigureAwait(false);
-        var executable = installed.ExecutablePath ?? throw new OnePasswordException("op CLI missing");
-        return await _RunAsync(executable, token, arguments, cancellationToken, input).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(token))
+        {
+            throw new OnePasswordException("token invalid");
+        }
+
+        var usage = _Usage(token);
+        await _requests.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var backoff = usage.Backoff(DateTimeOffset.UtcNow);
+            if (backoff > TimeSpan.Zero)
+            {
+                throw OnePasswordException.RateLimited(backoff);
+            }
+
+            try
+            {
+                var executable = await _ExecutableAsync(cancellationToken).ConfigureAwait(false);
+                usage.CountCall(DateTimeOffset.UtcNow);
+                var output = await _RunAsync(executable, token, arguments, cancellationToken, input).ConfigureAwait(false);
+                if (usage.SetError(null))
+                {
+                    StatusChanged?.Invoke();
+                }
+
+                return output;
+            }
+            catch (OnePasswordException exception) when (exception.Limited)
+            {
+                var failedAt = DateTimeOffset.UtcNow;
+                usage.RecordLimit(failedAt, exception.RetryAfter);
+                await _RefreshLimitsAsync(usage, token, cancellationToken).ConfigureAwait(false);
+                var retryAt = usage.RecordLimit(failedAt, exception.RetryAfter);
+                StatusChanged?.Invoke();
+                throw OnePasswordException.RateLimited(retryAt - failedAt);
+            }
+            catch (OnePasswordException exception)
+            {
+                usage.SetError(exception.Reason);
+                StatusChanged?.Invoke();
+                throw;
+            }
+        }
+        finally
+        {
+            _requests.Release();
+        }
+    }
+
+    public async Task RefreshStatusAsync(string token, CancellationToken cancellationToken, string? healthError = null)
+    {
+        var usage = _Usage(token);
+        await _requests.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            usage.SetHealthError(healthError);
+            await _RefreshLimitsAsync(usage, token, cancellationToken).ConfigureAwait(false);
+            StatusChanged?.Invoke();
+        }
+        finally
+        {
+            _requests.Release();
+        }
+    }
+
+    private async Task _RefreshLimitsAsync(OnePasswordUsage usage, string token, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var executable = await _ExecutableAsync(cancellationToken).ConfigureAwait(false);
+            var text = await _RunAsync(executable, token,
+                ["service-account", "ratelimit", "--format", "human-readable", "--no-color"], cancellationToken).ConfigureAwait(false);
+            usage.ReadLimits(text, DateTimeOffset.UtcNow);
+        }
+        catch (OnePasswordException)
+        {
+            // A quota lookup can fail too. Keep the previous snapshot and report the original failure.
+        }
+    }
+
+    private async Task<string> _ExecutableAsync(CancellationToken cancellationToken)
+    {
+        if (_executable is not { } executable || !File.Exists(executable))
+        {
+            _executable = (await EnsureInstalledAsync(cancellationToken).ConfigureAwait(false)).ExecutablePath;
+        }
+
+        return _executable ?? throw new OnePasswordException("op CLI missing");
     }
 
     private static async Task<string> _RunAsync(string executable, string token, IReadOnlyList<string> arguments, CancellationToken cancellationToken, string? input = null)
@@ -109,6 +215,7 @@ internal sealed class OnePasswordCli(ICockpitHost host)
         start.Environment.Remove("OP_CONNECT_HOST");
         start.Environment.Remove("OP_CONNECT_TOKEN");
         start.Environment[TokenVariable] = token;
+        start.Environment["OP_CACHE"] = "false";
 
         Process process;
         try
@@ -128,19 +235,27 @@ internal sealed class OnePasswordCli(ICockpitHost host)
             var error = process.StandardError.ReadToEndAsync(timeout.Token);
             try
             {
+                bool inputSent = true;
                 if (input is not null)
                 {
-                    await process.StandardInput.WriteAsync(input.AsMemory(), timeout.Token).ConfigureAwait(false);
-                    process.StandardInput.Close();
+                    try
+                    {
+                        await process.StandardInput.WriteAsync(input.AsMemory(), timeout.Token).ConfigureAwait(false);
+                        process.StandardInput.Close();
+                    }
+                    catch (IOException)
+                    {
+                        inputSent = false;
+                    }
                 }
 
                 await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
-                if (process.ExitCode == 0)
+                if (process.ExitCode != 0)
                 {
-                    return await output.ConfigureAwait(false);
+                    throw Classify(await error.ConfigureAwait(false));
                 }
 
-                throw new OnePasswordException(Classify(await error.ConfigureAwait(false)));
+                return inputSent ? await output.ConfigureAwait(false) : throw new OnePasswordException("op failed");
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
@@ -156,22 +271,27 @@ internal sealed class OnePasswordCli(ICockpitHost host)
     }
 
     // Maps op's stderr to a short reason; the text itself is never passed on.
-    internal static string Classify(string standardError)
+    internal static OnePasswordException Classify(string standardError)
     {
         var text = standardError.ToLowerInvariant();
+        if (text.Contains("rate-limited") || text.Contains("rate limit") || text.Contains("too many requests"))
+        {
+            return OnePasswordException.RateLimited(OnePasswordUsage.RetryAfter(standardError));
+        }
+
         if (text.Contains("403") || text.Contains("forbidden") || text.Contains("permission") || text.Contains("read-only") || text.Contains("read only"))
         {
-            return "write permission denied";
+            return new OnePasswordException("write permission denied");
         }
 
         if (text.Contains("token") || text.Contains("authenticat") || text.Contains("401") || text.Contains("unauthori"))
         {
-            return "token invalid";
+            return new OnePasswordException("token invalid");
         }
 
-        return text.Contains("network") || text.Contains("dial") || text.Contains("lookup") || text.Contains("timeout") || text.Contains("connect")
+        return new OnePasswordException(text.Contains("network") || text.Contains("dial") || text.Contains("lookup") || text.Contains("timeout") || text.Contains("connect")
             ? "network"
-            : "op failed";
+            : "op failed");
     }
 
     internal static List<(string Id, string Name)> ParseVaults(string json) => _Parse(json, "name");

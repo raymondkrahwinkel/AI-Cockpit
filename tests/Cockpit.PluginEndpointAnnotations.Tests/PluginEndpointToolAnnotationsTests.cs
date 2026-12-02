@@ -23,6 +23,7 @@ public class PluginEndpointToolAnnotationsTests
         "Cockpit.Plugin.LocalCi",
         "Cockpit.Plugin.Matomo",
         "Cockpit.Plugin.Proxmox",
+        "Cockpit.Plugin.Ssh",
         "Cockpit.Plugin.Workflows",
         "Cockpit.Plugin.YouTrack",
     ];

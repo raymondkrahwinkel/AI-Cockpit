@@ -20,6 +20,7 @@ internal sealed class ClaudeSdkUsage
     private readonly string? _profile;
 
     private double? _contextUsedPercent;
+    private long? _contextTokens;
     private string? _model;
 
     private volatile PluginSessionStatus? _status;
@@ -88,14 +89,137 @@ internal sealed class ClaudeSdkUsage
         }
     }
 
+    // AC-2419: summed `modelUsage`; null while unknown, since a resumed session's totals include earlier processes.
+    private (long Input, long Output, long CacheRead, long CacheCreation)? _modelTotals = (0, 0, 0, 0);
+    private bool _compacted;
+
+    public void ObserveResume() => _modelTotals = null;
+
+    // The CLI leaves a `/compact` turn's own `usage` at zero (measured); null means keep what the turn reported.
+    public PluginTokenUsage? ObserveCompaction(JsonElement root)
+    {
+        if (root.ValueKind != JsonValueKind.Object
+            || !root.TryGetProperty("type", out var type)
+            || type.ValueKind != JsonValueKind.String)
+        {
+            return null;
+        }
+
+        if (type.GetString() is "system")
+        {
+            _compacted |= root.TryGetProperty("subtype", out var subtype)
+                && subtype.ValueKind == JsonValueKind.String && subtype.GetString() is "compact_boundary";
+            return null;
+        }
+
+        if (type.GetString() is not "result")
+        {
+            return null;
+        }
+
+        var compacted = _compacted;
+        _compacted = false;
+        var before = _modelTotals;
+        if (!root.TryGetProperty("modelUsage", out var models) || models.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+
+        (long Input, long Output, long CacheRead, long CacheCreation) after = (0, 0, 0, 0);
+        foreach (var model in models.EnumerateObject())
+        {
+            after = (
+                after.Input + _Count(model.Value, "inputTokens"),
+                after.Output + _Count(model.Value, "outputTokens"),
+                after.CacheRead + _Count(model.Value, "cacheReadInputTokens"),
+                after.CacheCreation + _Count(model.Value, "cacheCreationInputTokens"));
+        }
+
+        _modelTotals = after;
+        var countedByTheTurn = root.TryGetProperty("usage", out var usage)
+            && _Count(usage, "input_tokens") + _Count(usage, "output_tokens")
+                + _Count(usage, "cache_read_input_tokens") + _Count(usage, "cache_creation_input_tokens") > 0;
+        if (!compacted || countedByTheTurn || before is not { } previous)
+        {
+            return null;
+        }
+
+        return new PluginTokenUsage(
+            _Delta(after.Input, previous.Input),
+            _Delta(after.Output, previous.Output),
+            _Delta(after.CacheRead, previous.CacheRead),
+            _Delta(after.CacheCreation, previous.CacheCreation));
+
+        static int _Delta(long now, long then) => (int)Math.Clamp(now - then, 0, int.MaxValue);
+    }
+
+    // AC-2413: when the next main-conversation request was sent, and when the newest one that started was.
+    private DateTimeOffset? _requestSentAt;
+    private DateTimeOffset? _requestStartedAt;
+
+    // A message handed to an idle CLI; one queued behind a running turn starts no request yet.
+    public void ObserveUserMessageSent()
+    {
+        lock (_gate)
+        {
+            if (_requestStartedAt is null)
+            {
+                _requestSentAt ??= DateTimeOffset.UtcNow;
+            }
+        }
+    }
+
+    // The start of the turn's last request, null if it was not seen; the next turn begins from nothing.
+    public DateTimeOffset? TakeCacheRequestStart()
+    {
+        lock (_gate)
+        {
+            var startedAt = _requestStartedAt;
+            _requestSentAt = _requestStartedAt = null;
+            return startedAt;
+        }
+    }
+
+    // A tool result sends the next request and `message_start` confirms it went out. That event arrives later than
+    // the start, so it only commits the time noted before it.
+    private void _ObserveRequestStart(JsonElement root, string? type)
+    {
+        if (type is not ("user" or "stream_event")
+            || root.TryGetProperty("parent_tool_use_id", out var parent) && parent.ValueKind == JsonValueKind.String)
+        {
+            return;
+        }
+
+        lock (_gate)
+        {
+            if (type is "user")
+            {
+                _requestSentAt = DateTimeOffset.UtcNow;
+            }
+            else if (root.TryGetProperty("event", out var streamed) && streamed.ValueKind == JsonValueKind.Object
+                && streamed.TryGetProperty("type", out var kind) && kind.ValueKind == JsonValueKind.String
+                && kind.GetString() is "message_start")
+            {
+                _requestStartedAt = _requestSentAt;
+                _requestSentAt = null;
+            }
+        }
+    }
+
     // Folds one already-parsed stdout line in. Lines this class has no use for are ignored, so it can be handed
     // every line without the caller classifying first.
     public void Observe(JsonElement root)
     {
         if (root.ValueKind != JsonValueKind.Object
             || !root.TryGetProperty("type", out var type)
-            || type.ValueKind != JsonValueKind.String
-            || type.GetString() is not "rate_limit_event")
+            || type.ValueKind != JsonValueKind.String)
+        {
+            return;
+        }
+
+        _ObserveContextTokens(root, type.GetString());
+        _ObserveRequestStart(root, type.GetString());
+        if (type.GetString() is not "rate_limit_event")
         {
             return;
         }
@@ -118,6 +242,44 @@ internal sealed class ClaudeSdkUsage
             _recordObservation?.Invoke(new PluginModelObservation(ClaudeProviderIds.Claude, PluginModelObservationKind.RateLimitRefusal, asOf) { Model = _model, Profile = _profile });
         }
     }
+
+    // AC-2414: a result's `usage` sums every request of the turn, so the context comes off the newest assistant line.
+    private void _ObserveContextTokens(JsonElement root, string? type)
+    {
+        long? tokens = null;
+        if (type is "assistant")
+        {
+            if (root.TryGetProperty("parent_tool_use_id", out var parent) && parent.ValueKind == JsonValueKind.String
+                || !root.TryGetProperty("message", out var message) || message.ValueKind != JsonValueKind.Object
+                || !message.TryGetProperty("usage", out var usage) || usage.ValueKind != JsonValueKind.Object)
+            {
+                return;
+            }
+
+            tokens = _Count(usage, "input_tokens") + _Count(usage, "cache_read_input_tokens") + _Count(usage, "cache_creation_input_tokens");
+            // A line the CLI made up itself (an error notice) carries zeroes and says nothing about the context.
+            if (tokens is 0)
+            {
+                return;
+            }
+        }
+        else if (type is not "system"
+            || !root.TryGetProperty("subtype", out var subtype)
+            || subtype.ValueKind != JsonValueKind.String || subtype.GetString() is not "compact_boundary")
+        {
+            return;
+        }
+
+        lock (_gate)
+        {
+            _contextTokens = tokens;
+            _Publish();
+        }
+    }
+
+    private static long _Count(JsonElement parent, string name) =>
+        parent.ValueKind == JsonValueKind.Object && parent.TryGetProperty(name, out var value)
+        && value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out var tokens) ? tokens : 0;
 
     // The CLI restates a window whenever its figure changes, so the newest line for a type replaces the previous one
     // and a type never seen simply has no segment.
@@ -188,7 +350,7 @@ internal sealed class ClaudeSdkUsage
             .ThenBy(window => window.Label, StringComparer.Ordinal)
             .ToArray();
 
-        var status = new PluginSessionStatus(_contextUsedPercent, windows);
+        var status = new PluginSessionStatus(_contextUsedPercent, windows) { ContextTokens = _contextTokens };
         _status = status.HasAny ? status : null;
     }
 }

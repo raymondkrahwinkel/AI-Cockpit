@@ -172,16 +172,17 @@ public class AssistantSessionHostTests
     {
         var (host, first, driver) = _StartedAssistantOn(_CompactingProvider(), contextCompactionPercent: 30);
 
-        _ReportAFullContext(first, driver, fill: 30);
+        _CrossTheLine(first, driver, fill: 30);
 
         // The same conversation, and the ask that keeps it: a hand-over would have swapped the instance for one whose
         // transcript is empty.
         Assert.Same(first, host.View());
-        driver.Received(1).CompactContextAsync(Arg.Any<CancellationToken>());
 
-        // And it says so where the operator reads, since the provider reports a compaction nowhere they can see.
+        // And it says so where the operator reads, after the note it asked for first (AC-2417).
         var divider = Assert.Single(first.Transcript, entry => entry.IsDivider);
-        Assert.Contains("continues here", divider.Text, StringComparison.Ordinal);
+        Assert.StartsWith("Context compacted at 30%", divider.Text, StringComparison.Ordinal);
+        Assert.Equal(AssistantSystemPrompt.NoteStatePrompt, first.Transcript.TakeWhile(entry => !entry.IsDivider)
+            .Single(entry => entry.Kind == TranscriptEntryKind.UserText).Text);
     }
 
     /// <summary>
@@ -194,14 +195,16 @@ public class AssistantSessionHostTests
     {
         var (host, first, driver) = _StartedAssistantOn(_CompactingProvider());
 
-        _ReportAFullContext(first, driver, fill: 90);
+        _CrossTheLine(first, driver, fill: 90);
         Assert.Same(first, host.View());
 
         // The compaction turn ends: busy drops while the provider's figure has not been re-read yet.
         Dispatcher.UIThread.Invoke(() => first.IsBusy = false);
 
+        // A wrongly triggered hand-over is posted to the dispatcher; a background job runs only after it.
+        Dispatcher.UIThread.Invoke(() => { }, DispatcherPriority.Background);
         Assert.Same(first, host.View());
-        driver.Received(1).CompactContextAsync(Arg.Any<CancellationToken>());
+        driver.Received(1).CompactContextAsync(AssistantSystemPrompt.CompactionFocus, Arg.Any<CancellationToken>());
     }
 
     // ── Redrawing the transcript after a resume (AC-684) ──────────────────────────────────────────────────────
@@ -368,6 +371,30 @@ public class AssistantSessionHostTests
         return (host, session!, driver);
     }
 
+    // AC-2417: a crossing first runs the note turn; the compaction follows once that turn is counted.
+    private static void _CrossTheLine(SessionViewModel session, ISessionDriver driver, double fill)
+    {
+        _ReportAFullContext(session, driver, fill);
+        _WaitFor(() => driver.ReceivedCalls().Any(call => call.GetArguments() is [AssistantSystemPrompt.NoteStatePrompt, ..]));
+        _ReportAFullContext(session, driver, fill);
+        _WaitFor(() => driver.ReceivedCalls().Any(call => call.GetMethodInfo().Name == nameof(ISessionDriver.CompactContextAsync)));
+        Dispatcher.UIThread.Invoke(() => { });
+    }
+
+    private static void _WaitFor(Func<bool> happened)
+    {
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(5);
+        while (!happened())
+        {
+            if (DateTimeOffset.UtcNow > deadline)
+            {
+                throw new TimeoutException("The expected call did not reach the driver within 5s.");
+            }
+
+            Thread.Sleep(10);
+        }
+    }
+
     // The signal production reads: a turn completes and the provider's usage poll reports the fill.
     private static void _ReportAFullContext(SessionViewModel session, ISessionDriver driver, double fill)
     {
@@ -498,9 +525,8 @@ public class AssistantSessionHostTests
 
         Assert.True(Dispatcher.UIThread.Invoke(host.RequestConversationClear));
 
-        // Not run while busy: give the (fire-and-forget, if wrongly triggered) clear a moment, then assert nothing
-        // moved.
-        Thread.Sleep(200);
+        // A wrongly triggered clear is posted to the dispatcher; a background job runs only after it.
+        Dispatcher.UIThread.Invoke(() => { }, DispatcherPriority.Background);
         Assert.Same(first, host.View());
 
         // The turn ends: the same property change AC-596's hand-over watches is what runs the queued clear.

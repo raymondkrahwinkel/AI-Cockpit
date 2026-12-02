@@ -115,10 +115,16 @@ sealed class Program
         // One logger factory shared between the pre-container plugin pass (below) and DI, so both write
         // to the same file — a second FileLoggerProvider would truncate the log a second time at startup.
         using var fileLogger = new Cockpit.App.Logging.FileLoggerProvider(logPath);
+        // AC-2444: the Depot plugin (mobile relay, pairing) and the OAuth sign-in lines, kept apart for days.
+        using var connectionsLogger = new Cockpit.App.Logging.FileLoggerProvider(
+            Path.Combine(Path.GetDirectoryName(logPath) ?? string.Empty, "connections.log"),
+            category => category.StartsWith("Cockpit.Plugin.Depot", StringComparison.Ordinal)
+                || category.StartsWith("Cockpit.Infrastructure.Mcp.McpOAuth", StringComparison.Ordinal));
         using var loggerFactory = LoggerFactory.Create(builder =>
         {
             builder.AddConsole();
             builder.AddProvider(fileLogger);
+            builder.AddProvider(connectionsLogger);
         });
         using var installationInstance = InstallationInstanceGuard.Acquire(
             loggerFactory.CreateLogger<InstallationInstanceGuard>());

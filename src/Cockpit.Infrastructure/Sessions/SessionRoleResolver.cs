@@ -1,46 +1,94 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
 using Cockpit.Core.Abstractions;
-using Cockpit.Core.Abstractions.Sessions;
 using Cockpit.Core.Abstractions.Assistant;
+using Cockpit.Core.Abstractions.Sessions;
 using Cockpit.Core.Profiles;
 using Cockpit.Core.Projects;
 using Cockpit.Core.Sessions;
 using Cockpit.Infrastructure.Plugins;
+using Cockpit.Plugins.Abstractions.Projects;
+using Microsoft.Extensions.Logging;
+using RoleListResult = Cockpit.Core.Projects.RoleListResult;
+using RoleSourceOutcome = Cockpit.Core.Projects.RoleSourceOutcome;
 
 namespace Cockpit.Infrastructure.Sessions;
 
 public sealed class SessionRoleResolver(
     IProjectMemorySourceRegistry? memorySources = null,
-    IAssistantProfileStore? assistantProfiles = null) : ISessionRoleCatalog, ISingletonService
+    IAssistantProfileStore? assistantProfiles = null,
+    ILogger<SessionRoleResolver>? logger = null) : ISessionRoleCatalog, ISingletonService
 {
+    private static readonly TimeSpan ListBudget = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan CacheLifetime = TimeSpan.FromSeconds(30);
+    private readonly ConcurrentDictionary<string, CachedRoles> _roleLists = new(StringComparer.Ordinal);
+
     public async Task<RoleListResult> ListAsync(Project? project, SessionProfile? profile, CancellationToken cancellationToken = default)
     {
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        budget.CancelAfter(TimeSpan.FromSeconds(5));
+        budget.CancelAfter(ListBudget);
+        CachedRoles? cached = null;
         try
         {
-            var brain = await ResolveAsync(project, profile, budget.Token).WaitAsync(budget.Token).ConfigureAwait(false);
-            if (brain?.Source.ListRolesAsync is not { } list)
+            var chosen = await _ChooseBrainAsync(project, profile, budget.Token).WaitAsync(budget.Token).ConfigureAwait(false);
+            budget.Token.ThrowIfCancellationRequested();
+            var key = ProjectMemoryRef.IsBrainReference(chosen) ? chosen ?? string.Empty : string.Empty;
+            var sources = memorySources?.Sources ?? [];
+            if (_roleLists.TryGetValue(key, out var entry) && entry.Sources.SequenceEqual(sources, ReferenceEqualityComparer.Instance))
             {
-                return new(RoleSourceOutcome.NoRoles, []);
+                cached = entry;
+                if (Stopwatch.GetElapsedTime(entry.ReadAt) < CacheLifetime)
+                {
+                    return entry.Result;
+                }
             }
-            var result = await list(brain.Value, budget.Token).WaitAsync(budget.Token).ConfigureAwait(false);
-            return result with { Roles = result.Roles.Where(role => !string.Equals(role.Name, "none", StringComparison.OrdinalIgnoreCase)).ToArray() };
+
+            var brain = await _ResolveBrainAsync(chosen, sources, budget.Token).WaitAsync(budget.Token).ConfigureAwait(false);
+            RoleListResult result = brain?.Source.ListRolesAsync is { } list
+                ? await list(brain.Value, budget.Token).WaitAsync(budget.Token).ConfigureAwait(false)
+                : new(RoleSourceOutcome.NoRoles, []);
+            budget.Token.ThrowIfCancellationRequested();
+            if (result.Outcome != RoleSourceOutcome.Unavailable)
+            {
+                result = result with { Roles = result.Roles.Where(role => !string.Equals(role.Name, "none", StringComparison.OrdinalIgnoreCase)).ToArray() };
+                _roleLists[key] = new(sources, Stopwatch.GetTimestamp(), result);
+                return result;
+            }
+
+            logger?.LogWarning("The role source reported that its role list is unavailable");
         }
-        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException exception) when (budget.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
-            return new(RoleSourceOutcome.Unavailable, []);
+            logger?.LogWarning(exception, "The role list timed out after {BudgetSeconds} seconds", ListBudget.TotalSeconds);
         }
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            logger?.LogWarning(exception, "The role list could not be loaded");
+        }
+
+        return new(RoleSourceOutcome.Unavailable, cached?.Result.Roles ?? []);
     }
 
     public async Task<BrainSource?> ResolveAsync(Project? project, SessionProfile? profile, CancellationToken cancellationToken)
     {
         var sources = memorySources?.Sources ?? [];
+        var chosen = await _ChooseBrainAsync(project, profile, cancellationToken).ConfigureAwait(false);
+        return await _ResolveBrainAsync(chosen, sources, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<string?> _ChooseBrainAsync(Project? project, SessionProfile? profile, CancellationToken cancellationToken)
+    {
         var chosen = SessionStartDefaults.ResolveAssistant(project, profile);
         if (!ProjectMemoryRef.IsBrainReference(chosen) && assistantProfiles is not null)
         {
             chosen = (await assistantProfiles.LoadAsync(cancellationToken).ConfigureAwait(false)).Profile?.Assistant;
         }
+        return chosen;
+    }
 
+    private static async Task<BrainSource?> _ResolveBrainAsync(
+        string? chosen, IReadOnlyList<ProjectMemorySourceRegistration> sources, CancellationToken cancellationToken)
+    {
         if (ProjectMemoryRef.IsBrainReference(chosen))
         {
             ProjectMemoryRef.TryParse(chosen, out var scheme, out var value);
@@ -57,7 +105,7 @@ public sealed class SessionRoleResolver(
                 continue;
             }
             var result = await list(cancellationToken).WaitAsync(cancellationToken).ConfigureAwait(false);
-            if (result.Outcome != Cockpit.Plugins.Abstractions.Projects.ProjectMemorySourceLocationsOutcome.Success)
+            if (result.Outcome != ProjectMemorySourceLocationsOutcome.Success)
             {
                 throw new InvalidOperationException("The brain list is unavailable.");
             }
@@ -78,6 +126,8 @@ public sealed class SessionRoleResolver(
             ? await ResolveAsync(null, null, cancellationToken).ConfigureAwait(false)
             : null;
     }
+
+    private sealed record CachedRoles(IReadOnlyList<ProjectMemorySourceRegistration> Sources, long ReadAt, RoleListResult Result);
 
     public sealed record BrainSource(string Reference, string Value, ProjectMemorySource Source);
 }

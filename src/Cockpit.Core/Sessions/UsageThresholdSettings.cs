@@ -5,6 +5,25 @@ namespace Cockpit.Core.Sessions;
 // above", never a zero, so an untouched field keeps following the provider even after it changes its mind.
 public sealed class UsageThresholdSettings
 {
+    // AC-2408: the host's own signal, no provider declares it; unlike the others it warns below its threshold.
+    public const string CacheSignalKey = "cache";
+    public const double CacheDefaultThresholdPercent = 40;
+
+    // AC-2414: the context guard's token limit, a count rather than a percentage; absent or 0 is off.
+    public const string ContextTokensSignalKey = "context-tokens";
+
+    public static SessionContextGuard ResolveContextGuard(
+        UsageThresholdSettings? settings, string? providerId, string? profileLabel, bool isAssistant,
+        (string Key, double DefaultThreshold)? fill, SessionContextUsage usage)
+    {
+        var provider = providerId ?? string.Empty;
+        double? percent = fill is { } signal
+            ? settings?.Resolve(provider, profileLabel, signal.Key, signal.DefaultThreshold, isAssistant) ?? signal.DefaultThreshold
+            : null;
+        var tokens = settings?.Resolve(provider, profileLabel, ContextTokensSignalKey, 0, isAssistant);
+        return new SessionContextGuard(percent, tokens is > 0 and < (double)long.MaxValue ? (long)Math.Ceiling(tokens.Value) : null, usage);
+    }
+
     // Per provider id, the signal keys that provider's sessions warn at differently from its own declaration.
     public Dictionary<string, Dictionary<string, double>> ByProvider { get; init; } = [];
 
@@ -64,6 +83,6 @@ public sealed class UsageThresholdSettings
             level[owner] = signals;
         }
 
-        signals[signalKey] = Math.Clamp(value, 0, 100);
+        signals[signalKey] = Math.Clamp(value, 0, signalKey == ContextTokensSignalKey ? int.MaxValue : 100);
     }
 }

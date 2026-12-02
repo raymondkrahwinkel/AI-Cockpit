@@ -49,13 +49,21 @@ public sealed class CockpitConfigWriteBatchTests : IDisposable
         release.SetResult();
         await flush;
 
+        // AC-2444: a plugin's SetAsync in an Apply's commit callback would report a save that only reached memory.
+        var storage = new Cockpit.Infrastructure.Plugins.PluginStorage(
+            new Dictionary<string, string>(),
+            data => access.UpdateAsync(file => (file.Plugins ??= [])["confirmed"] = new PluginRegistrationEntry { Data = new(data) }, CancellationToken.None));
+
         await using (CockpitConfigWriteBatch.Begin())
         {
             _ = access.UpdateAsync(file => (file.Plugins ??= [])["fire-and-forget"] = new PluginRegistrationEntry(), CancellationToken.None);
+            await Assert.ThrowsAsync<NotSupportedException>(() => storage.SetAsync("id", "in-batch"));
+            Assert.Null(storage.Get<string>("id"));
         }
 
+        await storage.SetAsync("id", "after-batch");
         var written = await access.ReadAsync(CancellationToken.None);
-        Assert.Equivalent(new[] { "held", "fire-and-forget" }, written!.Plugins!.Keys);
+        Assert.Equivalent(new[] { "held", "fire-and-forget", "confirmed" }, written!.Plugins!.Keys);
     }
 
     /// <summary>

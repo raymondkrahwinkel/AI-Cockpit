@@ -496,13 +496,16 @@ internal class PluginBackendHost(
         return projects.Find(projectId)?.LinkedAsAll(key) ?? [];
     }
 
-    public async Task<IReadOnlyList<ProjectMemoryRow>> GetProjectMemoryRowsAsync(string? paneId, CancellationToken cancellationToken)
-    {
-        if (await _ProjectOfAsync(paneId, cancellationToken) is not { } projectId)
-        {
-            return [];
-        }
+    public async Task<IReadOnlyList<ProjectMemoryRow>> GetProjectMemoryRowsAsync(string? paneId, CancellationToken cancellationToken) =>
+        await _ProjectOfAsync(paneId, cancellationToken) is { } projectId
+            ? await _MemoryRowsAsync(projectId, cancellationToken)
+            : [];
 
+    public async Task<IReadOnlyList<ProjectMemoryRow>?> GetMemoryRowsOfProjectAsync(string projectId, CancellationToken cancellationToken) =>
+        await _MemoryRowsAsync(projectId, cancellationToken);
+
+    private async Task<IReadOnlyList<ProjectMemoryRow>> _MemoryRowsAsync(string projectId, CancellationToken cancellationToken)
+    {
         var projects = await services.GetRequiredService<IProjectStore>().LoadAsync(cancellationToken);
         var resources = projects.Find(projectId)?.Resources ?? [];
         return [.. resources
@@ -514,8 +517,59 @@ internal class PluginBackendHost(
     public async Task<IReadOnlyList<PluginProjectInfo>> GetProjectsAsync()
     {
         var projects = await services.GetRequiredService<IProjectStore>().LoadAsync().ConfigureAwait(false);
-        return [.. projects.Projects.Select(project => new PluginProjectInfo(project.Id, project.Name) { SourceDirectory = project.SourceDirectory })];
+        return [.. projects.Projects.Select(project => new PluginProjectInfo(project.Id, project.Name)
+        {
+            SourceDirectory = project.SourceDirectory,
+            Repositories = [.. project.SourceDirectories.Select(repository => new PluginProjectRepository(repository.Path, repository.Label))],
+            Links = _ProjectLinks(project),
+        })];
     }
+
+    private static IReadOnlyList<PluginProjectLink> _ProjectLinks(Project project)
+    {
+        var depotIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var links = new List<PluginProjectLink>();
+        links.AddRange(project.LinkedAsAll(Project.YouTrackProjectKey).Select(id => new PluginProjectLink("youtrack", id)));
+        links.AddRange(project.LinkedAsAll("github.repository").Select(id => new PluginProjectLink("github", id)));
+
+        // Shared bindings carry an authority before the project id; memory resources use the id directly.
+        if (project.SharedSourceKey is { } key && key.StartsWith("depot:", StringComparison.OrdinalIgnoreCase)
+            && Uri.TryCreate("https://" + key["depot:".Length..], UriKind.Absolute, out var binding)
+            && binding.HostNameType != UriHostNameType.Unknown && binding.UserInfo.Length == 0
+            && binding.Query.Length == 0 && binding.Fragment.Length == 0
+            && _IsDepotProjectId(binding.AbsolutePath[1..]))
+        {
+            var id = binding.AbsolutePath[1..];
+            depotIds.Add(id);
+            links.Add(new("depot", id));
+        }
+
+        foreach (var resource in project.Resources.Where(resource => resource.Role == ProjectResourceRole.Memory))
+        {
+            var separator = resource.Reference.IndexOf(':');
+            if (separator < 0)
+            {
+                continue;
+            }
+
+            var scheme = resource.Reference[..separator];
+            var id = resource.Reference[(separator + 1)..];
+            if ((scheme.Equals("depot", StringComparison.OrdinalIgnoreCase)
+                    || (scheme.StartsWith("depot.", StringComparison.OrdinalIgnoreCase) && _IsDepotSlug(scheme["depot.".Length..])))
+                && _IsDepotProjectId(id) && depotIds.Add(id))
+            {
+                links.Add(new("depot", id));
+            }
+        }
+
+        return links;
+    }
+
+    private static bool _IsDepotProjectId(string value) => value.Split('/', 2).All(_IsDepotSlug);
+
+    private static bool _IsDepotSlug(string value) =>
+        value.Length > 0 && char.IsLetterOrDigit(value[0])
+        && value.All(character => char.IsLetterOrDigit(character) || character is '-' or '_');
 
     public Task<string?> GetSessionProjectIdAsync(string paneId, CancellationToken cancellationToken) =>
         _ProjectOfAsync(paneId, cancellationToken);
@@ -723,12 +777,31 @@ internal class PluginBackendHost(
                     EffortSuggestions = effort?.KnownValues?.Select(value => value.Value).ToList()
                         ?? (profile.Claude is not null ? LegacyClaudeEfforts : []),
                     // The local, free-to-run providers; everything else (Claude, Codex, hosted plugin providers) is a paid API.
-                    ProviderAvailable = profile.ProviderConfig is not Core.Profiles.PluginProviderConfig plugin || registry.Resolve(plugin.ProviderId) is not null,
+                    ProviderAvailable = _ProviderAvailable(registry, profile),
                     RunsLocally = profile.Provider is Core.Profiles.SessionProvider.Ollama or Core.Profiles.SessionProvider.LmStudio,
                     UsesPersonalLogin = NodeCallerSessionPolicy.UsesPersonalLogin(profile, logins),
                 };
             })
             .ToList();
+    }
+
+    private static bool _ProviderAvailable(IPluginProviderRegistry registry, Core.Profiles.SessionProfile profile) =>
+        profile.ProviderConfig is not Core.Profiles.PluginProviderConfig plugin || registry.Resolve(plugin.ProviderId) is not null;
+
+    public async Task<IReadOnlyList<PluginQuotaState>?> GetProfileQuotaAsync(
+        string profileLabel, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var profiles = await services.GetRequiredService<ISessionProfileStore>().LoadAsync(cancellationToken).ConfigureAwait(false);
+        var profile = profiles.FirstOrDefault(candidate =>
+            string.Equals(candidate.Label, profileLabel, StringComparison.OrdinalIgnoreCase));
+        if (profile is null || !_ProviderAvailable(services.GetRequiredService<IPluginProviderRegistry>(), profile))
+        {
+            return [];
+        }
+
+        var reader = services.GetRequiredService<ModelIntelligence.ModelPictureReader>();
+        return await reader.ReadQuotaAsync(profile.Label, cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<PluginProfileModelCatalog> GetProfileModelCatalogAsync(

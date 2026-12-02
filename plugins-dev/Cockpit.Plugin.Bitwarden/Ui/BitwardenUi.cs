@@ -1,3 +1,5 @@
+using Avalonia.Controls;
+using Cockpit.Plugins.Abstractions.ManagedCli;
 using Cockpit.Plugins.Abstractions.UI;
 
 namespace Cockpit.Plugin.Bitwarden.UI;
@@ -7,6 +9,9 @@ public sealed class BitwardenUi : ICockpitPluginUi
 {
     public void InitializeUi(ICockpitUiHost host)
     {
-        host.AddSettings(() => new BitwardenConnectPage(host));
+        host.AddSettings(() => new BitwardenConnectPage(host.Channel, () => new ManagedCliConfigSection(host, "bws", "Secrets Manager CLI (bws)").View));
     }
+
+    // Fixed, network-free views for `--screenshot --scene plugin:<name>`.
+    public static IReadOnlyDictionary<string, Func<Control>> Scenes => BitwardenScenes.All;
 }

@@ -339,7 +339,7 @@ public static class CapabilityCatalog
             "Reads a project's memory rows — the notes and instructions a session is started with.",
             CapabilityRisk.Sensitive,
             "0.22.0",
-            ["ICockpitHost.GetProjectMemoryRowsAsync"],
+            ["ICockpitHost.GetProjectMemoryRowsAsync", "ICockpitHost.GetMemoryRowsOfProjectAsync"],
             []),
 
         new(

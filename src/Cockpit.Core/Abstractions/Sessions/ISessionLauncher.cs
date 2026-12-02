@@ -122,6 +122,9 @@ public sealed record SessionLaunchRequest(
     public IReadOnlySet<string>? PluginOwnedMcpNames { get; init; }
     public string? ResolvedPluginBrain { get; init; }
 
+    // AC-2439: only its project block reaches the prompt; ProjectId stays empty.
+    public string? InformationProjectId { get; init; }
+
     // The profile's and project's own words; the launcher folds the standing instruction after them (AC-544).
     public string? SystemPrompt { get; init; }
 

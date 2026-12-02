@@ -76,6 +76,24 @@ public sealed class CockpitConfigWriteBatch : IAsyncDisposable
         return true;
     }
 
+    // AC-2444: true while this flow's writes only reach memory until the scope closes, so nothing in it can confirm a save.
+    internal static bool DefersWrites
+    {
+        get
+        {
+            var batch = _current.Value;
+            if (batch is null)
+            {
+                return false;
+            }
+
+            lock (batch._syncRoot)
+            {
+                return batch._flushed == false;
+            }
+        }
+    }
+
     // AC-2424: null means fall through to its own read; a load under way holds the gate, so wait for it, not the gate.
     internal static async Task<CockpitConfigFile?> TryPeekAsync(CockpitConfigFileAccess access, CancellationToken cancellationToken)
     {
