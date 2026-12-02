@@ -135,6 +135,8 @@ internal sealed partial class SessionPanelHandle : IHostedSession
 
     public string? ProviderId => _pane?.ProviderId;
 
+    public SessionContextGuard? ReadContextGuard() => UiThreadCall.Run(() => _pane?.ReadContextGuard());
+
     public string? RunId => (_pane as SessionViewModel)?.RunId;
 
     // The flag the gateways filter on as "no agent here" is `ShowPluginHeaderItems`; a plain terminal is the only

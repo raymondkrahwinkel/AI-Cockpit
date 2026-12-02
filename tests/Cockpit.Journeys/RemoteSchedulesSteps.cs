@@ -19,12 +19,11 @@ namespace Cockpit.Journeys;
 
 internal static class RemoteSchedulesSteps
 {
-    // Creates and arms the task and both reminders, as early in the journey as it can: their moment is a real minute of the
-    // server's clock, so the journey does its other work while it comes. FinishAsync checks what happened.
-    public static async Task<string> ArmAsync(BackendApiClient server, IRemoteServers servers, ILoggerFactory loggers, string localRoot)
+    public static async Task<(string TaskId, DateTimeOffset Slot)> ArmAsync(BackendApiClient server, IRemoteServers servers, ILoggerFactory loggers, string localRoot)
     {
         var localBefore = await File.ReadAllBytesAsync(Path.Combine(localRoot, "cockpit.json"));
         var id = "";
+        var slot = DateTimeOffset.MinValue;
         await Cockpit.App.ViewTests.HeadlessAvalonia.RunAsync(async () =>
         {
             var window = new MainWindow(windowBoundsStore: null, "journey-server");
@@ -67,8 +66,9 @@ internal static class RemoteSchedulesSteps
                 Assert.Equal("AC2289 edited result", Property(Property(TaskRow(), "Action"), "Text"));
 
                 Console.WriteLine("AC2289: task paused, manually run and edited");
-                // One slot for the task and both reminders: the minute 5 to 65 s ahead.
-                var slot = DateTimeOffset.UtcNow.AddSeconds(65);
+                // Keep the slot in the future until the server clock is advanced with the client windows closed.
+                var future = DateTimeOffset.UtcNow.AddMinutes(10);
+                slot = new DateTimeOffset(future.Year, future.Month, future.Day, future.Hour, future.Minute, 0, TimeSpan.Zero);
                 Call(screen, "Show", "tasks");
                 Call(screen, "Edit", TaskRow());
                 editor = (Control)Property(screen, "Editor");
@@ -108,7 +108,7 @@ internal static class RemoteSchedulesSteps
             }
         });
         Assert.Equal(localBefore, await File.ReadAllBytesAsync(Path.Combine(localRoot, "cockpit.json")));
-        return id;
+        return (id, slot);
     }
 
     // The reminders are due and the task has run by now; the task ran with no client window open.
@@ -161,7 +161,7 @@ internal static class RemoteSchedulesSteps
 
     private static async Task SnapshotHoldsAsync(BackendApiClient server, Func<JsonObject, bool> condition)
     {
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(100));
+        using var deadline = new CancellationTokenSource(Until.Ceiling);
         while (!condition(await SnapshotAsync(server).WaitAsync(deadline.Token)))
         {
             await Task.Delay(150, deadline.Token);

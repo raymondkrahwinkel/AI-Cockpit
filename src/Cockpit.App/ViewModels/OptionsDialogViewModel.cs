@@ -269,6 +269,7 @@ public sealed partial class AssistantOptionsViewModel(
 
     partial void OnContextCompactionPercentChanged(double value) => _SaveSettings();
 
+
     partial void OnRequireRoleChanged(bool value) => _SaveSettings();
 
     partial void OnSelectedReadingLevelChanged(ReadingLevelOption value) => _SaveSettings();

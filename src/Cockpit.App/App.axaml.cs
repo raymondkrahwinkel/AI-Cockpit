@@ -720,6 +720,10 @@ public partial class App : Application
         // #14 Plugins — phase 2: now the container and the cockpit view model exist, hand each loaded
         // plugin the host built for it so it can register its Options tab / side-menu section.
         BeginStartupNotifications(cockpitViewModel);
+        if (Program.RenderModeFallbackNotice.Length > 0)
+        {
+            Program.Services.GetRequiredService<IToastService>().Show(Program.RenderModeFallbackNotice, ToastSeverity.Warning);
+        }
         await _YieldToPaintAsync();
         InitializePlugins();
         await _YieldToPaintAsync();
@@ -1077,10 +1081,9 @@ public partial class App : Application
         });
         pluginManager.UpdateBlocker = folderId => UiThreadCall.Uncapped(() => Task.FromResult<string?>(
             cockpit.Workspaces.HasGuardedPluginWorkspace(folderId) ? "A workspace of this plugin asks before it closes." : null));
+        pluginManager.StopUiPart = uiParts.DeactivateUiAsync;
         pluginManager.Deactivated += (discovered, plugin) =>
         {
-            uiParts.DeactivateUi(discovered, plugin);
-
             // The host holds the runtime that just closed; the next activation has to build its own.
             lock (hosts)
             {
@@ -1387,10 +1390,10 @@ public partial class App : Application
         const string ownerId = "first-party-companion-tools";
         return new PluginStorage(
             store.LoadDataAsync(ownerId).GetAwaiter().GetResult(),
-            // AC-1343: fire-and-forget by contract (IPluginStorage.Set is void) — safe because
-            // PluginRegistrationStore.DisposeAsync drains it through CockpitConfigFileAccess.FlushAsync
-            // before the container releases the store on exit.
-            data => _ = store.SaveDataAsync(ownerId, data));
+            // AC-1343: Set is fire-and-forget — safe because PluginRegistrationStore.DisposeAsync drains it through
+            // CockpitConfigFileAccess.FlushAsync before the container releases the store on exit. AC-2444: the write
+            // is returned, so SetAsync can wait for it.
+            data => store.SaveDataAsync(ownerId, data));
     }
 
     // Restores and focuses the main window from the tray. A non-null window proves onboarding already ran, so this

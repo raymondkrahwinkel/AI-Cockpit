@@ -1,3 +1,4 @@
+using Cockpit.Core.Abstractions.Sessions;
 using Cockpit.Core.Profiles;
 using Cockpit.Core.Assistant;
 using Cockpit.Core.Sessions;
@@ -36,6 +37,16 @@ public interface IAssistantSession : IAsyncDisposable
     /// How full the context is, as the provider last reported it; null when it reported nothing.
     /// </summary>
     double? ContextUsedPercent { get; }
+
+    /// <summary>
+    /// The tokens in the context, as the last model request counted them (AC-2414); null while unknown.
+    /// </summary>
+    long? ContextTokens => null;
+
+    /// <summary>
+    /// Its token totals so far, for the compaction measurement (AC-2419); null when it keeps none.
+    /// </summary>
+    SessionUsageTotals? UsageTotals => null;
 
     /// <summary>
     /// Whether the provider can summarise its own conversation (AC-664).
@@ -116,14 +127,20 @@ public interface IAssistantSession : IAsyncDisposable
     void InjectAndSubmit(string text);
 
     /// <summary>
+    /// Sends a prompt of the host's own: a turn with its row, past the composer and its attachments (AC-2417).
+    /// </summary>
+    Task SubmitForTheAgentAsync(string text);
+
+    /// <summary>
     /// Atomically answers a still-open broker card and submits its answer through the ordinary message route.
     /// </summary>
     Task<bool> AnswerQuestionAsync(string rowId, string? inputJson, IReadOnlyList<IReadOnlyList<string>> answers) => Task.FromResult(false);
 
     /// <summary>
-    /// Asks the provider to compact the conversation; false when it could not be asked.
+    /// Asks the provider to compact the conversation, keeping what <paramref name="focus"/> names (AC-2420); false
+    /// when it could not be asked.
     /// </summary>
-    Task<bool> CompactContextAsync();
+    Task<bool> CompactContextAsync(string? focus);
 
     /// <summary>
     /// Adds a divider row saying why the conversation changed course (AC-638).

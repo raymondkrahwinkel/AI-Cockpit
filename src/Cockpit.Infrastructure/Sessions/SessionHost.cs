@@ -584,7 +584,9 @@ public sealed partial class SessionHost : ISessionTurnGate, ISessionTranscript, 
         }
 
         // Only a runtime that is actually running can carry a turn, and "did not throw" is not enough to tell.
-        var waiting = runtime.IsRunning ? _turnInboxDelivery?.TakeForTurn(_paneId()) : null;
+        var waiting = runtime.IsRunning && _turnInboxDelivery is not null
+            ? await _turnInboxDelivery.TakeForTurnAsync(_paneId())
+            : null;
 
         try
         {
@@ -831,7 +833,7 @@ public sealed partial class SessionHost : ISessionTurnGate, ISessionTranscript, 
         Runtime?.ReadChildTranscriptAsync(agentId, runId, cursor, cancellationToken)
         ?? Task.FromResult(ChildTranscriptPage.Unavailable("owner has stopped"));
 
-    public Task CompactContextAsync() => Runtime?.CompactContextAsync() ?? Task.CompletedTask;
+    public Task CompactContextAsync(string? focus = null) => Runtime?.CompactContextAsync(focus) ?? Task.CompletedTask;
 
     public Task RespondToPermissionAsync(string toolUseId, bool allow, string? answersJson)
     {
@@ -865,6 +867,8 @@ public sealed partial class SessionHost : ISessionTurnGate, ISessionTranscript, 
         _Track(runtime.RespondToPermissionAsync(permission.ToolUseId, allow: true));
         return true;
     }
+
+    public SessionContextUsage? ContextUsage => Runtime?.ContextUsage;
 
     // AC-775: the runtime's own reading when it has one, shared with sessions on the same credential; otherwise what
     // such a session last published.

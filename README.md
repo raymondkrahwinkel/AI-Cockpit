@@ -175,6 +175,10 @@ File-source plugins can register `IFileSourceProvider` through `ICockpitHost.Add
 plugin's existing channel, including remote server relays. The initial channel limits file content to
 1 MiB. See the [file source contract](docs/plugins/FILE-SOURCES.md) for ownership and conflict semantics.
 
+From host 0.191.0, plugins can create Sessions desks and rename their own desks by id. The host
+stores the optional `Workspaces.Workspaces[].PluginOwnerId` field in `cockpit.json` so ownership
+survives restarts. The field is local host state. See [session desks](docs/plugins/API-REFERENCE.md#session-desks).
+
 Host 0.137.0 (Abstractions 3.45.0 / UI 3.17.0) adds host-owned Markdown file workspaces.
 In Depot files, Open views a Markdown document, Edit enables changes, and New Markdown file opens a
 draft in the chosen folder. Save or Ctrl+S writes with the original checksum. Pop out and Dock back
@@ -330,6 +334,11 @@ Closing a workspace with running sessions asks first, and says what it is about 
 the global layout choice or follow it, which is its own setting rather than something Options decides for every
 desk at once.
 
+On a local Sessions workspace, use **Manager** in the tab or sidebar workspace context menu to choose an AI
+session on that workspace. Cockpit saves the selection as the optional per-workspace `ManagerPaneId` in
+`cockpit.json`. The assistant manages the workspace by default and takes over again if the chosen session
+closes or moves to another workspace.
+
 Widgets are dragged, dropped and resized freely on the dashboard's grid — drop one on another and they swap;
 leave a hole and the next widget you add reuses it. Drag one onto another dashboard's tab and it moves there,
 settings and all. Each placed instance keeps its own configuration, so two System Monitors side by side can watch
@@ -384,8 +393,13 @@ If the gateway cannot start or its launch configuration cannot be prepared, the 
 failure and Cockpit logs the cause. There is no direct-server fallback.
 Live refresh and MCP-set restore use the gateway. The gateway's `call_tool`
 uses the provider's canonical-name authorization and the session ceiling; calls needing permission
-are refused and exposed by name for the next turn. Providers can implement `IPluginMcpToolAuthorization`
-to authorize fallback calls without a prompt. Unknown provider policies refuse fallback execution.
+are refused and exposed at once under their `mcp__cockpit__` name for a direct call. Providers can implement
+`IPluginMcpToolAuthorization` to authorize fallback calls without a prompt; Codex does so only in SDK sessions
+whose thread runs `never` with `danger-full-access` or an external sandbox. Codex TTY sessions call the tool
+directly, as Codex clients see it: `-` in the name reads `_`. When tools then read alike, the refusal gives
+no call name and asks to find the tool by name. Their own name stays as it is, so per-tool rules in the Codex
+config keep matching.
+Unknown provider policies refuse fallback execution.
 Stdio servers also run behind the gateway, with a separate process per session and the
 session's working directory, profile variables and scratch directory. Host-controlled credentials are
 removed. Windows uses a kill-on-close Job Object; Linux uses util-linux `setpriv` and `setsid`

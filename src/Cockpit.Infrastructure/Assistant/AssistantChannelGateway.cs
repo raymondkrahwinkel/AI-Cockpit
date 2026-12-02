@@ -507,6 +507,7 @@ public sealed class AssistantChannelGateway : IAssistantChannelGateway
         Kind = _Kind(row.Kind),
         Text = text,
         Attachments = row.ReplyAttachments?.Select(file => new AssistantChannelAttachment(file.Name, file.Content, file.IsImage)).ToArray() ?? [],
+        Images = row.Images?.Select((image, index) => new AssistantChannelAttachment($"image-{index + 1}", Convert.FromBase64String(image.Base64Data), true)).ToArray() ?? [],
         Timestamp = row.Timestamp,
         ToolName = row.ToolName,
         ResultText = row.ResultText,
@@ -519,7 +520,7 @@ public sealed class AssistantChannelGateway : IAssistantChannelGateway
     };
 
     private static int _Content(TranscriptSnapshotEntry row) =>
-        HashCode.Combine(row.Text, row.ResultText, row.ReplyAttachments, row.InputJson, row.IsPendingBrokerAnswer);
+        HashCode.Combine(row.Text, row.ResultText, row.ReplyAttachments, row.Images, row.InputJson, row.IsPendingBrokerAnswer);
 
     private string _ChannelText(TranscriptSnapshotEntry row) =>
         row.StartsInsideTable && _observed is not null ? _TableText(row, _observed.Rows.TakeWhile(previous => previous.Id != row.Id)) : row.Text;

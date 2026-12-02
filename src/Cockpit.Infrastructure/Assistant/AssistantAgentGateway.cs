@@ -13,6 +13,8 @@ using Cockpit.Core.Profiles;
 using Cockpit.Core.Projects;
 using Cockpit.Core.Worktrees;
 using Cockpit.Core.Workspaces;
+using Cockpit.Infrastructure.Agents;
+using Cockpit.Infrastructure.Mcp;
 using Cockpit.Infrastructure.Projects;
 using Cockpit.Infrastructure.Sessions;
 using Cockpit.Plugins.Abstractions.Sessions;
@@ -51,7 +53,8 @@ internal sealed partial class AssistantAgentGateway(
     SessionRoleResolver? roles = null,
     Cockpit.Infrastructure.Plugins.IProjectMemorySourceRegistry? memorySources = null,
     IAssistantSettingsStore? assistantSettings = null,
-    SessionStartComposer? sessionStartComposer = null) : IAssistantAgentGateway, ISingletonService
+    SessionStartComposer? sessionStartComposer = null,
+    WorkspaceAgentChannel? channel = null) : IAssistantAgentGateway, ISingletonService
 {
     private static readonly StringComparison _PathComparison =
         OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
@@ -104,10 +107,18 @@ internal sealed partial class AssistantAgentGateway(
         // AC-773: the project named by id, if any — looked up via `ISessionLauncher.FindProjectByIdAsync`, never
         // re-derived here. An unknown id is refused rather than silently falling back to a folder guess.
         Project? project = null;
-        if (request.ProjectId is { Length: > 0 } requestedProjectId)
+        var informationProjectId = request.InformationProjectId is { Length: > 0 } named ? named : null;
+        if (informationProjectId is not null && request.ProjectId is { Length: > 0 })
         {
-            project = await launcher.FindProjectByIdAsync(requestedProjectId).ConfigureAwait(false);
-            if (project is null)
+            return await _RefuseSpawnAsync(request, workspace.Name,
+                "Name a projectId or an informationProjectId, not both: a session belongs to a project or is only told about one.",
+                cancellationToken).ConfigureAwait(false);
+        }
+
+        if ((informationProjectId ?? request.ProjectId) is { Length: > 0 } requestedProjectId)
+        {
+            var found = await launcher.FindProjectByIdAsync(requestedProjectId).ConfigureAwait(false);
+            if (found is null)
             {
                 var reason = $"There is no project with id '{requestedProjectId}'. Call list_projects and name one of those.";
                 if (pluginId is not null)
@@ -120,6 +131,7 @@ internal sealed partial class AssistantAgentGateway(
                     reason,
                     cancellationToken).ConfigureAwait(false);
             }
+            project = informationProjectId is null ? found : null;
         }
 
         // The label to look up: the caller's own, or — only when they left it out — the resolved project's
@@ -146,7 +158,7 @@ internal sealed partial class AssistantAgentGateway(
                 cancellationToken).ConfigureAwait(false);
         }
 
-        if (pluginId is not null && project is null && sessionStartComposer is not null
+        if (request.DeriveProject && pluginId is not null && project is null && informationProjectId is null && sessionStartComposer is not null
             && await sessionStartComposer.ProjectIdForStartAsync(request.WorkingDirectory, profile).ConfigureAwait(false) is { } inferredProjectId)
         {
             project = await launcher.FindProjectByIdAsync(inferredProjectId).ConfigureAwait(false);
@@ -202,6 +214,20 @@ internal sealed partial class AssistantAgentGateway(
         IReadOnlyList<string> outsideProject = [];
         IReadOnlySet<string>? pluginOwnedMcpNames = null;
         var mcpServerNames = request.McpServers;
+        // AC-2439: the memory servers join an explicit list and a profile's preselection; none of either means all anyway.
+        if (informationProjectId is not null && mcpServers is not null)
+        {
+            var memory = await mcpServers.GetMemoryServerNamesAsync(informationProjectId, cancellationToken).ConfigureAwait(false);
+            if (mcpServerNames is not null)
+            {
+                mcpServerNames = [.. mcpServerNames.Union(memory, StringComparer.OrdinalIgnoreCase)];
+            }
+            if (profile.EnabledMcpServerNames is { Count: > 0 } preselected)
+            {
+                profile = profile with { EnabledMcpServerNames = [.. preselected.Union(memory, StringComparer.OrdinalIgnoreCase)] };
+            }
+        }
+
         if (pluginId is not null && mcpServerNames is not null)
         {
             var (selection, ownedNames, refusal) = await _PluginMcpSelectionAsync(pluginId, project, profile, mcpServerNames, cancellationToken).ConfigureAwait(false);
@@ -268,6 +294,7 @@ internal sealed partial class AssistantAgentGateway(
         {
             Role = knownRole?.Name,
             ResolvedPluginBrain = resolvedBrain,
+            InformationProjectId = informationProjectId,
             StartingPluginId = pluginId,
             PluginOwnedMcpNames = pluginOwnedMcpNames,
             EnabledMcpServerNames = mcpServerNames is null ? null : new ExactMcpServerSelection(mcpServerNames) { AssistantManaged = request.Target.Caller == SpawnCaller.Assistant },
@@ -447,7 +474,16 @@ internal sealed partial class AssistantAgentGateway(
                     $"There is no agent session with pane id '{paneId}' that can be written to — it may have closed, or it may be a terminal pane with no agent on the other end.").ConfigureAwait(false);
             }
 
-            var delivery = inbox.Deliver(AssistantIdentity.PaneId, paneId, kind, body);
+            var delivery = channel is null
+                ? inbox.Deliver(AssistantIdentity.PaneId, paneId, kind, body)
+                : await channel.RunAsync(() => channel.SendWorkspace(AssistantIdentity.PaneId, paneId) == snapshot.WorkspaceId
+                    ? inbox.Deliver(AssistantIdentity.PaneId, paneId, kind, body, workspaceId: snapshot.WorkspaceId)
+                    : null).ConfigureAwait(false);
+            if (delivery is null)
+            {
+                return await _RefuseMessageAsync(paneId, kind, body, AgentNotifyOutcome.RefusedNotInWorkspace,
+                    WorkspaceAgentChannel.Refusal).ConfigureAwait(false);
+            }
             if (delivery is not { Message: { } message })
             {
                 return await _RefuseMessageAsync(
@@ -501,7 +537,17 @@ internal sealed partial class AssistantAgentGateway(
         // Held rather than dropped when the session is still coming up, and the caller is told which of the two
         // happened. Null when a pane still coming up already holds its one brief: a second one arriving first would
         // otherwise be misread as belonging to this call. Told plainly, so it doesn't read as an invitation to retry.
-        if (await pane.Session.SubmitPromptWhenReadyAsync(prompt).ConfigureAwait(false) is not { } delivered)
+        var submission = channel is null || McpRequestContext.IsBackendApiRequest
+            ? pane.Session.SubmitPromptWhenReadyAsync(prompt)
+            : await channel.RunAsync(() => channel.SendWorkspace(AssistantIdentity.PaneId, paneId) == pane.WorkspaceId
+                ? pane.Session.SubmitPromptWhenReadyAsync(prompt)
+                : null).ConfigureAwait(false);
+        if (submission is null)
+        {
+            return await _RefusePromptAsync(paneId, WorkspaceAgentChannel.Refusal, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (await submission.ConfigureAwait(false) is not { } delivered)
         {
             return await _RefusePromptAsync(
                 paneId,

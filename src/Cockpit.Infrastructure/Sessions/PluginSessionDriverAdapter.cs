@@ -91,6 +91,9 @@ internal sealed class PluginSessionDriverAdapter(IPluginSessionDriver inner, Plu
             ? new SessionStatusFeed(
                 status.ContextUsedPercent,
                 [.. status.RateLimits.Select(window => new SessionRateWindow(window.Label, window.UsedPercent, window.ResetsAt))])
+            {
+                ContextTokens = status.ContextTokens,
+            }
             : null;
 
     // #45 D4: mid-session controls mapped to the core form the header's live-control panel renders.
@@ -523,8 +526,8 @@ internal sealed class PluginSessionDriverAdapter(IPluginSessionDriver inner, Plu
         return new ChildTranscriptPage([.. page.Entries.Select(entry => new ChildTranscriptEntry(entry.Id, entry.Kind, entry.Text))], page.Cursor, page.Status, page.Reset);
     }
 
-    public Task CompactContextAsync(CancellationToken cancellationToken = default) =>
-        inner.CompactContextAsync(cancellationToken);
+    public Task CompactContextAsync(string? focus = null, CancellationToken cancellationToken = default) =>
+        inner.CompactContextAsync(focus, cancellationToken);
 
     // A prompt the host's own tool loop raised is answered here; anything else is the plugin's own (AC-964).
     public Task RespondToPermissionAsync(string toolUseId, bool allow, CancellationToken cancellationToken = default) =>
@@ -898,6 +901,12 @@ internal sealed class PluginSessionDriverAdapter(IPluginSessionDriver inner, Plu
             StopReason = turnCompleted.StopReason,
             Usage = turnCompleted.Usage is { } usage
                 ? new TokenUsage(usage.InputTokens, usage.OutputTokens, usage.CacheReadInputTokens, usage.CacheCreationInputTokens)
+                {
+                    CacheReported = usage.CacheReported,
+                    CacheCreation5mInputTokens = usage.CacheCreation5mInputTokens,
+                    CacheCreation1hInputTokens = usage.CacheCreation1hInputTokens,
+                    CacheRequestStartedAt = usage.CacheRequestStartedAt,
+                }
                 : null,
             TotalCostUsd = turnCompleted.TotalCostUsd,
             NumTurns = turnCompleted.NumTurns,

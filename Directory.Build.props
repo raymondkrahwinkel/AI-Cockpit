@@ -473,7 +473,19 @@
     <!-- 0.188.1 (AC-2423): a session start reports its planned MCP servers, unconfirmed, while they still connect; no API change. -->
     <!-- 0.188.2 (AC-2424): Apply in Options no longer waits on its own batch's write gate; no API change. -->
     <!-- 0.188.3 (AC-2401): fewer UI freezes from ACL, file and process work on the UI thread; no API change. -->
-    <VersionPrefix>0.188.3</VersionPrefix>
+    <!-- 0.189.0 (AC-2405): one cache model for every provider, cache hit rate in the usage tooltip (SDK 3.101.0). -->
+    <!-- 0.190.0: AC-2436 exposes each session's resolved context guard to plugins. -->
+    <!-- 0.191.0 (AC-2431): plugin session desk actions (SDK 3.110.0). -->
+    <!-- 0.191.0 (AC-2435): optional server instructions on Cockpit-hosted MCP endpoints (SDK 3.110.0). -->
+    <!-- 0.191.0 (AC-2430): choose the provider plugins a session start loads (SDK 3.110.0). -->
+    <!-- 0.191.0 (AC-2434): optional conditional file operations on project memory sources (SDK 3.110.0). -->
+    <!-- 0.191.0 (AC-2437): plugin profile quota and project detail reads (SDK 3.111.0). -->
+    <!-- 0.191.0 (AC-2439): project information for a session outside the project and memory rows by project id (SDK 3.112.0). -->
+    <!-- 0.192.0 (AC-2444): IPluginStorage.SetAsync, connections.log appends and rolls over daily (SDK 3.113.0). -->
+    <!-- 0.193.0 (AC-2442): a plugin can read the assistant's brain (SDK 3.115.0). -->
+    <VersionPrefix>0.193.0</VersionPrefix>
+    <!-- 0.194.0 (AC-2445): the operator's images on an assistant channel row (SDK 3.116.0). -->
+    <VersionPrefix>0.194.0</VersionPrefix>
 
     <Authors>Raymond Krahwinkel</Authors>
     <Company>Krahwinkel-IT</Company>

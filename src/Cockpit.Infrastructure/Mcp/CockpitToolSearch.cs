@@ -12,7 +12,7 @@ internal static class CockpitToolSearch
     // Up to this many tools a session keeps everything preloaded, exactly as it did before this existed; above it
     // the catalogue moves behind `search_tools`. A constant rather than a profile setting: the number that matters
     // is the token cost of the schemas, which the operator cannot see and should not have to tune.
-    public const int PreloadThreshold = 30;
+    public const int PreloadThreshold = Core.Mcp.ToolPrefixRules.PreloadThreshold;
 
     public const string SearchToolName = "search_tools";
     public const string CallToolName = "call_tool";

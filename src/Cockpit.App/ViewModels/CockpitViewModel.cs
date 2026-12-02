@@ -1935,6 +1935,7 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
     // The backend the app actually started on (what it is rendering with now), so a save can tell whether
     // the operator's choice differs and a restart is needed. Fixed for the session — only a restart re-reads it.
     private RenderBackendChoice _startupRenderBackend = RenderBackendChoice.Auto;
+    private bool _startupRenderBackendSet;
     private static readonly GpuDeviceOption AutomaticGpuDevice = new("Automatisch", null);
     private string? _startupGpuDeviceName;
 
@@ -1961,6 +1962,45 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
     // The render-backend choices offered by the Options dropdown.
     public IReadOnlyList<string> RenderBackendChoices { get; } = ["Auto", "Metal", "OpenGL", "Software"];
 
+    // AC-2460: the Windows render-mode radios in Options → Appearance; the notice is set when startup fell back.
+    public bool ShowRenderModeSetting => IsWindowsPlatform && !IsRemoteWindow;
+
+    public string RenderModeFallbackNotice { get; } = Program.RenderModeFallbackNotice;
+
+    // "Later" closes the restart bar for this Options session only; nothing is written.
+    private bool _renderBarDismissed;
+
+    // The bar shows only when the saved mode differs from the one this process started on.
+    private bool RenderChoiceNeedsRestart(RenderBackendChoice saved) =>
+        saved != _startupRenderBackend && !_renderBarDismissed;
+
+    // Only picks the mode; the existing Apply/OK route saves it.
+    [RelayCommand]
+    private void SelectRenderMode(string mode) => RenderBackendSelection = mode;
+
+    [RelayCommand]
+    private void DismissRenderBackendRestart()
+    {
+        _renderBarDismissed = true;
+        RenderBackendNeedsRestart = false;
+    }
+
+    // "Nu herstarten": open changes follow the normal Apply first, then the existing restart route.
+    [RelayCommand]
+    private async Task RestartForRenderModeAsync()
+    {
+        if (RefreshPendingOptionChanges())
+        {
+            await ApplyOptionsAndStayAsync();
+            if (OptionsApplyBlocked)
+            {
+                return;
+            }
+        }
+
+        RestartApp();
+    }
+
     public ObservableCollection<GpuDeviceOption> GpuDevices { get; } = [AutomaticGpuDevice];
 
     public bool ShowGpuPreference => IsWindowsPlatform && !IsRemoteWindow && _gpuDeviceProvider is not null;
@@ -1977,6 +2017,8 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
         RenderBackendChoice.Metal => "Metal",
         RenderBackendChoice.OpenGl => "OpenGL",
         RenderBackendChoice.Software => "Software",
+        RenderBackendChoice.Angle => "ANGLE",
+        RenderBackendChoice.Wgl => "WGL",
         _ => "Auto",
     };
 
@@ -1985,6 +2027,8 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
         "Metal" => RenderBackendChoice.Metal,
         "OpenGL" => RenderBackendChoice.OpenGl,
         "Software" => RenderBackendChoice.Software,
+        "ANGLE" => RenderBackendChoice.Angle,
+        "WGL" => RenderBackendChoice.Wgl,
         _ => RenderBackendChoice.Auto,
     };
 
@@ -1996,9 +2040,11 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
         }
 
         var settings = await _renderingSettingsStore.LoadAsync();
-        _startupRenderBackend = settings.Backend;
+        _startupRenderBackend = Program.StartupRenderBackend ?? (_startupRenderBackendSet ? _startupRenderBackend : settings.Backend);
+        _startupRenderBackendSet = true;
+        _renderBarDismissed = false;
         RenderBackendSelection = RenderBackendLabel(settings.Backend);
-        RenderBackendNeedsRestart = false;
+        RenderBackendNeedsRestart = RenderChoiceNeedsRestart(settings.Backend);
         await _LoadGpuDevicesAsync(settings.GpuDeviceName);
     }
 
@@ -2059,7 +2105,8 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
         }
         await _renderingSettingsStore.SaveAsync(new RenderingSettings { Backend = choice, GpuDeviceName = deviceName });
         GpuPreferenceNeedsRestart = SelectedGpuDevice?.DeviceName != _FindGpuDevice(_startupGpuDeviceName)?.DeviceName;
-        RenderBackendNeedsRestart = choice != _startupRenderBackend;
+        _renderBarDismissed = false;
+        RenderBackendNeedsRestart = RenderChoiceNeedsRestart(choice);
         RenderingSettingsStatus = "Saved";
     }
     // ─────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -2298,12 +2345,18 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
     [ObservableProperty]
     private string _transcriptDisplaySettingsStatus = string.Empty;
 
-    // Which metrics the header's usage pill shows (AC-105), as three toggles composed into the saved field list.
+    // Which metrics the header's usage pill shows (AC-105), as toggles composed into the saved field list.
     [ObservableProperty]
     private bool _showUsagePillContext = true;
 
     [ObservableProperty]
     private bool _showUsagePillSessionUsage;
+
+    [ObservableProperty]
+    private bool _showUsagePillCacheHitRate;
+
+    [ObservableProperty]
+    private bool _showUsagePillCacheTemperature;
 
     // #1105 A2: one toggle for every rolling allowance window a provider reports, replacing the earlier pair of
     // Claude-specific five-hour/weekly toggles that left a differently-shaped window (Codex's 7d) undrawable.
@@ -3190,7 +3243,11 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
 
     partial void OnShowUsagePillRateWindowsChanged(bool value) => ApplyUsagePillFields();
 
-    // The chosen usage-pill fields in display order, composed from the three toggles.
+    partial void OnShowUsagePillCacheHitRateChanged(bool value) => ApplyUsagePillFields();
+
+    partial void OnShowUsagePillCacheTemperatureChanged(bool value) => ApplyUsagePillFields();
+
+    // The chosen usage-pill fields in display order, composed from the toggles.
     private IReadOnlyList<UsagePillField> ComposeUsagePillFields()
     {
         var fields = new List<UsagePillField>();
@@ -3202,6 +3259,16 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
         if (ShowUsagePillSessionUsage)
         {
             fields.Add(UsagePillField.SessionUsage);
+        }
+
+        if (ShowUsagePillCacheHitRate)
+        {
+            fields.Add(UsagePillField.CacheHitRate);
+        }
+
+        if (ShowUsagePillCacheTemperature)
+        {
+            fields.Add(UsagePillField.CacheTemperature);
         }
 
         if (ShowUsagePillRateWindows)
@@ -3480,6 +3547,19 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
         // A Projects or plugin workspace cannot host a session at all, so it is never a node here — its tab is
         // the only way to it, which is half of why the tab strip stays.
         var candidates = Workspaces.Settings.Workspaces.Where(workspace => workspace.Type == WorkspaceType.Sessions).ToList();
+        var managers = candidates.ToLookup(workspace => workspace.Id, workspace => _GetWorkspaceManager(workspace));
+        if (!IsRemoteWindow && !IsRestoringSessions && !_workspaceManagerCleanupQueued
+            && candidates.Any(workspace => workspace.ManagerPaneId is not null && managers[workspace.Id].FirstOrDefault() is null))
+        {
+            _workspaceManagerCleanupQueued = true;
+            Dispatcher.UIThread.Post(_ClearDepartedWorkspaceManagers);
+        }
+
+        foreach (var entry in placed)
+        {
+            entry.Session.IsWorkspaceManager = ReferenceEquals(entry.Session, managers[entry.WorkspaceId!].FirstOrDefault());
+        }
+
         var wanted = candidates
             .Select(workspace => (Workspace: workspace, Sessions: placed.Where(entry => entry.WorkspaceId == workspace.Id).Select(entry => entry.Session).ToList()))
             .Where(node => node.Sessions.Count > 0 || node.Workspace.Id == activeId)
@@ -3493,6 +3573,7 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
                 var group = _sessionWorkspaceGroups.FirstOrDefault(existing => existing.Id == node.Workspace.Id)
                     ?? new SessionWorkspaceGroupViewModel(node.Workspace.Id);
                 group.Name = node.Workspace.Name;
+                group.AssignedManagerName = managers[node.Workspace.Id].FirstOrDefault()?.Title;
                 group.IsActive = node.Workspace.Id == activeId;
                 group.IsExpanded = !Workspaces.IsSidebarCollapsed(node.Workspace.Id);
                 _ReconcileInto(group.Sessions, node.Sessions);
@@ -3502,6 +3583,56 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
 
         _ReconcileInto(_sessionWorkspaceGroups, groups);
     }
+
+    private bool _workspaceManagerCleanupQueued;
+
+    partial void OnIsRestoringSessionsChanged(bool value)
+    {
+        if (!value)
+        {
+            _SyncVisibleSessions();
+        }
+    }
+
+    private void _ClearDepartedWorkspaceManagers()
+    {
+        _workspaceManagerCleanupQueued = false;
+        if (IsRestoringSessions || _disposed)
+        {
+            return;
+        }
+
+        foreach (var workspace in Workspaces.Settings.Workspaces)
+        {
+            if (workspace.ManagerPaneId is not null && _GetWorkspaceManager(workspace) is null)
+            {
+                _ = Workspaces.SetManagerAsync(workspace.Id, null);
+            }
+        }
+    }
+
+    internal IEnumerable<SessionPanelViewModel> WorkspaceManagerCandidates(string workspaceId)
+    {
+        var fallback = SessionWorkspacePlacement.FirstSessionsWorkspaceId(Workspaces.Settings);
+        return Sessions.Where(session => !session.IsClosing && session is not TtyViewModel { IsTerminal: true }
+            && session.RestoreOffer?.Availability != SessionRestoreAvailability.Gone
+            && SessionWorkspacePlacement.Resolve(session, fallback) == workspaceId);
+    }
+
+    // A null result means the assistant manages this workspace.
+    internal SessionPanelViewModel? GetWorkspaceManager(string workspaceId) =>
+        _GetWorkspaceManager(Workspaces.Settings.Workspaces.FirstOrDefault(workspace => workspace.Id == workspaceId));
+
+    private SessionPanelViewModel? _GetWorkspaceManager(Workspace? workspace) =>
+        workspace is { Type: var type, ManagerPaneId: { } paneId } && type == WorkspaceType.Sessions
+            ? WorkspaceManagerCandidates(workspace.Id).FirstOrDefault(session => session.PaneId == paneId)
+            : null;
+
+    internal Task SetWorkspaceManagerAsync(string workspaceId, string? paneId) =>
+        IsRemoteWindow || !Workspaces.Settings.Workspaces.Any(workspace => workspace.Id == workspaceId && workspace.Type == WorkspaceType.Sessions)
+            || (paneId is not null && !WorkspaceManagerCandidates(workspaceId).Any(session => session.PaneId == paneId && !session.HasRestoreOffer))
+                ? Task.CompletedTask
+                : Workspaces.SetManagerAsync(workspaceId, paneId);
 
     // Called from both constructors, right after `Workspaces` is built — the design-time/test graph needs this exactly
     // as much as the real one, and wiring it in only one of them is how the two quietly drift apart.
@@ -4605,6 +4736,8 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
         var settings = await _usagePillSettingsStore.LoadAsync();
         ShowUsagePillContext = settings.VisibleFields.Contains(UsagePillField.Context);
         ShowUsagePillSessionUsage = settings.VisibleFields.Contains(UsagePillField.SessionUsage);
+        ShowUsagePillCacheHitRate = settings.VisibleFields.Contains(UsagePillField.CacheHitRate);
+        ShowUsagePillCacheTemperature = settings.VisibleFields.Contains(UsagePillField.CacheTemperature);
         ShowUsagePillRateWindows = settings.VisibleFields.Contains(UsagePillField.RateWindows);
     }
 
@@ -8460,6 +8593,8 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
         var usagePill = new UsagePillSettings();
         ShowUsagePillContext = usagePill.VisibleFields.Contains(UsagePillField.Context);
         ShowUsagePillSessionUsage = usagePill.VisibleFields.Contains(UsagePillField.SessionUsage);
+        ShowUsagePillCacheHitRate = usagePill.VisibleFields.Contains(UsagePillField.CacheHitRate);
+        ShowUsagePillCacheTemperature = usagePill.VisibleFields.Contains(UsagePillField.CacheTemperature);
         ShowUsagePillRateWindows = usagePill.VisibleFields.Contains(UsagePillField.RateWindows);
 
         var behavior = new SessionBehaviorSettings();
@@ -9226,6 +9361,11 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
         if (sender is not SessionPanelViewModel session)
         {
             return;
+        }
+
+        if (session.IsWorkspaceManager && e.PropertyName is nameof(SessionPanelViewModel.Title) or nameof(SessionPanelViewModel.RestoreOffer))
+        {
+            _SyncVisibleSessions();
         }
 
         // AC-1305: this is the one place every pane's `PendingConsent` lands, whoever set it — the routing below,

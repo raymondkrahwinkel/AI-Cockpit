@@ -212,7 +212,7 @@
                                         VerticalAlignment="Center"
                                         ToolTip.Tip="Close this session now. Nothing closes it on its own once it is over its cap."/>
                                 <!-- AC-782: manual context compaction, next to the automatic 80% trigger. -->
-                                <Button Content="Compact" Classes="Compact"
+                                <Button Content="Compact now" Classes="Compact"
                                         Command="{Binding $parent[UserControl].((vm:SessionViewModel)DataContext).CompactCommand}"
                                         IsVisible="{Binding ShowCompact}"
                                         VerticalAlignment="Center"
@@ -431,6 +431,8 @@
                     </ItemsControl.ItemTemplate>
                 </ItemsControl>
 
+                <controls:ReplyChip DockPanel.Dock="Top"/>
+
                 <!-- AC-1528: Home's chip, paperclip and mic under a Simple conversation, the chip read-only. -->
                 <controls:SimpleComposerBar DockPanel.Dock="Bottom" Margin="0,8,0,0" Target="{Binding}"
                                             IsVisible="{Binding IsShownInSimpleStand}">
@@ -586,7 +588,7 @@
                          AssistantChatWindow. AC-990: the session comes off the row's own view model, not from a
                          $parent lookup — a row is realised before it hangs in the tree, and had no host to find. -->
                     <DataTemplate x:DataType="vm:TranscriptEntryViewModel">
-                        <controls:TranscriptRowView/>
+                        <controls:TranscriptRowView ReplyEnabled="{Binding IsAssistantMarkdown}"/>
                     </DataTemplate>
                 </ItemsControl.ItemTemplate>
             </ItemsControl>

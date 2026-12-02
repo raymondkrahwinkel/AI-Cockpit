@@ -8,6 +8,7 @@ using Cockpit.Core.Abstractions.Profiles;
 using Cockpit.Core.Assistant;
 using Cockpit.Core.Mcp;
 using Cockpit.Core.Profiles;
+using Cockpit.Infrastructure.Agents;
 using Cockpit.Infrastructure.Assistant;
 
 namespace Cockpit.Infrastructure.Mcp;
@@ -30,7 +31,8 @@ internal sealed class NodeSessionMcpTools(
     // AC-1446: the same contract the backend API's admin routes call, so both write one audit.
     IConnectKeyAdministration? connectKeys = null,
     // AC-2003: null reads every provider's credential as unknown, so a key not issued to the owner is refused.
-    IProfileLoginChecker? logins = null)
+    IProfileLoginChecker? logins = null,
+    WorkspaceAgentChannel? channel = null)
 {
     private static readonly JsonSerializerOptions SerializerOptions = new() { WriteIndented = false };
 
@@ -175,33 +177,35 @@ internal sealed class NodeSessionMcpTools(
 
     [McpServerTool(Name = "read_node_inbox", ReadOnly = false, Destructive = false)]
     [Description("Collects the messages agents on this node sent to their assistant while you were its controller — those reach you, not the assistant here. Pass the id of the last message you already hold as afterMessageId: everything up to and including it is dropped on the node, and what follows comes back, oldest first. Leave it out to read from the start. A read that fails on your side drops nothing here, so the next one with the same id gets the same messages again — that is how nothing is lost and nothing is doubled. At most 25 per call; `remaining` says how many still wait. The sender's pane id is this machine's, not yours: reply to it with send_node_message, not notify.")]
-    public Task<string> ReadNodeInboxAsync(
+    public async Task<string> ReadNodeInboxAsync(
         [Description("The id of the last message you already collected from this node, or null to read from the start. The node drops everything up to and including it before answering.")] string? afterMessageId = null)
     {
         try
         {
             if (_RefuseIfNotTheController() is { } refusal)
             {
-                return Task.FromResult(refusal);
+                return refusal;
             }
 
             // AC-1405: only the live holder reads, and only what its key's scope reaches now — checked together with the
             // read, so another key, a narrowed scope or a takeover never gets mail outside its own reach.
             var reader = McpRequestContext.CurrentNodeCaller ?? NodeCaller.ForPairing("");
-            var held = inbox.ReadFor(
+            AgentInboxBatch? Read() => inbox.ReadFor(
                 AssistantIdentity.ControllerInboxPaneId,
                 afterMessageId,
                 holder => holder is not null && string.Equals(holder.KeyPrefix, reader.KeyPrefix, StringComparison.Ordinal),
-                message => message.ProfileWide
-                    ? reader.AllowsProfile(message.SenderProfile ?? string.Empty, pairing)
-                    : reader.AllowsSession(message.SenderProfile ?? string.Empty, message.SenderProjectId, pairing),
+                message => (channel?.CanRead(message, AssistantIdentity.ControllerInboxPaneId) ?? true)
+                    && (message.ProfileWide
+                        ? reader.AllowsProfile(message.SenderProfile ?? string.Empty, pairing)
+                        : reader.AllowsSession(message.SenderProfile ?? string.Empty, message.SenderProjectId, pairing)),
                 MaxMessagesPerRead);
+            var held = channel is null ? Read() : await channel.RunAsync(Read).ConfigureAwait(false);
             if (held is null)
             {
-                return Task.FromResult(JsonSerializer.Serialize(new { ok = false, error = NotTheController }, SerializerOptions));
+                return JsonSerializer.Serialize(new { ok = false, error = NotTheController }, SerializerOptions);
             }
 
-            return Task.FromResult(_Serialize(new
+            return _Serialize(new
             {
                 ok = true,
                 node = Environment.MachineName,
@@ -215,11 +219,11 @@ internal sealed class NodeSessionMcpTools(
                     sentAtUtc = message.SentAtUtc,
                 }),
                 remaining = held.Remaining,
-            }));
+            });
         }
         catch (Exception exception)
         {
-            return Task.FromResult(_Serialize(new { ok = false, error = exception.Message }));
+            return _Serialize(new { ok = false, error = exception.Message });
         }
     }
 
@@ -401,7 +405,7 @@ internal sealed class NodeSessionMcpTools(
     {
         try
         {
-            if ((_RefuseIfNotTheController() ?? await _RefuseIfNotVisibleAsync(paneId).ConfigureAwait(false)) is { } refusal)
+            if ((_RefuseIfNotTheController() ?? await _RefuseIfNotAddressableAsync(paneId).ConfigureAwait(false)) is { } refusal)
             {
                 return refusal;
             }
@@ -426,7 +430,7 @@ internal sealed class NodeSessionMcpTools(
     {
         try
         {
-            if ((_RefuseIfNotTheController() ?? await _RefuseIfNotVisibleAsync(paneId).ConfigureAwait(false)) is { } refusal)
+            if ((_RefuseIfNotTheController() ?? await _RefuseIfNotAddressableAsync(paneId).ConfigureAwait(false)) is { } refusal)
             {
                 return refusal;
             }
@@ -743,6 +747,21 @@ internal sealed class NodeSessionMcpTools(
                 ok = false,
                 error = $"There is no session '{paneId}' on this node that you may reach. Call list_node_sessions for the ones you can see; anything else there is running outside what this node's operator allowed you.",
             });
+
+    private async Task<string?> _RefuseIfNotAddressableAsync(string paneId)
+    {
+        if (channel is null)
+        {
+            return await _RefuseIfNotVisibleAsync(paneId).ConfigureAwait(false);
+        }
+
+        var caller = _Caller();
+        var reachable = await NodeCallerSessionPolicy.ReachableProfilesAsync(caller, profiles, logins).ConfigureAwait(false);
+        var allowed = await channel.RunAsync(() => channel.AddressedByAssistant(paneId) is { } pane
+            && reachable(pane.ActiveProfileLabel ?? string.Empty)
+            && caller.AllowsSession(pane.ActiveProfileLabel ?? string.Empty, pane.ProjectId, pairing)).ConfigureAwait(false);
+        return allowed ? null : _Serialize(new { ok = false, error = WorkspaceAgentChannel.Refusal });
+    }
 
     // AC-1386: built per use rather than held, as a field initialised from these parameters would capture them twice.
     private NodeCallerSessionPolicy _Policy => new(read, gateway, pairing, profiles, logins);

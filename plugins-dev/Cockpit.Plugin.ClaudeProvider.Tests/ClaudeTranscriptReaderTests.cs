@@ -279,7 +279,7 @@ public class ClaudeTranscriptReaderTests : IDisposable
                     turnCompletions++;
                 }
 
-                if (reading.RawLine is not null && ++linesSeen == 2)
+                if (reading.RawLine is not null && ++linesSeen == 3)
                 {
                     break;
                 }
@@ -289,12 +289,19 @@ public class ClaudeTranscriptReaderTests : IDisposable
         await Task.Delay(500);
         // Same message.id, same usage, same stop_reason — a thinking block then a text block of the one response.
         const string repeatedLine =
-            """{"type":"assistant","message":{"id":"msg_01","role":"assistant","stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":20,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}""";
-        await File.AppendAllTextAsync(transcriptPath, repeatedLine + "\n" + repeatedLine + "\n");
+            """{"type":"assistant","message":{"id":"msg_01","role":"assistant","stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":20,"cache_read_input_tokens":0,"cache_creation_input_tokens":17761,"cache_creation":{"ephemeral_1h_input_tokens":17761,"ephemeral_5m_input_tokens":0}}}}""";
+        const string legacyLine =
+            """{"type":"assistant","message":{"id":"msg_02","role":"assistant","stop_reason":"tool_use","usage":{"input_tokens":5,"output_tokens":2,"cache_creation_input_tokens":8}}}""";
+        await File.AppendAllTextAsync(transcriptPath, repeatedLine + "\n" + repeatedLine + "\n" + legacyLine + "\n");
 
         await consumeTask.WaitAsync(TimeSpan.FromSeconds(5));
-        var singleReading = Assert.Single(usageReadings);
-        Assert.Equal(new PluginTokenUsage(10, 20, 0, 0), singleReading);
+        Assert.Collection(usageReadings,
+            reading => Assert.Equal(new PluginTokenUsage(10, 20, 0, 17761)
+            {
+                CacheCreation5mInputTokens = 0,
+                CacheCreation1hInputTokens = 17761,
+            }, reading),
+            reading => Assert.Equal(new PluginTokenUsage(5, 2, 0, 8), reading));
         Assert.Equal(1, turnCompletions);
     }
 

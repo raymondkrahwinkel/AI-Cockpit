@@ -2,6 +2,7 @@ using Cockpit.Core.Voice;
 using System.ComponentModel;
 using Cockpit.App.ViewModels;
 using Cockpit.Core.Abstractions.Assistant;
+using Cockpit.Core.Abstractions.Sessions;
 using Cockpit.Core.Sessions;
 
 namespace Cockpit.App.Services;
@@ -31,6 +32,10 @@ internal sealed partial class SessionPanelHandle : IAssistantSession
 
     bool IAssistantSession.SupportsContextCompaction => _Assistant.Capabilities.SupportsContextCompaction;
 
+    long? IAssistantSession.ContextTokens => _Assistant.ContextTokens;
+
+    SessionUsageTotals? IAssistantSession.UsageTotals => _Assistant.Control.LiveState.Usage;
+
     string? IAssistantSession.TurnsHeldBecause
     {
         get => _Assistant.TurnsHeldBecause;
@@ -57,6 +62,7 @@ internal sealed partial class SessionPanelHandle : IAssistantSession
             if (_assistantStateChanged is null)
             {
                 _Assistant.PropertyChanged += _OnAssistantPaneChanged;
+                _Assistant.TurnFillRead += _OnAssistantTurnFillRead;
             }
 
             _assistantStateChanged += value;
@@ -68,6 +74,10 @@ internal sealed partial class SessionPanelHandle : IAssistantSession
             if (_assistantStateChanged is null && _pane is { } pane)
             {
                 pane.PropertyChanged -= _OnAssistantPaneChanged;
+                if (pane is SessionViewModel assistant)
+                {
+                    assistant.TurnFillRead -= _OnAssistantTurnFillRead;
+                }
             }
         }
     }
@@ -102,6 +112,9 @@ internal sealed partial class SessionPanelHandle : IAssistantSession
 
     void IAssistantSession.InjectAndSubmit(string text) => _Assistant.InjectAndSubmit(text);
 
+    Task IAssistantSession.SubmitForTheAgentAsync(string text) =>
+        _Assistant.Control.SubmitForTheAgentAsync(new QueuedPrompt(text, []));
+
     Task<bool> IAssistantSession.AnswerQuestionAsync(string rowId, string? inputJson, IReadOnlyList<IReadOnlyList<string>> answers) =>
         UiThreadCall.RunAsync(() => Task.FromResult(_Assistant.AnswerBrokerQuestion(rowId, inputJson, answers)));
 
@@ -109,7 +122,7 @@ internal sealed partial class SessionPanelHandle : IAssistantSession
         Control?.TryStartReadOnlyTurn(text, cancellationToken)
         ?? ReadOnlyTurnReceipt.Refused(ReadOnlyTurnAdmission.Unavailable);
 
-    Task<bool> IAssistantSession.CompactContextAsync() => _Assistant.CompactContextAsync();
+    Task<bool> IAssistantSession.CompactContextAsync(string? focus) => _Assistant.CompactContextAsync(focus);
 
     void IAssistantSession.AddDivider(string text) =>
         _Assistant.Transcript.Add(new TranscriptEntryViewModel(TranscriptEntryKind.Divider, text));
@@ -141,6 +154,8 @@ internal sealed partial class SessionPanelHandle : IAssistantSession
     void IAssistantSession.SpeakReplies(bool speak) => _Assistant.ReadResponsesAloud = speak;
 
     ValueTask IAsyncDisposable.DisposeAsync() => _pane?.DisposeAsync() ?? ValueTask.CompletedTask;
+
+    private void _OnAssistantTurnFillRead() => _assistantStateChanged?.Invoke(this, true);
 
     // The properties the assistant's chip and its hand-over read (AC-1013, AC-596); a null name is "everything".
     // The consent card is a second way to wait on the operator, with a property of its own (#AC-47).

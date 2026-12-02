@@ -12,6 +12,7 @@ using Cockpit.Core.Abstractions.Events;
 using Cockpit.Core.Assistant;
 using Cockpit.Core.Mcp;
 using Cockpit.Core.Swarm;
+using Cockpit.Infrastructure.Agents;
 using Cockpit.Infrastructure.Assistant;
 using Cockpit.Infrastructure.Mcp;
 using Microsoft.AspNetCore.Builder;
@@ -74,6 +75,7 @@ internal sealed class SwarmAssistantRelay : BackgroundService, ISwarmAssistantRe
 
     internal async Task SendAsync(SwarmAssistantMessage message, CancellationToken ct)
     {
+        var channel = message.Inbox is { WorkspaceId: not null } ? _services.GetService<WorkspaceAgentChannel>() : null;
         SwarmMember? attempted = null;
         var self = _services.GetRequiredService<SwarmIdentity>().MemberId;
         while (true)
@@ -84,9 +86,17 @@ internal sealed class SwarmAssistantRelay : BackgroundService, ISwarmAssistantRe
             {
                 try
                 {
-                    var accepted = target.Id == self
-                        ? await ReceiveAsync(self, message, ct)
-                        : await Transport(target, message, ct);
+                    Task<bool> Send() => target.Id == self
+                        ? ReceiveAsync(self, message, ct)
+                        : Transport(target, message, ct);
+                    var send = channel is null ? Send() : await channel.RunAsync(() =>
+                        channel.CanRead(message.Inbox!, Outbox) ? Send() : null);
+                    if (send is null)
+                    {
+                        return;
+                    }
+
+                    var accepted = await send;
                     if (accepted)
                     {
                         return;
@@ -344,9 +354,11 @@ internal sealed class SwarmAssistantRelay : BackgroundService, ISwarmAssistantRe
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         var inbox = _services.GetRequiredService<IAgentMessageInbox>();
+        var channel = _services.GetService<WorkspaceAgentChannel>();
         while (!stoppingToken.IsCancellationRequested)
         {
-            var batch = inbox.TakeForDelivery(Outbox, 1);
+            var batch = channel is null ? inbox.TakeForDelivery(Outbox, 1)
+                : await channel.RunAsync(() => inbox.TakeForDelivery(Outbox, 1, mail => channel.CanRead(mail, Outbox)));
             if (batch.Messages.FirstOrDefault() is { } mail)
             {
                 try

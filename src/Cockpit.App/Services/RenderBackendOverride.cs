@@ -26,6 +26,16 @@ public static class RenderBackendOverride
         _ => null,
     };
 
+    // AC-2460: the Win32 render-mode priority list for an operator choice, or null for Auto (Avalonia's default,
+    // ANGLE then software). A failing chosen mode falls through to that default, so the window never stays black.
+    public static IReadOnlyList<Win32RenderingMode>? WindowsModes(RenderBackendChoice choice) => choice switch
+    {
+        RenderBackendChoice.Angle => [Win32RenderingMode.AngleEgl, Win32RenderingMode.Software],
+        RenderBackendChoice.Wgl => [Win32RenderingMode.Wgl, Win32RenderingMode.AngleEgl, Win32RenderingMode.Software],
+        RenderBackendChoice.Software => [Win32RenderingMode.Software],
+        _ => null,
+    };
+
     // The override that startup actually applied, for the diagnostics panel to report — so a tester can confirm
     // the backend took effect regardless of whether it came from the env var or the saved setting. Null until
     // `Resolve` runs, and null when no override is active (platform default).

@@ -552,6 +552,16 @@ public interface ICockpitHost
     Task<bool> NotifyAssistantAsync(string kind, string body) => Task.FromResult(false);
 
     /// <summary>
+    /// The brain the cockpit-assistant works on right now (AC-2442): the one its profile names, else the only brain
+    /// the registered memory sources offer. Read it on every call; it follows a profile change.
+    /// </summary>
+    /// <remarks>
+    /// Null when there is no brain, no memory source serves it, or the brain list cannot be reached. Never throws
+    /// but for cancellation. Needs no capability. The default returns null, the answer of a host before 0.189.0.
+    /// </remarks>
+    ValueTask<Projects.PluginBrainRef?> GetAssistantBrainAsync(CancellationToken cancellationToken = default) => ValueTask.FromResult<Projects.PluginBrainRef?>(null);
+
+    /// <summary>
     /// Asks the machine-wide queue for heavy runs (AC-1535) for a place for <paramref name="request"/>. Returns at
     /// once; the slot's <see cref="HeavyRuns.IHeavyRunSlot.Admitted"/> completes when the run may start.
     /// </summary>
@@ -750,6 +760,14 @@ public interface ICockpitHost
     {
         cancellationToken.ThrowIfCancellationRequested();
         return Task.FromResult(PluginProfileModelCatalog.Unknown);
+    }
+
+    /// <summary>Reads the last reported quota windows for a local profile label from <see cref="GetProfilesAsync"/>.</summary>
+    /// <remarks>Null means unsupported; an empty list means no windows are known for the profile.</remarks>
+    Task<IReadOnlyList<PluginQuotaState>?> GetProfileQuotaAsync(string profileLabel, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult<IReadOnlyList<PluginQuotaState>?>(null);
     }
 
     /// <summary>
@@ -960,6 +978,14 @@ public interface ICockpitHost
     /// </summary>
     Task<IReadOnlyList<Projects.ProjectMemoryRow>> GetProjectMemoryRowsAsync(string? paneId = null, CancellationToken cancellationToken = default) =>
         Task.FromResult<IReadOnlyList<Projects.ProjectMemoryRow>>([]);
+
+    /// <summary>The Memory rows of a local project by its id, without a session; the same rows as <see cref="GetProjectMemoryRowsAsync"/>.</summary>
+    /// <remarks>Set <c>minHostVersion</c> to 0.191.0. Null means unsupported; an unknown or empty id answers empty.</remarks>
+    Task<IReadOnlyList<Projects.ProjectMemoryRow>?> GetMemoryRowsOfProjectAsync(string projectId, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult<IReadOnlyList<Projects.ProjectMemoryRow>?>(null);
+    }
 
     /// <summary>
     /// Registers a tracker a plugin can post back to (AC-154) — the writing half of an issue tracker (YouTrack, GitHub

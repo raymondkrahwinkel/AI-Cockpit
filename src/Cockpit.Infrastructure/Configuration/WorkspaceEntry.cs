@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using Cockpit.Core.Workspaces;
 
 namespace Cockpit.Infrastructure.Configuration;
@@ -10,6 +11,9 @@ internal sealed class WorkspaceEntry
     public string Name { get; set; } = string.Empty;
 
     public string Type { get; set; } = nameof(WorkspaceType.Sessions);
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ManagerPaneId { get; set; }
 
     public DashboardLayoutEntry? Layout { get; set; }
 
@@ -25,6 +29,9 @@ internal sealed class WorkspaceEntry
     // Absent for a workspace opened without a key, so most workspaces carry neither.
     public string? InstanceKey { get; set; }
 
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? PluginOwnerId { get; set; }
+
     public bool? IsPreview { get; set; }
 
     public bool? IsFloating { get; set; }
@@ -36,6 +43,7 @@ internal sealed class WorkspaceEntry
         Id = workspace.Id,
         Name = workspace.Name,
         Type = workspace.Type.Id,
+        ManagerPaneId = workspace.ManagerPaneId,
         // Each type writes only the settings it reads: a setting in the file that nothing acts on is one an
         // operator editing by hand would reasonably expect to do something.
         Layout = workspace.Type == WorkspaceType.Dashboard ? DashboardLayoutEntry.FromDomain(workspace.Layout) : null,
@@ -45,6 +53,7 @@ internal sealed class WorkspaceEntry
         FocusRailWeight = workspace.Type == WorkspaceType.Sessions ? workspace.FocusRailWeight : null,
         Panes = [.. workspace.Panes.Select(WorkspacePaneEntry.FromDomain)],
         InstanceKey = workspace.InstanceKey,
+        PluginOwnerId = workspace.Type == WorkspaceType.Sessions ? workspace.PluginOwnerId : null,
         IsPreview = workspace.IsPreview ? true : null,
         IsFloating = workspace.IsFloating ? true : null,
     };
@@ -57,6 +66,7 @@ internal sealed class WorkspaceEntry
         var type = WorkspaceType.FromId(Type);
         return new Workspace(Id, Name, type)
         {
+            ManagerPaneId = ManagerPaneId,
             Layout = Layout?.ToDomain() ?? DashboardLayout.Default,
             // Absent stays absent: null is "follow Options", which is what a workspace written before these
             // existed means, and what every workspace means until someone overrides it.
@@ -66,6 +76,7 @@ internal sealed class WorkspaceEntry
             FocusRailWeight = type == WorkspaceType.Sessions ? FocusRailWeight : null,
             Panes = [.. Panes.Select(pane => pane.ToDomain()).Where(pane => WorkspaceTypeRules.Accepts(type, pane.Kind))],
             InstanceKey = InstanceKey,
+            PluginOwnerId = type == WorkspaceType.Sessions ? PluginOwnerId : null,
             IsPreview = IsPreview == true,
             IsFloating = IsFloating == true,
         };

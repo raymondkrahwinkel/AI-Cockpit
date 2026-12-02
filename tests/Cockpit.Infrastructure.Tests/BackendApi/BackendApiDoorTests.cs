@@ -91,7 +91,7 @@ public sealed class BackendApiDoorTests
         await using var door = new _Door();
         var verifier = await door.StartAsync();
         var operate = await verifier.IssueAsync("options-reader", ConnectKeyCapability.Operate, 30, Operator);
-        foreach (var group in new[] { "runs", "sessions", "clones", "worktrees", "notifications", "diagnostics", "shell", "terminal-access", "shell-access", "swarm" })
+        foreach (var group in new[] { "assistant", "runs", "sessions", "clones", "worktrees", "notifications", "diagnostics", "shell", "terminal-access", "shell-access", "swarm" })
         {
             var read = await door.SendAsync(HttpMethod.Get, $"/api/v1/options/{group}", operate.Secret);
             var write = await door.SendAsync(HttpMethod.Put, $"/api/v1/options/{group}", operate.Secret, "{}");
@@ -102,6 +102,15 @@ public sealed class BackendApiDoorTests
         var notifications = new Cockpit.Infrastructure.Notifications.NotificationSettingsStore(door.ConfigPath);
         var held = new Cockpit.Core.Notifications.NotificationSettings { WebhookUrl = "https://example.test/private-webhook", LocalEnabled = false };
         await notifications.SaveAsync(held);
+        const string assistantRoute = "/api/v1/options/assistant";
+        var assistantSettings = await door.SendAsync(HttpMethod.Get, assistantRoute, Bootstrap);
+        Assert.Equal(HttpStatusCode.OK, assistantSettings.Status);
+        var legacyAssistantSettings = Assert.IsType<JsonObject>(JsonNode.Parse(assistantSettings.Body));
+        legacyAssistantSettings["compactionsBeforeRestart"] = 2;
+        var savedAssistant = await door.SendAsync(HttpMethod.Put, assistantRoute, Bootstrap, legacyAssistantSettings.ToJsonString());
+        Assert.Equal(HttpStatusCode.OK, savedAssistant.Status);
+        Assert.Equal(0, JsonNode.Parse(savedAssistant.Body)?["compactionsBeforeRestart"]?.GetValue<int>());
+
         var settings = await door.SendAsync(HttpMethod.Get, "/api/v1/options/notifications", Bootstrap);
         Assert.Equal(HttpStatusCode.OK, settings.Status);
         Assert.DoesNotContain(held.WebhookUrl, settings.Body, StringComparison.Ordinal);

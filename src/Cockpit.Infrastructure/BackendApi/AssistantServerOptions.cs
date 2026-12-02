@@ -11,4 +11,6 @@ internal sealed record AssistantServerOptions(
     [property: JsonRequired] bool ConsentBypassAll,
     [property: JsonRequired] IReadOnlyList<string> ConsentBypassSources,
     [property: JsonRequired] IReadOnlyList<string> ConsentBypassDangerousSources,
-    bool RequireRole = true);
+    bool RequireRole = true,
+    // Older clients send this field in a strict PUT. Keep accepting it and advertise the disabled value.
+    int CompactionsBeforeRestart = 0);

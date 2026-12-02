@@ -3,10 +3,12 @@ using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using NSubstitute;
+using Cockpit.Core.Abstractions.Assistant;
 using Cockpit.Core.Abstractions.Delegation;
 using Cockpit.Core.Abstractions.Profiles;
 using Cockpit.Core.Abstractions.Projects;
 using Cockpit.Core.Abstractions.Sessions;
+using Cockpit.Core.Assistant;
 using Cockpit.Core.Profiles;
 using Cockpit.Infrastructure.Plugins;
 using Cockpit.Infrastructure.BackendApi;
@@ -14,6 +16,7 @@ using Cockpit.Infrastructure.Mcp;
 using Cockpit.Infrastructure.Projects;
 using Cockpit.Infrastructure.Sessions;
 using Cockpit.Infrastructure.Sessions.Tty;
+using Cockpit.Plugins.Abstractions;
 using Cockpit.Plugins.Abstractions.Projects;
 using Cockpit.Plugins.Abstractions.Profiles;
 using Cockpit.Plugins.Abstractions.Sessions;
@@ -162,7 +165,7 @@ public class PluginBackendHostTests
     }
 
     // AC-1520: the rewrite touches only references under the plugin's own scheme, leaves the rest of cockpit.json as it was, and a second pass changes nothing.
-    // AC-1737: on the same store, the reads list every project (neither has a folder) by id and name, and resolve a pane's project.
+    // AC-1737: on the same store, the reads include folderless projects and resolve a pane's project.
     [Fact]
     public async Task ProjectReads_ListEveryProjectAndAPanesProject_AndTheRewriteChangesOnlyTheNamedSchemesReferences()
     {
@@ -170,7 +173,13 @@ public class PluginBackendHostTests
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         await File.WriteAllTextAsync(path, """
             {"Unrelated":{"keep":[1,2]},"Projects":[
-              {"Id":"a","Name":"A","Resources":[{"Reference":"depot:cockpit","Role":"Memory"},{"Reference":"depot:cockpit/notes.md","Role":"Reference","Label":"Notes"},{"Reference":"jira:cockpit","Role":"Reference"},{"Reference":"depot.other:cockpit","Role":"Reference"},{"Reference":"depot:wispslate/other","Role":"Reference"}]},
+              {"Id":"a","Name":"A",
+               "SourceDirectories":[{"Path":"/work/web","Label":"Web"},{"Path":"/work/app"}],
+               "SharedSourceKey":"depot:depot.example:8443/acme/shared",
+               "PluginFields":{"youtrack.project":"AC, SDK","github.repository":"acme/web, acme/app","example.private":"hidden"},
+               "Resources":[{"Reference":"depot:cockpit","Role":"Memory"},{"Reference":"depot:cockpit/notes.md","Role":"Reference","Label":"Notes"},
+                            {"Reference":"jira:cockpit","Role":"Reference"},{"Reference":"depot.other:cockpit","Role":"Reference"},{"Reference":"depot:wispslate/other","Role":"Reference"},
+                            {"Reference":"depot:acme/private/notes.md","Role":"Memory"},{"Reference":"depot.other:acme/memory","Role":"Memory"}]},
               {"Id":"b","Name":"B","Resources":[{"Reference":"/work/b","Role":"Memory"}]}]}
             """);
         var store = new ProjectStore(path);
@@ -184,10 +193,34 @@ public class PluginBackendHostTests
         registry.Register(_Pane("pane-2", "Echo"));
         var host = _Host(registry, _InlineLauncher(), services => services.AddSingleton<IProjectStore>(store).AddSingleton<IProjectEditor>(catalog));
 
-        Assert.Equal([new PluginProjectInfo("a", "A"), new PluginProjectInfo("b", "B")], await host.GetProjectsAsync());
+        var projects = await ((ICockpitHost)host).GetProjectsAsync();
+        Assert.Collection(projects, project =>
+        {
+            Assert.Equal(("a", "A", "/work/web"), (project.Id, project.Name, project.SourceDirectory));
+            Assert.Equal(
+                [new PluginProjectRepository("/work/web", "Web"), new PluginProjectRepository("/work/app", null)],
+                project.Repositories);
+            Assert.Equal(
+                [new PluginProjectLink("youtrack", "AC"), new PluginProjectLink("youtrack", "SDK"),
+                 new PluginProjectLink("github", "acme/web"), new PluginProjectLink("github", "acme/app"),
+                 new PluginProjectLink("depot", "acme/shared"), new PluginProjectLink("depot", "cockpit"),
+                 new PluginProjectLink("depot", "acme/memory")],
+                project.Links);
+        }, project =>
+        {
+            Assert.Equal(("b", "B"), (project.Id, project.Name));
+            Assert.Null(project.SourceDirectory);
+            Assert.Empty(project.Repositories!);
+            Assert.Empty(project.Links!);
+        });
         Assert.Equal("b", await host.GetSessionProjectIdAsync(PaneId, CancellationToken.None));
         Assert.Null(await host.GetSessionProjectIdAsync("pane-2", CancellationToken.None));
         Assert.Null(await host.GetSessionProjectIdAsync("pane-9", CancellationToken.None));
+        Assert.Equal(["depot:cockpit", "depot:acme/private/notes.md", "depot.other:acme/memory"],
+            (await host.GetMemoryRowsOfProjectAsync("a", CancellationToken.None))!.Select(row => row.Reference));
+        Assert.Equal(await host.GetProjectMemoryRowsAsync(PaneId, CancellationToken.None),
+            await host.GetMemoryRowsOfProjectAsync("b", CancellationToken.None));
+        Assert.Empty((await host.GetMemoryRowsOfProjectAsync("unknown", CancellationToken.None))!);
 
         Func<string, string?> rewrite = value => value.StartsWith("cockpit", StringComparison.Ordinal) ? "wispslate/" + value : null;
 
@@ -200,6 +233,24 @@ public class PluginBackendHostTests
         Assert.True(JsonNode.DeepEquals(JsonNode.Parse(expected), JsonNode.Parse(after)), after);
         Assert.Equal(0, second);
         Assert.Equal(after, await File.ReadAllTextAsync(path));
+
+        // AC-2442: the assistant's brain is read fresh, follows a profile change, and is null without one.
+        var memory = new ProjectMemorySourceRegistry();
+        memory.Register(new ProjectMemorySourceRegistration("depot", "Depot", "Depot memory") { BrainInstruction = id => "Load " + id, LoadRoleAsync = (_, role, _) => Task.FromResult(role == "dev" ? new Cockpit.Plugins.Abstractions.Projects.RoleLoadResult(Cockpit.Plugins.Abstractions.Projects.RoleSourceOutcome.Success, "Be a dev") : new Cockpit.Plugins.Abstractions.Projects.RoleLoadResult(Cockpit.Plugins.Abstractions.Projects.RoleSourceOutcome.NoRoles)), ListBrainsAsync = _ => Task.FromResult(ProjectMemorySourceLocationsResult.Success([new ProjectMemorySourceLocation("zyra@h", "Zyra")])) });
+        var assistant = Substitute.For<IAssistantProfileStore>();
+        var brainHost = _Host(registry, _InlineLauncher(), services => services.AddSingleton(new SessionRoleResolver(memory, assistant)));
+        assistant.LoadAsync(Arg.Any<CancellationToken>()).Returns(new AssistantProfileSlot());
+        Assert.Null(await brainHost.GetAssistantBrainAsync());
+        assistant.LoadAsync(Arg.Any<CancellationToken>()).Returns(new AssistantProfileSlot(new SessionProfile("a", new PluginProviderConfig("echo", "{}")), AssistantRole: "dev"));
+        Assert.Equal(new PluginBrainRef("depot", "zyra@h"), await brainHost.GetAssistantBrainAsync());
+        assistant.LoadAsync(Arg.Any<CancellationToken>()).Returns(new AssistantProfileSlot(new SessionProfile("a", new PluginProviderConfig("echo", "{}")), AssistantRole: "gone"));
+        Assert.Null(await brainHost.GetAssistantBrainAsync());
+        assistant.LoadAsync(Arg.Any<CancellationToken>()).Returns(new AssistantProfileSlot(new SessionProfile("a", new PluginProviderConfig("echo", "{}"))));
+        Assert.Null(await brainHost.GetAssistantBrainAsync());
+        assistant.LoadAsync(Arg.Any<CancellationToken>()).Returns(new AssistantProfileSlot(new SessionProfile("a", new PluginProviderConfig("echo", "{}")) { Assistant = "depot:zyra@h" }));
+        Assert.Equal(new PluginBrainRef("depot", "zyra@h"), await brainHost.GetAssistantBrainAsync());
+        assistant.LoadAsync(Arg.Any<CancellationToken>()).Returns(new AssistantProfileSlot(new SessionProfile("a", new PluginProviderConfig("echo", "{}")) { Assistant = "depot:aura@h" }));
+        Assert.Equal(new PluginBrainRef("depot", "aura@h"), await brainHost.GetAssistantBrainAsync());
     }
 
     private static PluginBackendHost _Host(

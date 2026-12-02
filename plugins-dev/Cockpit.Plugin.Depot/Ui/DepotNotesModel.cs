@@ -12,6 +12,7 @@ internal sealed class DepotNotesModel : IDisposable
     private readonly DepotInboxModel _inbox;
     private readonly Dictionary<string, DepotNotesPage> _pages = new(StringComparer.Ordinal);
     private readonly Lock _pagesLock = new();
+    private DepotNotesPage[] _snapshot = [];
     private readonly IDisposable _subscription;
 
     public DepotNotesModel(ICockpitUiHost host, DepotInboxModel inbox)
@@ -39,13 +40,7 @@ internal sealed class DepotNotesModel : IDisposable
         }
     }
 
-    public IReadOnlyList<DepotNotesPage> Snapshot()
-    {
-        lock (_pagesLock)
-        {
-            return [.. _pages.Values];
-        }
-    }
+    public IReadOnlyList<DepotNotesPage> Snapshot() => Volatile.Read(ref _snapshot);
 
     public DepotNotesPage? PageOf(string connectionId)
     {
@@ -151,6 +146,7 @@ internal sealed class DepotNotesModel : IDisposable
         lock (_pagesLock)
         {
             _pages[page.ConnectionId] = page;
+            Volatile.Write(ref _snapshot, [.. _pages.Values]);
         }
 
         Changed?.Invoke(page);

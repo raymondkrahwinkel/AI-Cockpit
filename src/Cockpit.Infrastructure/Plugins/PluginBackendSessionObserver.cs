@@ -1,9 +1,11 @@
 using Cockpit.Core.Abstractions.Sessions;
+using Cockpit.Core.Assistant;
 using Cockpit.Core.Sessions;
 using Cockpit.Plugins.Abstractions;
 using Cockpit.Plugins.Abstractions.Sessions;
 using Cockpit.Shared;
 using Cockpit.Infrastructure.Mcp;
+using Cockpit.Infrastructure.Sessions;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Cockpit.Infrastructure.Plugins;
@@ -16,6 +18,8 @@ public sealed class PluginBackendSessionObserver : ICockpitSessionObserver
     private readonly ISessionRegistry _registry;
     private readonly SessionMcpMounts? _mounts;
     private readonly ISessionLauncher? _launcher;
+    private readonly IPluginProviderRegistry? _providers;
+    private readonly IUsageThresholdStore? _usageThresholds;
     private readonly Lock _gate = new();
     private Dictionary<string, ISessionHandle> _live = [];
     private readonly Dictionary<ISessionHandle, (Action<string> OnText, Action<SessionToolCall> OnToolCall)> _followed = new(ReferenceEqualityComparer.Instance);
@@ -26,6 +30,8 @@ public sealed class PluginBackendSessionObserver : ICockpitSessionObserver
         _registry = registry;
         _mounts = services?.GetService<SessionMcpMounts>();
         _launcher = services?.GetService<ISessionLauncher>();
+        _providers = services?.GetService<IPluginProviderRegistry>();
+        _usageThresholds = services?.GetService<IUsageThresholdStore>();
         if (services?.GetService<SessionMcpKeyring>() is { } keyring)
             keyring.RunEnded += paneId => SessionClosed?.Invoke(this, paneId);
         _registry.Changed += _OnRegistryChanged;
@@ -52,6 +58,26 @@ public sealed class PluginBackendSessionObserver : ICockpitSessionObserver
 
     // AC-1397: the same panes OpenSessions lists, the assistant included, read from the registry's own snapshot.
     public string? GetWorkingDirectory(string paneId) => _Find(paneId)?.WorkingDirectory;
+
+    public PluginContextGuard? GetContextGuard(string paneId)
+    {
+        if (string.IsNullOrEmpty(paneId) || _Find(paneId) is not { IsTerminal: false } handle)
+        {
+            return null;
+        }
+
+        if (handle.ReadContextGuard() is { } guard)
+        {
+            return PluginSessionReads.DescribeContextGuard(guard);
+        }
+
+        var providerId = handle.ProviderId;
+        var fill = providerId is null ? null : _providers?.Resolve(providerId)?.UsageSignals
+            .FirstOrDefault(signal => signal.Kind is PluginUsageSignalKind.Fill);
+        return PluginSessionReads.DescribeContextGuard(UsageThresholdSettings.ResolveContextGuard(
+            _usageThresholds?.LoadAsync().GetAwaiter().GetResult(), providerId, handle.ActiveProfileLabel, handle.PaneId == AssistantIdentity.PaneId,
+            fill is null ? null : (fill.Key, fill.DefaultThresholdPercent), handle.ContextUsage));
+    }
 
     public Task<PluginTranscriptSlice?> ReadTranscriptAsync(string paneId, int count) =>
         PluginSessionReads.ReadTranscriptAsync(_registry, _launcher, paneId, count);

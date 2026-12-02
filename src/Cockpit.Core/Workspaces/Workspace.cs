@@ -5,6 +5,8 @@ namespace Cockpit.Core.Workspaces;
 // (fixed at creation) — see ticket for full text.
 public sealed record Workspace(string Id, string Name, WorkspaceType Type)
 {
+    public string? ManagerPaneId { get; init; }
+
     // The panes placed in this workspace, in no particular order — `WorkspacePane.Cell` carries the position.
     public IReadOnlyList<WorkspacePane> Panes { get; init; } = [];
 
@@ -29,6 +31,8 @@ public sealed record Workspace(string Id, string Name, WorkspaceType Type)
 
     // AC-1750: what a plugin workspace shows (a file), set when opened with a key; null for a workspace opened without one.
     public string? InstanceKey { get; init; }
+
+    public string? PluginOwnerId { get; init; }
 
     // AC-1750: the preview tab, which the next preview replaces in place until it is pinned.
     public bool IsPreview { get; init; }
@@ -68,7 +72,11 @@ public sealed record Workspace(string Id, string Name, WorkspaceType Type)
 
     // This workspace without the pane identified by `paneId` (a no-op when it holds no such pane).
     public Workspace WithoutPane(string paneId) =>
-        this with { Panes = [.. Panes.Where(pane => pane.Id != paneId)] };
+        this with
+        {
+            Panes = [.. Panes.Where(pane => pane.Id != paneId)],
+            ManagerPaneId = ManagerPaneId == paneId ? null : ManagerPaneId,
+        };
 
     // This workspace with `paneId` moved to `cell` (a no-op when it holds no such pane).
     public Workspace WithPaneMoved(string paneId, GridCell cell) =>

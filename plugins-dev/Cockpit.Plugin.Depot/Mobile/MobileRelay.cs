@@ -2,6 +2,7 @@ using Cockpit.Plugin.Depot.Events;
 using Cockpit.Plugin.Depot.Model;
 using Microsoft.AspNetCore.Http.Connections;
 using Microsoft.AspNetCore.SignalR.Client;
+using Microsoft.Extensions.Logging;
 
 namespace Cockpit.Plugin.Depot.Mobile;
 
@@ -20,7 +21,8 @@ internal sealed class MobileRelay : IAsyncDisposable
         Func<HttpMessageHandler> handler,
         Action<string, string> opened,
         Action<string, string, byte[]> frame,
-        Action<string, string> closed)
+        Action<string, string> closed,
+        ILogger? logger = null)
     {
         _connection = new HubConnectionBuilder()
             .WithUrl(
@@ -35,6 +37,17 @@ internal sealed class MobileRelay : IAsyncDisposable
         _connection.On("opened", opened);
         _connection.On("frame", frame);
         _connection.On<string, string, string>("closed", (streamId, deviceId, _) => closed(streamId, deviceId));
+        // AC-2440: Depot replaces relay connections (token expiry, its lifetime cap); a quiet reconnect drops every phone stream.
+        _connection.Reconnecting += exception =>
+        {
+            logger?.LogInformation("Mobile relay reconnecting for connection {ConnectionId} ({Reason}).", connection.Id, exception?.GetType().Name ?? "no error");
+            return Task.CompletedTask;
+        };
+        _connection.Reconnected += _ =>
+        {
+            logger?.LogInformation("Mobile relay reconnected for connection {ConnectionId}.", connection.Id);
+            return Task.CompletedTask;
+        };
         _connection.Closed += _ =>
         {
             Closed?.Invoke(this);

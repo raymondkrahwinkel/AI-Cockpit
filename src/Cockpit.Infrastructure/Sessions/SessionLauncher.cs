@@ -34,6 +34,14 @@ public sealed class SessionLauncher(
 
     public WorkspaceSettings Workspaces => desks.Workspaces;
 
+    internal Task<WorkspaceSettings> GetWorkspacesAsync() => desks.GetWorkspacesAsync();
+
+    internal Task<Workspace> CreatePluginSessionsWorkspaceAsync(string pluginId, string name) =>
+        desks.CreatePluginSessionsWorkspaceAsync(pluginId, name);
+
+    internal Task<bool> RenamePluginSessionsWorkspaceAsync(string pluginId, string workspaceId, string name) =>
+        desks.RenamePluginSessionsWorkspaceAsync(pluginId, workspaceId, name);
+
     public bool CanCloseWorkspace(string workspaceId) => desks.CanCloseWorkspace(workspaceId);
 
     public bool ProfileHasTtyRoute(SessionProfile profile) => hosting.CanHost(PaneSessionKind.Tty) && TtyRoute.Exists(profile, ttyProviders);

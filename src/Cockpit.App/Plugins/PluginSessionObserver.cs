@@ -95,6 +95,14 @@ internal sealed class PluginSessionObserver : ICockpitSessionObserver, IPluginAc
     public Task<PluginTranscriptSlice?> ReadTranscriptAsync(string paneId, int count) =>
         Registry is not { } registry ? Task.FromResult<PluginTranscriptSlice?>(null) : PluginSessionReads.ReadTranscriptAsync(registry, Launcher, paneId, count);
 
+    public PluginContextGuard? GetContextGuard(string paneId) => UiThreadCall.Run(() =>
+    {
+        var session = _cockpit.AssistantPane is { } assistant && assistant.PaneId == paneId
+            ? assistant
+            : _cockpit.FindSession(paneId) ?? Sessions.FirstOrDefault(candidate => candidate.PaneId == paneId);
+        return session?.ReadContextGuard() is { } guard ? PluginSessionReads.DescribeContextGuard(guard) : null;
+    });
+
     public Task<PluginTranscriptSlice?> ReadTranscriptBeforeAsync(string paneId, int before, int count) =>
         _registry is null ? Task.FromResult<PluginTranscriptSlice?>(null) : PluginSessionReads.ReadTranscriptAsync(_registry, _launcher, paneId, count, before);
 
