@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- AC-2442: A plugin can read which brain the assistant works on (Plugin SDK 3.101.0, Cockpit 0.189.0): the provider and id, read fresh so it follows a profile change, or nothing when there is no brain. No secrets or other assistant settings are shared. It works in the desktop app and on the headless server.
+
 - AC-2401: The window freezes less. Cockpit now writes file permissions only when they are wrong, instead of rewriting them over a whole folder tree on every save. Closing a session, saving settings, refreshing the swarm sidebar and showing a desktop notification no longer do their file and process work on the window's thread.
 
 - AC-2402: Cockpit prepares settings while Avalonia starts and shows the login as soon as it is ready. The startup log includes host, plugin and UI timings and a single timeline through the first login frame.
