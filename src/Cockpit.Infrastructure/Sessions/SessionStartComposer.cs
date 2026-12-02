@@ -3,6 +3,7 @@ using Cockpit.Core.Abstractions.Mcp;
 using Cockpit.Core.Abstractions.Projects;
 using Cockpit.Core.Abstractions.Sessions;
 using Cockpit.Core.Abstractions.Worktrees;
+using Cockpit.Core.Assistant;
 using Cockpit.Core.Configuration;
 using Cockpit.Core.Mcp;
 using Cockpit.Core.Profiles;
@@ -170,12 +171,14 @@ public sealed class SessionStartComposer(
     // AC-544: the standing statusline instruction rides after the profile's own words, never instead of them; AC-490
     // adds the job report for a job's run; AC-1705's base instruction goes ahead of both.
     public static IReadOnlyDictionary<string, string> WithInstructions(
-        IReadOnlyDictionary<string, string>? options, string? systemPrompt, bool isJobRun, string? brainInstruction = null, string? brain = null)
+        IReadOnlyDictionary<string, string>? options, string? systemPrompt, bool isJobRun, string? brainInstruction = null, string? brain = null,
+        string managerPaneId = AssistantIdentity.PaneId)
     {
         var merged = options is null
             ? new Dictionary<string, string>(StringComparer.Ordinal)
             : new Dictionary<string, string>(options, StringComparer.Ordinal);
-        var standing = SessionBaseInstruction.Text + "\n\n" + (isJobRun
+        var manager = $"The workspace manager at startup is {managerPaneId}. Use cockpit-agents list_agents and its managerPaneId to find the current manager before notifying it.";
+        var standing = SessionBaseInstruction.Text + "\n\n" + manager + "\n\n" + (isJobRun
             ? AgentStatusSystemPrompt.Default + "\n\n" + AgentStatusSystemPrompt.JobRun
             : AgentStatusSystemPrompt.Default);
         PutSystemPrompt(merged, string.IsNullOrWhiteSpace(systemPrompt) ? standing : systemPrompt.Trim() + "\n\n" + standing, brainInstruction, brain);

@@ -2,7 +2,6 @@ using Cockpit.Core.Abstractions;
 using Cockpit.Core.Abstractions.Agents;
 using Cockpit.Core.Abstractions.Notifications;
 using Cockpit.Core.Abstractions.Sessions;
-using Cockpit.Core.Assistant;
 using Cockpit.Infrastructure.Agents;
 using Microsoft.Extensions.Logging;
 
@@ -67,10 +66,12 @@ public sealed class SessionMonitor(
 
                 try
                 {
+                    var workspaceId = handle.PlacedWorkspaceId;
+                    var title = handle.Title;
                     SessionWakeState state = await handle.ReadWakeStateAsync().ConfigureAwait(false);
                     bool needsAttention = state.SessionStatus == SessionStatus.NeedsAttention || state.HasPendingConsent
                         || (await handle.ReadPendingPermissionsAsync().ConfigureAwait(false)).Count > 0;
-                    live[handle.PaneId] = new Observation(handle, state.SessionStatus, needsAttention,
+                    live[handle.PaneId] = new Observation(handle, workspaceId, title, handle.AbandonedProcessCount, state.SessionStatus, needsAttention,
                         watcher.CaptureArming(handle.PaneId, SessionWatchEvents.Gone));
                 }
                 catch (Exception exception)
@@ -96,7 +97,7 @@ public sealed class SessionMonitor(
                     active[(paneId, SessionWatchEvents.NeedsAttention)] = session;
                 }
                 if (session.Status is not (SessionStatus.Busy or SessionStatus.WorkingBackground)
-                    && session.Handle.AbandonedProcessCount > 0)
+                    && session.AbandonedProcessCount > 0)
                 {
                     active[(paneId, Abandoned)] = session;
                 }
@@ -111,7 +112,8 @@ public sealed class SessionMonitor(
                 }
             }
 
-            _reported.IntersectWith(active.Keys);
+            _reported.IntersectWith(active.Keys.Where(key => !_lastSeen.TryGetValue(key.PaneId, out var previous)
+                || previous.WorkspaceId == active[key].WorkspaceId));
             var findings = active.Where(entry => !_reported.Contains(entry.Key) && !_IsArmed(entry.Key)).ToList();
             if (findings.Count > 0)
             {
@@ -122,48 +124,19 @@ public sealed class SessionMonitor(
                     _sent.Dequeue();
                 }
 
-                if (_sent.Count >= Math.Max(1, settings.MonitorMessagesPerHour))
+                foreach (var workspace in findings.GroupBy(entry => entry.Value.WorkspaceId))
                 {
-                    _Remember(live, active);
-                    return;
-                }
-
-                var summaries = new List<string>();
-                var transcripts = new List<string>();
-                foreach (var group in findings.GroupBy(entry => entry.Key.PaneId))
-                {
-                    Observation session = group.First().Value;
-                    string signals = string.Join(", ", group.Select(entry => entry.Key.Signal));
-                    IReadOnlyList<string> rows = await _TailAsync(session.Handle).ConfigureAwait(false);
-                    string tail = string.Join("\n", rows.TakeLast(5).Select(row => "> " + _Short(row, 200)));
-                    string abandoned = group.Any(entry => entry.Key.Signal == Abandoned)
-                        ? $"; {session.Handle.AbandonedProcessCount} abandoned processes" : string.Empty;
-                    summaries.Add($"Session '{_Short(session.Handle.Title, 120)}' ({group.Key}) — {signals}{abandoned}; last status: {session.Status}.");
-                    if (tail.Length > 0)
+                    if (_sent.Count >= Math.Max(1, settings.MonitorMessagesPerHour))
                     {
-                        transcripts.Add($"{group.Key}:\n{tail}");
+                        break;
+                    }
+
+                    if (await _ReportAsync(workspace).ConfigureAwait(false))
+                    {
+                        _sent.Enqueue(now);
+                        _reported.UnionWith(workspace.Select(entry => entry.Key));
                     }
                 }
-
-                // Put identities before transcripts so a long tail cannot hide the other affected panes.
-                string body = string.Join("\n", summaries) + "\n\n" + string.Join("\n\n", transcripts)
-                    + "\nNothing has been started about it.";
-                if (body.Length > MaxMessageLength)
-                {
-                    body = body[..(MaxMessageLength - TruncationMarker.Length)] + TruncationMarker;
-                }
-
-                AgentMessageDelivery delivery = inbox.Deliver(SenderPaneId, AssistantIdentity.PaneId, "session", body,
-                    subjectPaneId: summaries.Count == 1 ? findings[0].Key.PaneId : null);
-                if (delivery.Outcome == AgentMessageDeliveryOutcome.RecipientInboxFull)
-                {
-                    _Remember(live, active);
-                    return;
-                }
-
-                _sent.Enqueue(now);
-                _reported.UnionWith(findings.Select(entry => entry.Key));
-                logger.LogInformation("Session monitor delivered {Count} findings to the assistant.", findings.Count);
             }
 
             _Remember(live, active);
@@ -172,6 +145,44 @@ public sealed class SessionMonitor(
         {
             Interlocked.Exchange(ref _looking, 0);
         }
+    }
+
+    private async Task<bool> _ReportAsync(IGrouping<string?, KeyValuePair<(string PaneId, string Signal), Observation>> workspace)
+    {
+        var summaries = new List<string>();
+        var transcripts = new List<string>();
+        foreach (var group in workspace.GroupBy(entry => entry.Key.PaneId))
+        {
+            Observation session = group.First().Value;
+            string signals = string.Join(", ", group.Select(entry => entry.Key.Signal));
+            IReadOnlyList<string> rows = await _TailAsync(session.Handle).ConfigureAwait(false);
+            string tail = string.Join("\n", rows.TakeLast(5).Select(row => "> " + _Short(row, 200)));
+            string abandoned = group.Any(entry => entry.Key.Signal == Abandoned)
+                ? $"; {session.AbandonedProcessCount} abandoned processes" : string.Empty;
+            summaries.Add($"Session '{_Short(session.Title, 120)}' ({group.Key}) — {signals}{abandoned}; last status: {session.Status}.");
+            if (tail.Length > 0 && session.Handle.PlacedWorkspaceId == session.WorkspaceId)
+            {
+                transcripts.Add($"{group.Key}:\n{tail}");
+            }
+        }
+
+        // Put identities before transcripts so a long tail cannot hide the other affected panes.
+        string body = string.Join("\n", summaries) + "\n\n" + string.Join("\n\n", transcripts)
+            + "\nNothing has been started about it.";
+        if (body.Length > MaxMessageLength)
+        {
+            body = body[..(MaxMessageLength - TruncationMarker.Length)] + TruncationMarker;
+        }
+
+        var delivery = AgentMessageInbox.DeliverHostReport(inbox, SenderPaneId, "session", body,
+            workspace.Key, summaries.Count == 1 ? workspace.First().Key.PaneId : null);
+        if (delivery.Outcome == AgentMessageDeliveryOutcome.RecipientInboxFull)
+        {
+            return false;
+        }
+
+        logger.LogInformation("Session monitor queued {Count} findings for the effective manager.", workspace.Count());
+        return true;
     }
 
     private bool _IsArmed((string PaneId, string Signal) finding) => watcher.IsArmed(finding.PaneId,
@@ -229,5 +240,6 @@ public sealed class SessionMonitor(
         _timer = null;
     }
 
-    private sealed record Observation(ISessionHandle Handle, SessionStatus Status, bool NeedsAttention, Func<bool> GoneArmed);
+    private sealed record Observation(ISessionHandle Handle, string? WorkspaceId, string Title, int AbandonedProcessCount,
+        SessionStatus Status, bool NeedsAttention, Func<bool> GoneArmed);
 }

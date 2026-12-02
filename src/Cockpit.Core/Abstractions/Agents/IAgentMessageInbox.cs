@@ -1,4 +1,5 @@
 using Cockpit.Core.Mcp;
+using System.Text.Json.Serialization;
 
 namespace Cockpit.Core.Abstractions.Agents;
 
@@ -19,7 +20,11 @@ public sealed record AgentMessage(
 
     // The pane a report is about when its sender is no pane (the session watcher), so it files under that project.
     string? SubjectPaneId = null,
-    string? WorkspaceId = null);
+    string? WorkspaceId = null)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ForWorkspaceManager { get; init; }
+}
 
 // What became of one `IAgentMessageInbox.Deliver` call.
 public enum AgentMessageDeliveryOutcome

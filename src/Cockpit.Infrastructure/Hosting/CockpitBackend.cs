@@ -317,7 +317,8 @@ public sealed class CockpitBackend
             [
                 .. sessionRegistry.All
                     .Where(session => !string.IsNullOrWhiteSpace(session.WorkingDirectory))
-                    .Select(session => new WatchedCheckout(session.PaneId, session.Title, session.WorkingDirectory ?? string.Empty)),
+                    .Select(session => new WatchedCheckout(session.PaneId, session.Title, session.WorkingDirectory ?? string.Empty,
+                        session.PlacedWorkspaceId)),
             ];
             ciWatcher.Start();
         }

@@ -12,12 +12,20 @@ internal sealed class WorkspaceAgentChannel(ISessionDesks desks, ISessionRegistr
 
     public Task<T> RunAsync<T>(Func<T> action) => desks.RunExclusiveAsync(action);
 
-    public string Manager(string workspaceId)
+    public string Manager(string workspaceId) => _Manager(_FindWorkspace(workspaceId));
+
+    public string[] ManagedWorkspaces(string paneId) => desks.Workspaces.Workspaces
+        .Where(workspace => workspace.Type == WorkspaceType.Sessions && _Manager(workspace) == paneId)
+        .Select(workspace => workspace.Id).ToArray();
+
+    private Workspace? _FindWorkspace(string workspaceId) =>
+        desks.Workspaces.Workspaces.FirstOrDefault(candidate => candidate.Id == workspaceId);
+
+    private string _Manager(Workspace? workspace)
     {
-        var workspace = desks.Workspaces.Workspaces.FirstOrDefault(candidate => candidate.Id == workspaceId);
         return workspace is { ManagerPaneId: { } paneId } && workspace.Type == WorkspaceType.Sessions
             && sessions.Find(paneId) is { IsTerminal: false } manager
-            && manager.PlacedWorkspaceId == workspaceId
+            && manager.PlacedWorkspaceId == workspace.Id
             ? paneId
             : AssistantIdentity.PaneId;
     }
@@ -46,6 +54,12 @@ internal sealed class WorkspaceAgentChannel(ISessionDesks desks, ISessionRegistr
         }
 
         var assistant = AssistantIdentity.PaneId;
+        if (message.ForWorkspaceManager)
+        {
+            return _FindWorkspace(workspaceId) is { } workspace && workspace.Type == WorkspaceType.Sessions
+                && _Manager(workspace) == (reader == Swarm.SwarmAssistantRelay.Outbox ? assistant : reader);
+        }
+
         var manager = Manager(workspaceId);
         var sender = message.FromPaneId;
         if (sender != assistant && sessions.Find(sender) is not null && WorkspaceOf(sender) != workspaceId)

@@ -4,6 +4,7 @@ using Cockpit.Core.Assistant;
 using Cockpit.Core.Mcp;
 using Cockpit.Core.Profiles;
 using Cockpit.Core.Projects;
+using Cockpit.Infrastructure.Agents;
 using Cockpit.Infrastructure.Plugins;
 using Cockpit.Core.Sessions;
 using Cockpit.Infrastructure.Mcp;
@@ -292,6 +293,7 @@ internal sealed partial class AssistantAgentGateway
         CancellationToken cancellationToken, string? pluginId = null, ISessionHandle? ownedSession = null)
     {
         var session = paneId == AssistantIdentity.PaneId ? sessions.Assistant : sessions.Find(paneId);
+        var workspaceId = session?.PlacedWorkspaceId;
         if (pluginId is not null && (session is null || !ReferenceEquals(session, ownedSession)))
         {
             return new(false, null, [], PluginSessionMcpOwnershipError);
@@ -347,7 +349,7 @@ internal sealed partial class AssistantAgentGateway
             var actor = pluginId ?? (byOperator ? "operator" : "assistant");
             var text = $"MCP {(add ? "added" : "removed")}: {name}; project {set?.Context?.Project?.Id ?? "none"}; by {actor}; outside project catalog: [{string.Join(", ", outsideProject)}]";
             logger?.LogInformation("Session {PaneId}: {McpChange}", paneId, text);
-            inbox.Deliver("cockpit", AssistantIdentity.PaneId, "mcp-set-changed", text, subjectPaneId: paneId);
+            AgentMessageInbox.DeliverHostReport(inbox, "cockpit", "mcp-set-changed", text, workspaceId, paneId);
             if (session is not null)
             {
                 try
