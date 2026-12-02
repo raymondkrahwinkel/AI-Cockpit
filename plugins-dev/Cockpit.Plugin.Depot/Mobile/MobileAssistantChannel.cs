@@ -137,6 +137,9 @@ internal sealed partial class MobileAssistantChannel : IDisposable
             case "assistant.send":
                 _ = _SendToAssistantAsync(id, _String(body, "text"), _attachments.Take(_Strings(body, "attachmentIds")));
                 break;
+            case "attachment.get":
+                _ = _SendImageAsync(id, _String(body, "imageId"));
+                break;
             case "assistant.history":
                 _ = _HistoryAsync(id, _Int(body, "limit") ?? HistoryLimit, _String(body, "before"));
                 break;
@@ -192,6 +195,7 @@ internal sealed partial class MobileAssistantChannel : IDisposable
         }
 
         _attachments.Clear();
+        _ClearImages();
         _StopOperatorChannel();
     }
 
@@ -211,6 +215,7 @@ internal sealed partial class MobileAssistantChannel : IDisposable
         }
 
         _attachments.Dispose();
+        _ClearImages();
         _StopOperatorChannel();
         if (_gateway is not null)
         {
@@ -297,11 +302,6 @@ internal sealed partial class MobileAssistantChannel : IDisposable
         else if (string.IsNullOrWhiteSpace(text) && images.Count == 0)
         {
             result = AssistantChannelSendResult.Refused("The message is empty.");
-        }
-        else if (_OpenQuestion() is not null || _gateway.PendingQuestions.Count > 0)
-        {
-            // A chat message or dictated text must never implicitly answer an operator card.
-            result = AssistantChannelSendResult.Refused("Answer the question card first.");
         }
         else
         {
@@ -401,13 +401,6 @@ internal sealed partial class MobileAssistantChannel : IDisposable
                 return;
             }
 
-            // The host clears its waiting question on the operator's next message, wherever it came from; so does this.
-            if (row.Kind == AssistantChannelRowKind.UserText && _question is { } waiting)
-            {
-                answered = waiting.Id;
-                _question = null;
-            }
-
             if (row is { Kind: AssistantChannelRowKind.Question, IsUpdate: true, Questions.Count: 0 }
                 && _question?.Id == (row.CorrelationId ?? row.Id.ToString("n")))
             {
@@ -438,14 +431,6 @@ internal sealed partial class MobileAssistantChannel : IDisposable
         if (row.Kind == AssistantChannelRowKind.Question || answered is not null || asked is not null)
         {
             _SendPending();
-        }
-    }
-
-    private (string Id, string Text)? _OpenQuestion()
-    {
-        lock (_gate)
-        {
-            return _question;
         }
     }
 
@@ -608,8 +593,9 @@ internal sealed partial class MobileAssistantChannel : IDisposable
         });
 
     // A row too big for a frame on its own keeps the start of its text and says it was cut.
-    private static byte[] _Row(AssistantChannelRow row, int budget)
+    private byte[] _Row(AssistantChannelRow row, int budget)
     {
+        var images = _ImageIds(row);
         var text = row.Text;
         var result = row.ResultText;
         var questionJson = row.QuestionJson;
@@ -629,6 +615,7 @@ internal sealed partial class MobileAssistantChannel : IDisposable
                 pendingQuestion = row.IsPendingQuestion,
                 resultText = result,
                 truncated,
+                images,
             });
             if (encoded.Length <= budget)
             {

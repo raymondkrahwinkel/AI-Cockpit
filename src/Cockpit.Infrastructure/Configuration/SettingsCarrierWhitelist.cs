@@ -12,7 +12,7 @@ internal static class SettingsCarrierWhitelist
     [
         "Profiles[].Label", "Profiles[].Purpose", "Profiles[].SystemPrompt", "Profiles[].Assistant",
         "Profiles[].ImageInputMode",
-        "Profiles[].GuardrailMode",
+        "Profiles[].GuardrailMode", "Profiles[].CompactFocus",
         "AssistantProfile.AssistantRole",
         "Profiles[].DefaultKind", "Profiles[].MemoryCapMegabytes", "Profiles[].EnabledMcpServers",
         "Profiles[].Defaults.PermissionMode", "Profiles[].Defaults.Model", "Profiles[].Defaults.Effort",
@@ -43,6 +43,7 @@ internal static class SettingsCarrierWhitelist
         "Terminal.FontFamily", "Terminal.FontSize",
         "Shortcuts.Gestures", "Shortcuts.PluginGestures",
         "Layout.ThemeMode",
+        "Rendering.Backend",
     ];
 
     // Measured on the 2026-09-17 second-machine start: paths bound to one machine, which `Carried` must never reach.
@@ -52,6 +53,7 @@ internal static class SettingsCarrierWhitelist
         "Voice.DuckOtherAudioWhileSpeaking", "Voice.DuckingLevel",
         "PluginTrust",
         "Layout.CompanionStripLayout",
+        "Rendering.GpuDeviceName",
         "HiddenPluginStoreSources",
         "HeavyRuns.MaxParallelRuns", "HeavyRuns.CpuCeilingPercent", "HeavyRuns.MemoryCeilingPercent",
         "Projects[].Id", "Projects[].Name", "Projects[].Description", "Projects[].Category", "Projects[].GitUrl", "Projects[].SharedSourceKey",

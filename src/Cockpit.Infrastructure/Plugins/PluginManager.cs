@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging;
 using Cockpit.Core.Configuration;
 using Cockpit.Core.Plugins;
 using Cockpit.Core.Secrets;
+using Cockpit.Infrastructure.Hosting;
 using Cockpit.Plugins.Abstractions;
 using Cockpit.Plugins.Abstractions.Capabilities;
 using Cockpit.Plugins.Abstractions.Mcp;
@@ -175,20 +176,22 @@ public sealed class PluginManager(
     public void LoadAndConfigure(
         IReadOnlyList<DiscoveredPlugin> discovered,
         IServiceCollection services,
-        Func<DiscoveredPlugin, ICockpitPlugin?> activate)
+        Func<DiscoveredPlugin, ICockpitPlugin?> activate,
+        StartupTimeline? startupTimeline = null)
     {
         lock (_lifecycleLock)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             _activate = activate;
-            _LoadAndConfigure(discovered, services, activate);
+            _LoadAndConfigure(discovered, services, activate, startupTimeline);
         }
     }
 
     private void _LoadAndConfigure(
         IReadOnlyList<DiscoveredPlugin> discovered,
         IServiceCollection services,
-        Func<DiscoveredPlugin, ICockpitPlugin?> activate)
+        Func<DiscoveredPlugin, ICockpitPlugin?> activate,
+        StartupTimeline? startupTimeline)
     {
         // AC-478: safe mode skips the load phase outright, including the breadcrumb below — the point is a
         // host that never instantiates a plugin. `discovered` is still computed by the caller, just not walked.
@@ -216,6 +219,7 @@ public sealed class PluginManager(
                 continue;
             }
 
+            using var phase = startupTimeline?.Measure($"plugin load {candidate.FolderId}", summarize: false);
             ICockpitPlugin? plugin;
             try
             {
@@ -262,7 +266,7 @@ public sealed class PluginManager(
             // Before Initialize, as the DI singleton it replaced was: the first-start sign-in (Depot) names its server then.
             if (plugin is IPluginMcpProvider provider)
             {
-                McpProviders.Register(provider);
+                McpProviders.Register(provider, candidate.FolderId);
             }
 
             _loaded.Add((candidate with { RequiresRestart = _RequiresRestart(candidate) }, plugin));
@@ -441,7 +445,7 @@ public sealed class PluginManager(
             }
             if (plugin is IPluginMcpProvider provider)
             {
-                McpProviders.Register(provider);
+                McpProviders.Register(provider, discovered.FolderId);
                 RuntimeFor(discovered.FolderId).Add(() => McpProviders.Remove(provider));
             }
             plugin.Initialize(host);

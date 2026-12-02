@@ -1,3 +1,4 @@
+using Cockpit.Plugin.Depot.Files;
 using Cockpit.Plugin.Depot.Model;
 using Cockpit.Plugins.Abstractions;
 using Cockpit.Plugins.Abstractions.Mcp;
@@ -23,7 +24,8 @@ internal static partial class DepotMemorySource
     public static IReadOnlyList<(DepotConnectionRegistration Connection, ProjectMemorySourceRegistration Registration)> BuildRegistrationPairs(
         IReadOnlyList<DepotConnectionRegistration> connections,
         ICockpitHost? host = null,
-        HttpClient? httpClient = null)
+        HttpClient? httpClient = null,
+        DepotFileSourceProvider? files = null)
     {
         var schemesSoFar = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var pairs = new List<(DepotConnectionRegistration, ProjectMemorySourceRegistration)>(connections.Count);
@@ -33,7 +35,8 @@ internal static partial class DepotMemorySource
             var connection = connections[index];
             var scheme = index == 0 ? Scheme : _NamespacedScheme(connection, schemesSoFar);
             schemesSoFar.Add(scheme);
-            pairs.Add((connection, _RegistrationFor(connection, scheme, host, httpClient)));
+            var registration = _RegistrationFor(connection, scheme, host, httpClient);
+            pairs.Add((connection, files?.WithMemoryFiles(registration, connection) ?? registration));
         }
 
         return pairs;
@@ -41,8 +44,9 @@ internal static partial class DepotMemorySource
 
     // The registrations alone, in the same order — what `DepotPlugin.Initialize` hands the host at startup.
     public static IReadOnlyList<ProjectMemorySourceRegistration> BuildRegistrations(
-        IReadOnlyList<DepotConnectionRegistration> connections, ICockpitHost? host = null, HttpClient? httpClient = null) =>
-        BuildRegistrationPairs(connections, host, httpClient).Select(pair => pair.Registration).ToList();
+        IReadOnlyList<DepotConnectionRegistration> connections, ICockpitHost? host = null, HttpClient? httpClient = null,
+        DepotFileSourceProvider? files = null) =>
+        BuildRegistrationPairs(connections, host, httpClient, files).Select(pair => pair.Registration).ToList();
 
     // One `ISharedProjectSource` per connection (AC-245), keyed under the same scheme as its memory source,
     // so `Ui.DepotSettingsControl` can sync both registrations by the same key when a connection changes.

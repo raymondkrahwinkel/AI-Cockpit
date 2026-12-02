@@ -41,13 +41,18 @@ public class TtyEnvironmentTests
         var inherited = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
             ["ANTHROPIC_API_KEY"] = "inherited-from-the-shell",
+            ["CLAUDE_CODE_PROMPT_CACHE_TTL"] = "5m",
         };
         var baseEnvironment = TtyEnvironment.BuildBase(inherited);
         Assert.False(baseEnvironment.ContainsKey("ANTHROPIC_API_KEY"), "BuildBase already stripped it");
+        Assert.DoesNotContain("CLAUDE_CODE_PROMPT_CACHE_TTL", baseEnvironment);
 
         var overlay = new Dictionary<string, string?> { ["ANTHROPIC_API_KEY"] = "set-deliberately-by-the-provider" };
+        overlay["CLAUDE_CODE_PROMPT_CACHE_TTL"] = "1h";
         var environment = TtyEnvironment.Compose(baseEnvironment, overlay);
 
         Assert.False(environment.ContainsKey("ANTHROPIC_API_KEY"), "a provider does not get to put back what the host stripped");
+        Assert.Equal("1h", environment["CLAUDE_CODE_PROMPT_CACHE_TTL"]);
+        Assert.Equal(["ANTHROPIC_API_KEY"], TtyEnvironment.RejectedOverlayKeys(overlay));
     }
 }

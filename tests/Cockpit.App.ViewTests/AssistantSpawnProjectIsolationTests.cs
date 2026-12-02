@@ -15,6 +15,7 @@ using Cockpit.Core.Abstractions.Sessions;
 using Cockpit.Core.Abstractions.Terminal;
 using Cockpit.Core.Abstractions.TranscriptDisplay;
 using Cockpit.Core.Abstractions.Voice;
+using Cockpit.Core.Abstractions.Workspaces;
 using Cockpit.Core.Abstractions.Worktrees;
 using Cockpit.Core.Layout;
 using Cockpit.Core.Mcp;
@@ -35,6 +36,9 @@ using Cockpit.Infrastructure.Assistant;
 using Cockpit.Infrastructure.Sessions;
 using NSubstitute;
 using NSubstitute.ExceptionExtensions;
+using Microsoft.Extensions.DependencyInjection;
+using Cockpit.Plugins.Abstractions;
+using Cockpit.Plugins.Abstractions.Sessions;
 
 namespace Cockpit.App.ViewTests;
 
@@ -120,9 +124,20 @@ public class AssistantSpawnProjectIsolationTests
         {
             EnabledMcpServerNames = ["cockpit-coding", "cockpit-orchestrator", "cockpit-terminal"],
         };
-        var managedProject = Project.Create("Managed");
-        var (management, _, changes, _) = Dispatcher.UIThread.Invoke(() => _Gateway(
-            managedProfile, managedProject, _WorktreeManagerThatIsolatesCleanly(), mcpMounts: mounts));
+        var managedProject = Project.Create("Managed") with { Assistant = "Aura" };
+        var services = new ServiceCollection();
+        var brainSources = new ProjectMemorySourceRegistry();
+        brainSources.Register(new("depot", "Depot", "Read it through the Depot MCP.")
+        {
+            BrainMcpServerName = value => value.EndsWith("@depot.acme.example", StringComparison.Ordinal) ? "depot-acme" : null,
+            ListBrainsAsync = _ => Task.FromResult(Cockpit.Plugins.Abstractions.Projects.ProjectMemorySourceLocationsResult.Success([
+                new("acme/zyra@depot.acme.example", "Zyra"),
+                new("acme/aura@depot.acme.example", "Aura"),
+            ])),
+        });
+        var (management, managedCockpit, changes, operatorDeskId) = Dispatcher.UIThread.Invoke(() => _Gateway(
+            managedProfile, managedProject, _WorktreeManagerThatIsolatesCleanly(), mcpMounts: mounts, pluginServices: services,
+            memorySources: brainSources, loadWorkspacesOnDemand: true));
         mounts.Bind("managed", new SessionMcpContext(managedProject, Repository, null, "work", SessionMcpManager.Assistant));
         mounts.Grant("managed", ["cockpit-session"]);
         McpRequestContext.Set("ordinary-agent");
@@ -150,6 +165,132 @@ public class AssistantSpawnProjectIsolationTests
         Assert.False(mounts.IsMounted("managed", "other-project-server"));
         Assert.Contains(changes.Entries, entry => entry.Action == AssistantSpawnAction.McpRemove && entry.Caller == SpawnCaller.Operator && entry.Refusal is null);
         McpRequestContext.Set(null);
+        using var provider = services.BuildServiceProvider();
+        var shared = Substitute.For<ICockpitActions>();
+        ICockpitActions plugin = new PluginScopedActions("owner", "Owner", shared, provider);
+        ICockpitActions other = new PluginScopedActions("other", "Other", shared, provider);
+        Assert.True(plugin.SupportsSessionDesks);
+        Assert.Contains(await plugin.GetSessionDesksAsync(), candidate => candidate.Id == operatorDeskId);
+        var desks = await Task.WhenAll(plugin.CreateSessionDeskAsync(" Release "), plugin.CreateSessionDeskAsync("release"));
+        var desk = desks[0];
+        var deskId = desk.Id;
+        await Dispatcher.UIThread.InvokeAsync(() => managedCockpit.Workspaces.InitializeAsync());
+        Assert.Equal(deskId, desks[1].Id);
+        Assert.Equal(operatorDeskId, Dispatcher.UIThread.Invoke(() => managedCockpit.Workspaces.Active?.Id));
+        Assert.NotEqual(operatorDeskId, deskId);
+        Assert.NotEqual(deskId, (await other.CreateSessionDeskAsync("Release")).Id);
+        Assert.False(await plugin.RenameSessionDeskAsync(operatorDeskId, "Taken over"));
+        Assert.False(await other.RenameSessionDeskAsync(deskId, "Taken over"));
+        Assert.True(await plugin.RenameSessionDeskAsync(deskId, "Managed release"));
+        Assert.Equal(deskId, (await plugin.CreateSessionDeskAsync("managed release")).Id);
+        Assert.Equal("Managed release", Assert.Single(await other.GetSessionDesksAsync(), candidate => candidate.Id == deskId).Name);
+        var request = new PluginSessionStartRequest("work", ProjectId: managedProject.Id, DeskId: deskId, McpServers: ["project-server", "owner-endpoint"]);
+        Assert.Contains("outside", (await plugin.StartSessionAsync(request with { McpServers = ["other-endpoint"] })).Error);
+        Assert.Contains("outside", (await plugin.StartSessionAsync(request with { McpServers = ["other-project-server"] })).Error);
+        var paneId = Assert.IsType<string>((await plugin.StartSessionAsync(request)).PaneId);
+        Assert.Equal(deskId, Dispatcher.UIThread.Invoke(() => managedCockpit.Sessions.Single(session => session.PaneId == paneId).WorkspaceId));
+        mounts.Bind(paneId, new SessionMcpContext(managedProject, Repository, null, "work"));
+        mounts.Grant(paneId, ["project-server"]);
+        Assert.False((await other.AddSessionMcpServerAsync(paneId, "owner-endpoint")).Ok);
+        Assert.False((await other.GetSessionMcpSetAsync(paneId)).Ok);
+        Assert.Contains("outside", (await plugin.AddSessionMcpServerAsync(paneId, "other-project-server")).Error);
+        var checks = await plugin.CheckSessionMcpServersAsync("work", managedProject.Id, ["owner-endpoint", "other-project-server"]);
+        Assert.Equal(new[] { true, false }, checks.Select(check => check.Ok));
+        var added = await plugin.AddSessionMcpServerAsync(paneId, "owner-endpoint");
+        Assert.True(added.Ok, added.Error);
+        Assert.Contains((await plugin.GetSessionMcpSetAsync(paneId)).Servers, server => server.Name == "owner-endpoint");
+        Assert.False(await other.CloseSessionAsync(paneId));
+        Assert.True(await plugin.CloseSessionAsync(paneId));
+
+        // AC-2394: a plugin's brain is the session's whole brain only as a registered source serves it and no other
+        // brain stands; its server is then allowed, without it or for any other brain the server stays outside.
+        var projectless = new PluginSessionStartRequest("work", DeskId: deskId, McpServers: ["depot-acme"]);
+        Assert.Contains("outside", (await plugin.StartSessionAsync(projectless)).Error);
+        Assert.Contains("not served", (await plugin.StartSessionAsync(projectless with { Brain = "acme/zyra@depot.unknown.example" })).Error);
+        Assert.Contains("differs", (await plugin.StartSessionAsync(request with { Brain = "acme/zyra@depot.acme.example" })).Error);
+        var brainStart = await plugin.StartSessionAsync(projectless with { Brain = "acme/zyra@depot.acme.example" });
+        Assert.True(brainStart.Ok, brainStart.Error);
+        Assert.Equal("depot:acme/zyra@depot.acme.example", Dispatcher.UIThread.Invoke(() =>
+            managedCockpit.Sessions.Single(session => session.PaneId == brainStart.PaneId).LaunchResult)?.Profile.Assistant);
+        Assert.True(await plugin.CloseSessionAsync(Assert.IsType<string>(brainStart.PaneId)));
+        await Dispatcher.UIThread.InvokeAsync(() => managedCockpit.Workspaces.CloseConfirmedAsync(deskId));
+        Assert.DoesNotContain(await plugin.GetSessionDesksAsync(), candidate => candidate.Id == deskId);
+        Assert.False(await plugin.RenameSessionDeskAsync(deskId, "Removed"));
+        Assert.False((await plugin.StartSessionAsync(request)).Ok);
+        Assert.NotEqual(deskId, (await plugin.CreateSessionDeskAsync("Managed release")).Id);
+
+        // AC-2439: a project the session is only told about brings its block and its memory server, nothing else.
+        var toldProject = managedProject with
+        {
+            Assistant = "Zyra", BehaviorPrompt = "Keep the log.", SourceDirectories = [new(Repository)], IsolateInWorktreeByDefault = true,
+        };
+        var toldServices = new ServiceCollection();
+        var (_, toldCockpit, _, toldDeskId) = Dispatcher.UIThread.Invoke(() => _Gateway(managedProfile, toldProject,
+            _WorktreeManagerThatIsolatesCleanly(), pluginServices: toldServices));
+        using var toldProvider = toldServices.BuildServiceProvider();
+        var toldPlugin = new PluginScopedActions("owner", "Owner", shared, toldProvider);
+        var told = new PluginSessionStartRequest("work", WorkingDirectory: Repository, DeskId: toldDeskId) { InformationProjectId = toldProject.Id };
+        Assert.Contains("Available projects", (await toldPlugin.StartSessionAsync(told with { InformationProjectId = "does-not-exist" })).Error);
+        Assert.Contains("not both", (await toldPlugin.StartSessionAsync(told with { ProjectId = toldProject.Id })).Error);
+        foreach (var explicitList in new string[]?[] { null, [] })
+        {
+            var toldStart = await toldPlugin.StartSessionAsync(told with { McpServers = explicitList });
+            Assert.True(toldStart.Ok, toldStart.Error);
+            var toldLaunch = Dispatcher.UIThread.Invoke(() =>
+                toldCockpit.Sessions.Single(session => session.PaneId == toldStart.PaneId).LaunchResult)!;
+            Assert.Contains("Keep the log.", toldLaunch.SystemPrompt);
+            Assert.DoesNotContain("This session runs as Zyra", toldLaunch.SystemPrompt);
+            Assert.Null(toldLaunch.ProjectId);
+            Assert.Null(toldLaunch.Profile.Assistant);
+            Assert.False(toldLaunch.IsolateInWorktree);
+            Assert.Contains("depot-acme", toldLaunch.Profile.EnabledMcpServerNames!);
+            if (explicitList is not null)
+            {
+                Assert.Equal(["depot-acme"], toldLaunch.EnabledMcpServerNames!);
+            }
+        }
+
+        var fromProjectDirectory = told with { InformationProjectId = null };
+        var inheritedStart = await toldPlugin.StartSessionAsync(fromProjectDirectory);
+        Assert.True(inheritedStart.Ok, inheritedStart.Error);
+        var inherited = Assert.IsType<NewSessionResult>(Dispatcher.UIThread.Invoke(() =>
+            toldCockpit.Sessions.Single(session => session.PaneId == inheritedStart.PaneId).LaunchResult));
+        Assert.Equal(toldProject.Id, inherited.ProjectId);
+        Assert.Contains("Keep the log.", inherited.SystemPrompt);
+        Assert.True(inherited.IsolateInWorktree);
+
+        var optedOutStart = await toldPlugin.StartSessionAsync(fromProjectDirectory with { DeriveProject = false });
+        Assert.True(optedOutStart.Ok, optedOutStart.Error);
+        var optedOut = Assert.IsType<NewSessionResult>(Dispatcher.UIThread.Invoke(() =>
+            toldCockpit.Sessions.Single(session => session.PaneId == optedOutStart.PaneId).LaunchResult));
+        Assert.Null(optedOut.ProjectId);
+        Assert.DoesNotContain("Keep the log.", optedOut.SystemPrompt ?? string.Empty);
+        Assert.False(optedOut.IsolateInWorktree);
+        Assert.Equal(Repository, optedOut.WorkingDirectory);
+
+        var namedProject = managedProject with { Assistant = "Zyra" };
+        var namedServices = new ServiceCollection();
+        var (_, namedCockpit, _, namedDeskId) = Dispatcher.UIThread.Invoke(() => _Gateway(managedProfile, namedProject,
+            _WorktreeManagerThatIsolatesCleanly(), pluginServices: namedServices, memorySources: brainSources));
+        using var namedProvider = namedServices.BuildServiceProvider();
+        var namedPlugin = new PluginScopedActions("owner", "Owner", shared, namedProvider);
+        var matching = projectless with { ProjectId = namedProject.Id, DeskId = namedDeskId, Brain = "acme/zyra@depot.acme.example" };
+        var namedStart = await namedPlugin.StartSessionAsync(matching);
+        Assert.True(namedStart.Ok, namedStart.Error);
+        var namedLaunch = Assert.IsType<NewSessionResult>(Dispatcher.UIThread.Invoke(() => namedCockpit.Sessions.Single().LaunchResult));
+        Assert.Equal("depot:acme/zyra@depot.acme.example", namedLaunch.Profile.Assistant);
+        Assert.DoesNotContain("This session runs as Zyra", namedLaunch.SystemPrompt ?? string.Empty);
+        var namedCheck = Assert.Single(await namedPlugin.CheckSessionMcpServersAsync("work", namedProject.Id, ["depot-acme"], "Zyra"));
+        Assert.True(namedCheck.Ok, namedCheck.Error);
+
+        // AC-2394 (Raymond, 27-11): a profile without a preselection allows every offered server, internal ones still not.
+        var openServices = new ServiceCollection();
+        Dispatcher.UIThread.Invoke(() => _Gateway(managedProfile with { EnabledMcpServerNames = [] }, managedProject,
+            _WorktreeManagerThatIsolatesCleanly(), pluginServices: openServices));
+        using var openProvider = openServices.BuildServiceProvider();
+        var open = await new PluginScopedActions("owner", "Owner", shared, openProvider)
+            .CheckSessionMcpServersAsync("work", null, ["cockpit-orchestrator", "cockpit-elevated"]);
+        Assert.Equal(new[] { true, false }, open.Select(check => check.Ok));
     }
 
     [Fact]
@@ -292,11 +433,14 @@ public class AssistantSpawnProjectIsolationTests
         LiveSessionRegistry? liveSessions = null,
         SessionRegistry? sessionRegistry = null,
         Action<CockpitViewModel>? whileComposing = null,
-        SessionMcpMounts? mcpMounts = null)
+        SessionMcpMounts? mcpMounts = null, IServiceCollection? pluginServices = null, IProjectMemorySourceRegistry? memorySources = null,
+        bool loadWorkspacesOnDemand = false)
     {
         var sessions = sessionRegistry ?? new SessionRegistry();
         var desk = Workspace.Create("Release", WorkspaceType.Sessions);
         var settings = new WorkspaceSettings { Workspaces = [desk], ActiveWorkspaceId = desk.Id };
+        var workspaceStore = loadWorkspacesOnDemand ? Substitute.For<IWorkspaceSettingsStore>() : null;
+        workspaceStore?.LoadAsync(Arg.Any<CancellationToken>()).Returns(settings);
 
         var projectStore = Substitute.For<IProjectStore>();
         projectStore.LoadAsync(Arg.Any<CancellationToken>()).Returns(new ProjectSettings { Projects = [project] });
@@ -316,10 +460,13 @@ public class AssistantSpawnProjectIsolationTests
                 new() { Name = "cockpit-session", AlwaysMounted = true },
                 new() { Name = "cockpit-elevated", Internal = true },
                 new() { Name = "cockpit-assistant", Internal = true },
+                new() { Name = "owner-endpoint", CockpitHosted = true, Internal = true, ContributingPluginId = "owner" },
+                new() { Name = "other-endpoint", CockpitHosted = true, Internal = true, ContributingPluginId = "other" },
                 new() { Name = "off-server", Enabled = false },
                 new() { Name = "oauth", Auth = McpServerAuth.OAuth },
                 new() { Name = "cockpit-orchestrator" },
                 new() { Name = "cockpit-terminal" },
+                new() { Name = "depot-acme" },
                 .. call.ArgAt<string?>(0) == project.Id ? new McpServerConfig[] { new() { Name = "project-server", ProjectLinked = true } } : [],
             ]);
         });
@@ -327,8 +474,11 @@ public class AssistantSpawnProjectIsolationTests
             new() { Name = "other-project-server", ProjectLinked = true },
             new() { Name = "project-server", ProjectLinked = true },
         ]));
-        var quickStart = new ProjectQuickStart(profileStore, new SessionStartComposer(
-            projectStore, mcpCatalog, Substitute.For<ITtySessionProviderResolver>(), new ProjectMemorySourceRegistry(), worktreeManager));
+        mcpCatalog.GetMemoryServerNamesAsync(project.Id, Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult<IReadOnlyList<string>>(["depot-acme"]));
+        var composer = new SessionStartComposer(
+            projectStore, mcpCatalog, Substitute.For<ITtySessionProviderResolver>(), new ProjectMemorySourceRegistry(), worktreeManager);
+        var quickStart = new ProjectQuickStart(profileStore, composer);
 
         var notificationSettingsStore = Substitute.For<INotificationSettingsStore>();
         notificationSettingsStore.LoadAsync().Returns(new NotificationSettings());
@@ -356,18 +506,22 @@ public class AssistantSpawnProjectIsolationTests
             layoutSettingsStore,
             voiceSettingsStore,
             terminalSettingsStore,
+            workspaceSettingsStore: workspaceStore,
             sessionProfileStore: profileStore,
             worktreeManager: worktreeManager,
             projects: projects,
             projectQuickStart: quickStart,
             liveSessions: liveSessions,
             sessionRegistry: sessions);
-        cockpit.Workspaces.Settings = settings;
+        if (workspaceStore is null)
+        {
+            cockpit.Workspaces.Settings = settings;
+        }
         composingFor = cockpit;
 
         var trail = new RecordingSpawnTrail();
-        return (
-            AssistantAgentGatewayGraph.Over(
+        var launcher = DesktopLauncher.Over(cockpit, sessions, worktreeManager, mcpCatalog);
+        var gateway = AssistantAgentGatewayGraph.Over(
                 cockpit,
                 sessions,
                 profileStore,
@@ -380,10 +534,9 @@ public class AssistantSpawnProjectIsolationTests
                 Substitute.For<IAssistantSessionHost>(),
                 worktreeManager,
                 mcpServerCatalog: mcpCatalog,
-                mcpMounts: mcpMounts),
-            cockpit,
-            trail,
-            desk.Id);
+                mcpMounts: mcpMounts, launcher: launcher, memorySources: memorySources, sessionStartComposer: composer);
+        pluginServices?.AddSingleton<ISessionLauncher>(launcher).AddSingleton<IAssistantAgentGateway>(gateway);
+        return (gateway, cockpit, trail, desk.Id);
     }
 
     private sealed class RecordingSpawnTrail : IAssistantSpawnAuditLog

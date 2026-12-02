@@ -20,6 +20,7 @@ using Cockpit.Plugins.Abstractions;
 using Cockpit.Plugins.Abstractions.Channels;
 using Cockpit.Plugins.Abstractions.Sessions;
 using NSubstitute;
+using SkiaSharp;
 
 namespace Cockpit.Plugin.Depot.Tests.Mobile;
 
@@ -384,6 +385,7 @@ public class MobileProtocolVectorTests
             Assert.Empty(LatestPending().EnumerateArray());
             gateway.PendingQuestions.Returns([question]);
             gateway.RowChanged += Raise.Event<EventHandler<AssistantChannelRow>>(gateway, question);
+            // AC-2381: an open card never locks the composer; free text is a normal message.
             Say(first, "stream-1", "1");
         }
 
@@ -391,6 +393,7 @@ public class MobileProtocolVectorTests
         {
             "assistantWrongKey" or "assistantBeforeReady" => 0,
             "assistantImages" => 4,
+            "assistantOpenQuestion" => 2,
             _ => 1,
         };
         await gateway.Received(expected).SendAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<IReadOnlyList<byte[]>>(), Arg.Any<CancellationToken>());
@@ -483,6 +486,35 @@ public class MobileProtocolVectorTests
         var sent = Assert.Single(replies, reply => reply.Type == "assistant.sent").Body;
         Assert.True(sent.GetProperty("ok").GetBoolean());
         Assert.Equal("an attachment was missing, incomplete or refused", sent.GetProperty("imagesRefused").GetString());
+
+        // AC-2445 (PROTOCOL.md § 12a): a row names its images, and the phone gets each as a display copy on request.
+        using var bitmap = new SKBitmap(1600, 900);
+        bitmap.Erase(SKColors.SteelBlue);
+        using var screenshot = SKImage.FromBitmap(bitmap);
+        using var png = screenshot.Encode(SKEncodedImageFormat.Png, 100);
+        var row = new AssistantChannelRow
+        {
+            Id = Guid.NewGuid(), Kind = AssistantChannelRowKind.UserText, Text = "kijk", Timestamp = DateTimeOffset.UtcNow,
+            Images = [new AssistantChannelAttachment("image-1", png.ToArray(), true)],
+        };
+        gateway.ReadRowsAsync(Arg.Any<int>(), Arg.Any<string?>(), Arg.Any<CancellationToken>()).Returns(new AssistantChannelHistoryPage([row], null));
+        send(Message("assistant.history", new { limit = 1 }));
+        var history = Assert.Single(Replies(), reply => reply.Type == "assistant.history").Body;
+        var imageId = Assert.Single(Assert.Single(history.GetProperty("rows").EnumerateArray()).GetProperty("images").EnumerateArray()).GetString();
+        send(Message("attachment.get", new { imageId = "gone" }));
+        send(Message("attachment.get", new { imageId }));
+        List<JsonElement> frames = [];
+        for (var wait = 0; wait < 200 && !frames.Any(frame => frame.TryGetProperty("seq", out var seq) && seq.GetInt32() == frame.GetProperty("total").GetInt32() - 1); wait++)
+        {
+            await Task.Delay(25);
+            frames.AddRange(Replies().Where(reply => reply.Type == "attachment.image").Select(reply => reply.Body));
+        }
+
+        Assert.Equal("Image unavailable", Assert.Single(frames, frame => frame.GetProperty("imageId").GetString() == "gone").GetProperty("error").GetString());
+        var copy = frames.Where(frame => frame.GetProperty("imageId").GetString() == imageId)
+            .SelectMany(frame => frame.GetProperty("data").GetBytesFromBase64()).ToArray();
+        using var shown = SKBitmap.Decode(copy);
+        Assert.Equal((1280, 720), (shown.Width, shown.Height));
 
         await _ImageCapabilityChangesAsync();
     }

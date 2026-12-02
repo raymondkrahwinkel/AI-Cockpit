@@ -692,7 +692,31 @@
     <!-- 3.92.0 (AC-2312): LiveFileSnapshot.PersistedVersion (init-property, null by default); a plugin that sets it requires host 0.180.0, contract stays 3. -->
     <!-- 3.93.0 (AC-2301): ICockpitSessionObserver.ReadTranscriptBeforeAsync (default null); requires host 0.180.1, contract stays 3. -->
     <!-- 3.95.0 (AC-2336): ICockpitHost.AddVaultProvider and the Vault namespace (default: a context that is never available); no plugin calls it yet, contract stays 3. -->
-    <Version>3.96.0</Version>
+    <!-- 3.97.0 (AC-2361): optional vault writes, native-item revisions and guarded updates; requires host 0.184.0, contract stays 3. -->
+    <!-- 3.98.0: plugin-owned session start, close and MCP management on ICockpitActions; requires host 0.185.0, contract stays 3. -->
+    <!-- 3.99.0: profile model catalog with per-model efforts; requires host 0.186.0, contract stays 3. -->
+    <!-- 3.100.0 (AC-2394): PluginSessionStartRequest.Brain and CheckSessionMcpServersAsync with a brain; requires host 0.188.0, contract stays 3. -->
+    <!-- 3.101.0 (AC-2405): PluginTokenUsage.CacheReported and disjoint input counts; requires host 0.189.0, contract stays 3. -->
+    <!-- 3.102.0 (AC-2409): CacheCountedPromptTokens on CockpitUsageDelta and CockpitTimelineDay; a plugin that reads it requires host 0.189.0, contract stays 3. -->
+    <!-- 3.103.0 (AC-2414): PluginSessionStatus.ContextTokens; requires host 0.189.0, contract stays 3. -->
+    <!-- 3.104.0 (AC-2407): PluginTokenUsage cache creation by lifetime; requires host 0.189.0, contract stays 3. -->
+    <!-- 3.105.0 (AC-2420): IPluginSessionDriver.CompactContextAsync with a focus (default: the plain compaction); an older host keeps calling the old overload, contract stays 3. -->
+    <!-- 3.106.0 (AC-2413): PluginTokenUsage.CacheRequestStartedAt; requires host 0.189.0, contract stays 3. -->
+    <!-- 3.107.0 (AC-2436): ICockpitSessionObserver.GetContextGuard reads the host's context limits and measurements; contract stays 3. -->
+    <!-- 3.108.0 (AC-2400): classified vault failures and direct vault references; requires host 0.190.0. -->
+    <!-- 3.109.0 (AC-2391): async credential members on IVaultProviderContext (the sync ones are obsolete) and DescribeReferenceAsync; requires host 0.190.0, contract stays 3. -->
+    <!-- 3.110.0 (AC-2431): optional session desk actions on ICockpitActions, available from host 0.191.0. -->
+    <!-- 3.110.0 (AC-2435): IMcpServerInstructions requires host 0.191.0, contract stays 3. -->
+    <!-- 3.110.0 (AC-2430): PluginSessionStartRequest.ProviderPlugins; requires host 0.191.0, contract stays 3. -->
+    <!-- 3.110.0 (AC-2434): optional project memory file reads and writes; requires host 0.191.0, contract stays 3. -->
+    <!-- 3.111.0 (AC-2437): optional profile quota and project detail reads; requires host 0.191.0, contract stays 3. -->
+    <!-- 3.112.0 (AC-2439): PluginSessionStartRequest.InformationProjectId and memory rows by project id; requires host 0.191.0, contract stays 3. -->
+    <!-- 3.113.0 (AC-2444): IPluginStorage.SetAsync completes once the value is saved; requires host 0.192.0, contract stays 3. -->
+    <!-- 3.114.0 (AC-2459): PluginSessionStartRequest.DeriveProject lets plugins skip working-directory project inference. -->
+    <!-- 3.115.0 (AC-2442): ICockpitHost.GetAssistantBrainAsync and PluginBrainRef (default null); requires host 0.193.0, contract stays 3. -->
+    <Version>3.115.0</Version>
+    <!-- 3.116.0 (AC-2445): AssistantChannelRow.Images; requires host 0.194.0, contract stays 3. -->
+    <Version>3.116.0</Version>
     <AssemblyVersion>1.17.0.0</AssemblyVersion>
     <PackageId>Cockpit.Plugins.Abstractions</PackageId>
     <Title>Cockpit Plugin SDK</Title>

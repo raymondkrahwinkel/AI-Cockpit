@@ -11,7 +11,9 @@ public sealed class OnePasswordPlugin : ICockpitPlugin
 {
     private readonly List<IDisposable> _registrations = [];
     private OnePasswordProvider? _provider;
+    private OnePasswordCli? _cli;
     private EventHandler? _availability;
+    private Action? _statusChanged;
 
     public PluginMetadata Metadata { get; } = new(
         Id: "onepassword",
@@ -27,7 +29,8 @@ public sealed class OnePasswordPlugin : ICockpitPlugin
     {
         host.AddManagedCli(OnePasswordManagedCli.Descriptor);
         var cli = new OnePasswordCli(host);
-        var provider = new OnePasswordProvider(cli);
+        _cli = cli;
+        var provider = new OnePasswordProvider(cli, () => host.Storage.Get<bool>("allowAgentWrites"));
         provider.Bind(host.AddVaultProvider(provider));
         _provider = provider;
 
@@ -48,11 +51,12 @@ public sealed class OnePasswordPlugin : ICockpitPlugin
 
         _registrations.Add(host.Channel.Handle(OnePasswordChannel.Status, async (_, ct) => _Reply(await provider.StatusAsync(ct).ConfigureAwait(false))));
         _registrations.Add(host.Channel.Handle(OnePasswordChannel.Test, async (payload, ct) => _Reply(await provider.TestAsync(_Token(payload), ct).ConfigureAwait(false))));
+        _registrations.Add(host.Channel.Handle(OnePasswordChannel.Retest, async (_, ct) => _Reply(await provider.RetestAsync(ct).ConfigureAwait(false))));
         _registrations.Add(host.Channel.Handle(OnePasswordChannel.Connect, async (payload, ct) => _Reply(await provider.ConnectAsync(_Token(payload), ct).ConfigureAwait(false))));
-        _registrations.Add(host.Channel.Handle(OnePasswordChannel.Disconnect, (_, _) =>
+        _registrations.Add(host.Channel.Handle(OnePasswordChannel.Disconnect, async (_, ct) =>
         {
-            provider.Disconnect();
-            return Task.FromResult(_Reply(true));
+            await provider.DisconnectAsync(ct).ConfigureAwait(false);
+            return _Reply(true);
         }));
         _registrations.Add(host.Channel.Handle(OnePasswordChannel.OpenSecurity, (_, _) =>
         {
@@ -62,6 +66,9 @@ public sealed class OnePasswordPlugin : ICockpitPlugin
 
         _availability = (_, _) => host.Channel.Publish(OnePasswordChannel.AvailabilityChanged, _Reply(provider.Availability.ToString()));
         provider.AvailabilityChanged += _availability;
+        // Only a signal: the CLI raises it under its request gate, so the page reads the status itself (AC-2391).
+        _statusChanged = () => host.Channel.Publish(OnePasswordChannel.StatusChanged, _Reply(true));
+        cli.StatusChanged += _statusChanged;
     }
 
     public void Dispose()
@@ -69,6 +76,11 @@ public sealed class OnePasswordPlugin : ICockpitPlugin
         if (_provider is { } provider && _availability is { } handler)
         {
             provider.AvailabilityChanged -= handler;
+        }
+
+        if (_cli is { } cli && _statusChanged is { } statusChanged)
+        {
+            cli.StatusChanged -= statusChanged;
         }
 
         foreach (var registration in _registrations)

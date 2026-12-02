@@ -154,6 +154,7 @@ internal sealed partial class SessionMcpGatewayHost : IHostedService, IAsyncDisp
                                 {
                                     exposeRefresh?.Invoke();
                                 }
+                                return collection.PrimitiveNames;
                             }, token))
                             : proxy;
                     }).ToArray();

@@ -10,7 +10,6 @@ namespace Cockpit.Core.Sessions;
 
 // The optional members below are init-only properties on purpose: one JSON object per line, so a member added
 // later reads as its default out of an older build's log and an older build ignores one it does not know.
-// `Images` (decision point 12) lands here when that is answered.
 public sealed record TranscriptSnapshotEntry(
     string Id,
     string Kind,
@@ -24,6 +23,11 @@ public sealed record TranscriptSnapshotEntry(
 {
     [TranscriptViewOnly]
     public IReadOnlyList<ReplyAttachment>? ReplyAttachments { get; init; }
+
+    // AC-2445: the images the operator sent with a UserText row, for a channel that shows them (the phone). Live only,
+    // like the row's own chip (AC-778): the log stays without image bytes, so a restored row has none.
+    [TranscriptViewOnly]
+    public IReadOnlyList<ImageAttachment>? Images { get; init; }
 
     // AC-146's nested sub-agent events, each a full entry that can itself nest. Without these a restored
     // Task/Agent row is an empty chip.

@@ -1,6 +1,6 @@
 # AI-Cockpit
 
-On desktop, Options › 1Password installs the official `op` CLI (2.18.0 or later) into Cockpit's managed CLI directory.
+On desktop, Options › 1Password installs the official `op` CLI (2.23.0 or later) into Cockpit's managed CLI directory.
 The plugin verifies 1Password's detached PGP signature against its pinned signing key, plus Windows
 Authenticode and publisher identity, before the shared installer makes the executable available.
 The existing managed CLI updater keeps it current; Options shows the version, update controls and a retry
@@ -174,6 +174,10 @@ File-source plugins can register `IFileSourceProvider` through `ICockpitHost.Add
 (host 0.136.0, Abstractions 3.45.0). The host handles snapshot reads and conditional writes on the
 plugin's existing channel, including remote server relays. The initial channel limits file content to
 1 MiB. See the [file source contract](docs/plugins/FILE-SOURCES.md) for ownership and conflict semantics.
+
+From host 0.191.0, plugins can create Sessions desks and rename their own desks by id. The host
+stores the optional `Workspaces.Workspaces[].PluginOwnerId` field in `cockpit.json` so ownership
+survives restarts. The field is local host state. See [session desks](docs/plugins/API-REFERENCE.md#session-desks).
 
 Host 0.137.0 (Abstractions 3.45.0 / UI 3.17.0) adds host-owned Markdown file workspaces.
 In Depot files, Open views a Markdown document, Edit enables changes, and New Markdown file opens a
@@ -384,8 +388,13 @@ If the gateway cannot start or its launch configuration cannot be prepared, the 
 failure and Cockpit logs the cause. There is no direct-server fallback.
 Live refresh and MCP-set restore use the gateway. The gateway's `call_tool`
 uses the provider's canonical-name authorization and the session ceiling; calls needing permission
-are refused and exposed by name for the next turn. Providers can implement `IPluginMcpToolAuthorization`
-to authorize fallback calls without a prompt. Unknown provider policies refuse fallback execution.
+are refused and exposed at once under their `mcp__cockpit__` name for a direct call. Providers can implement
+`IPluginMcpToolAuthorization` to authorize fallback calls without a prompt; Codex does so only in SDK sessions
+whose thread runs `never` with `danger-full-access` or an external sandbox. Codex TTY sessions call the tool
+directly, as Codex clients see it: `-` in the name reads `_`. When tools then read alike, the refusal gives
+no call name and asks to find the tool by name. Their own name stays as it is, so per-tool rules in the Codex
+config keep matching.
+Unknown provider policies refuse fallback execution.
 Stdio servers also run behind the gateway, with a separate process per session and the
 session's working directory, profile variables and scratch directory. Host-controlled credentials are
 removed. Windows uses a kill-on-close Job Object; Linux uses util-linux `setpriv` and `setsid`
@@ -450,6 +459,18 @@ Create a session via **+ New session**: pick a profile, permission mode, model a
 **`cockpit.json`** — `%APPDATA%\Cockpit\cockpit.json` on Windows, `~/.config/Cockpit/cockpit.json` on Linux and
 macOS. Profiles, layout, voice, shortcuts, always-allow rules, the MCP registry and plugin state all live in that
 one file, alongside `plugins/`, `logs/` and the previous version of the config (`cockpit.json.bak`).
+
+Op Windows staat **Voorkeur-GPU** onder Options › Algemeen. De standaard **Automatisch** geeft
+voorrang aan een discrete GPU. De keuzelijst toont de gedetecteerde GPU’s op naam. Sla de keuze op
+en herstart Cockpit. `Rendering.GpuDeviceName` in `cockpit.json` bevat de gekozen apparaatnaam
+of een lege waarde voor **Automatisch**. Als de gekozen GPU ontbreekt, toont Options de terugval
+naar Automatisch. De voorkeur is machinegebonden en blijft buiten de settings carrier.
+
+De voorkeur geldt voor het Avalonia-venster, Chromium dat Cockpit voor agents start en Chromium
+dat rechtstreeks als Verify-commando is ingesteld. Op Windows krijgen Verify-scripts
+`COCKPIT_CHROMIUM_GPU_ARGS` mee als spatiegescheiden argumenten voor eigen Chromium-starts.
+Gebruik die als `args` bij Playwright en laat eventuele conflicterende GPU-argumenten weg.
+De Browser-plugin meldt software-rendering van agent-Chromium in het Cockpit-log.
 
 Plugins can supply runtime plugin stores with request-time credentials. Manage stores shows these sources with
 Hide/Show instead of Remove. `HiddenPluginStoreSources` is a string array of hidden source keys (default empty),
@@ -765,3 +786,11 @@ staged with the profile for Apply/Cancel and included in the existing profile se
 `options: {"streamSilenceTimeoutSeconds": "900"}` as a per-spawn override.
 It changes no permissions. Every streamed update resets the timer; the first silence
 adds a transcript note and retries once, and a second silence fails the turn.
+
+Agents can create and update vault items with `vault_write` when **Allow agents to create and update items** is enabled in Options > 1Password or Options > Bitwarden. Each plugin stores `allowAgentWrites` in its own settings, off by default; the connected account must also permit writes. No extra approval is requested. Updates edit existing fields in place and never delete items. Choose source `command` to capture only stdout of one command run without a shell in the session directory, or `generate` to create a cryptographically random secret inside the tool (default 32 letters/digits; configurable length 1–1024 and a set of at least two distinct printable ASCII characters). Literal values are not accepted. No value, command stderr or provider output is returned. Every provider write attempt records the item name and session without a value. Bitwarden currently passes values to `bws` through local process arguments, visible to local process inspection.
+
+`vault_run` also accepts `stdinReference`: it sends that one value plus a newline, closes stdin, and masks it alongside all env secrets. Env can be empty for stdin-only calls or supply a second secret to a local wrapper. Structured grants separately match channel, verification mode, variable, reference, exact command, stdin framing and optional `updateOnSuccess` destination; legacy grants require fresh approval. Env/file names must be ASCII identifiers. For rotation, generate a separate staged item first; `updateOnSuccess` copies the stdin value into an existing vault field only after exit 0 and successful stdin delivery. A shared per-native-item lock covers remote application and vault commit, including competing direct writes; stale target revisions refuse execution or commit and retain staging. The command must make a failed application atomic. If remote application succeeds but vault update or transport fails, keep the staged item for recovery; external clients are outside that lock and cross-system writes are not a transaction. No item is deleted automatically. Both command-source streams are bounded at 65,536 characters each; overflow terminates the command and refuses the write. Run output uses the same bound and is completely suppressed on overflow.
+
+`scripts/vault-recipes.py` provides the reviewed stdin consumers: create/rotate MariaDB or PostgreSQL users, import one env-file field, atomically update owner-only config, make an HTTP call using curl config stdin, and run a container with a Linux `/dev/stdin` env-file. Deploy this nonsecret helper to a trusted path on the target and invoke it over SSH without a TTY; use the DB administrator/file owner's OS account. It suppresses consumer output and never passes raw passwords or tokens in argv. MariaDB uses its native password verifier; PostgreSQL uses psql's `\password` so plaintext is not put in SQL logs. Config files stay mode 0600 and preserve other keys with `--key`. On Linux the container recipe uses no temporary secret file. Windows requires Python 3.13+ and COCKPIT_SCRATCH: its temporary env-file is inside a private directory and removed on normal completion or failure; after a forced process kill, session scratch cleanup removes any remainder. Recipes accept nonempty single-line values; the generated alphanumeric default fits each recipe. Detailed call sequences and local verification are in Depot `Lessons/VaultWrites.md`.
+
+The additional scenarios 7–13 are covered in [the vault recipes](docs/vault-recipes.md): predeclare `fieldNames` to write multiple fields from one private command-produced JSON object, inject exact multiline UTF-8 secrets through `files`, and use `verifyOnly` for success/failure probes and child-composed connection strings. Bitwarden bundle metadata comes only from a separate native note set by the multi-field path, never from scalar contents. `stdinNewline=false` preserves exact bytes for platform secret commands. On Windows, programs running as the current user can open vault files normally. The files live under `%LOCALAPPDATA%\Cockpit\runtime\vault` with verified current-user-only DACLs. Cockpit attempts cleanup when the command ends. On startup it retries abandoned directories whose owners are confirmed gone. Linux uses a private anonymous memfd/proc-fd path that the kernel releases on host death. macOS file injection and binary attachment APIs are explicitly unsupported. Output masks common base64/base64url and URL forms too; arbitrary derived or fragmented values require output suppression. Audit timestamps, sessions and item names remain value-free; the bounded audit is not a permanent history of external changes.

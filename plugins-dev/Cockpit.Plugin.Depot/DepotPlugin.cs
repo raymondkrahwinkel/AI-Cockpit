@@ -237,11 +237,12 @@ public sealed class DepotPlugin : ICockpitPlugin, IPluginMcpProvider, IFirstStar
             return JsonSerializer.SerializeToElement(await noteLinks.ResolveAsync(request, cancellationToken).ConfigureAwait(false), DepotChannel.Json);
         }));
 
+        var installationId = Cockpit.Plugin.Depot.Events.DepotInstallation.IdAsync(host.Storage, _logger);
         _events = new Events.DepotEvents(
             () => settings.Connections,
             connection => host.CreateAuthorizedHandler(connection.McpServerName),
             (connection, userId, onEvent, onReconnected, onClosed) => new Events.SignalRDepotEventHub(
-                connection, userId, () => host.CreateAuthorizedHandler(connection.McpServerName), onEvent, onReconnected, onClosed),
+                connection, userId, installationId, () => host.CreateAuthorizedHandler(connection.McpServerName), onEvent, onReconnected, onClosed),
             _logger,
             // AC-2217: a Depot that came back, possibly upgraded, is read for the gateway again.
             connection => _ = personal.ReadAsync(connection, CancellationToken.None));
@@ -306,7 +307,7 @@ public sealed class DepotPlugin : ICockpitPlugin, IPluginMcpProvider, IFirstStar
 
         // No connections configured yet means no memory source at all (AC-501) — the row behaves exactly as it did
         // before this plugin existed, rather than always offering a fixed "Depot project" nothing points at yet.
-        foreach (var registration in DepotMemorySource.BuildRegistrations(settings.Connections, host))
+        foreach (var registration in DepotMemorySource.BuildRegistrations(settings.Connections, host, files: _fileSources))
         {
             host.AddProjectMemorySource(registration);
         }
@@ -570,7 +571,7 @@ public sealed class DepotPlugin : ICockpitPlugin, IPluginMcpProvider, IFirstStar
             .Distinct(StringComparer.Ordinal)
             .ToList();
 
-        _SyncMemorySources(host, before, after);
+        _SyncMemorySources(host, settings, before, after);
         _SyncSharedProjectSources(host, before, after, events);
         _SyncBackupTargets(host, settings, before, after);
         if (events is not null)
@@ -606,7 +607,8 @@ public sealed class DepotPlugin : ICockpitPlugin, IPluginMcpProvider, IFirstStar
     // never touched again, so an operator adding, renaming or removing a connection through the settings view saw
     // no effect until an app restart. Diffed by connection Id (not by list position, which a removal ahead of a
     // connection would shift out from under it).
-    private static void _SyncMemorySources(ICockpitHost host, IReadOnlyList<DepotConnectionRegistration> before, IReadOnlyList<DepotConnectionRegistration> after)
+    private static void _SyncMemorySources(ICockpitHost host, DepotSettings settings,
+        IReadOnlyList<DepotConnectionRegistration> before, IReadOnlyList<DepotConnectionRegistration> after)
     {
         // A plain Dictionary from BuildRegistrationPairs' own Connection.Id would throw on a duplicate key if
         // storage ever held two connections under the same id (corrupted or hand-edited settings) — building it by
@@ -617,7 +619,8 @@ public sealed class DepotPlugin : ICockpitPlugin, IPluginMcpProvider, IFirstStar
             beforeById[pair.Connection.Id] = pair.Registration;
         }
 
-        var afterPairs = DepotMemorySource.BuildRegistrationPairs(after, host);
+        var files = new Files.DepotFileSourceProvider(host, () => settings.Connections);
+        var afterPairs = DepotMemorySource.BuildRegistrationPairs(after, host, files: files);
         var afterById = new Dictionary<string, ProjectMemorySourceRegistration>(StringComparer.Ordinal);
         foreach (var pair in afterPairs)
         {

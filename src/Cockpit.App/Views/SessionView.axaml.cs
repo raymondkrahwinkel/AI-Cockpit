@@ -373,6 +373,8 @@ public partial class SessionView : UserControl
         _WatchSession(DataContext as SessionViewModel);
     }
 
+    internal void FocusInput() => InputBox.Focus();
+
     private void _OnTranscriptWheel(object? sender, PointerWheelEventArgs e) => Follower.NoteWheel();
 
     private void _OnTranscriptPointerPressed(object? sender, PointerPressedEventArgs e) => Follower.NotePointerHeld(true);

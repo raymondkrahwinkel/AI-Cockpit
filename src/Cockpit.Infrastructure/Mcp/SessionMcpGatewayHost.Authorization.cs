@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
+using Cockpit.Core.Mcp;
 using Cockpit.Core.Sessions.Permissions;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
@@ -16,7 +17,7 @@ internal sealed partial class SessionMcpGatewayHost
     internal void SetToolCeiling(string paneId, string ceiling, IReadOnlyList<string> allowedTools) =>
         _toolAuthorization.AddOrUpdate(paneId, _ => new(null, ceiling, allowedTools.ToArray()), (_, previous) => previous with { Ceiling = ceiling, AllowedTools = allowedTools.ToArray() });
 
-    private async ValueTask<CallToolResult> _CallFallbackAsync(string paneId, IMcpToolSession live, RequestContext<CallToolRequestParams> request, Action<string> exposeDirect, CancellationToken ct)
+    private async ValueTask<CallToolResult> _CallFallbackAsync(string paneId, IMcpToolSession live, RequestContext<CallToolRequestParams> request, Func<string, IEnumerable<string>> exposeDirect, CancellationToken ct)
     {
         var input = request.Params.Arguments;
         if (input is null || !input.TryGetValue("name", out var named) || named.ValueKind != JsonValueKind.String || named.GetString() is not { } name)
@@ -48,8 +49,12 @@ internal sealed partial class SessionMcpGatewayHost
             || (ceiling is not null && !permission.IsAllowed)
             || (set?.DelegationCeiling is { } servers && !servers.Contains(origin.ServerName) && !origin.AlwaysMounted))
         {
-            exposeDirect(name);
-            return _FallbackError($"'{canonical}' requires direct authorization or exceeds the session ceiling. It is available by name on the next turn; call it directly so its permission rules are applied.");
+            var visible = exposeDirect(name);
+            var codex = request.Server.ClientInfo?.Name.Contains("codex", StringComparison.OrdinalIgnoreCase) == true;
+            var local = codex ? McpToolNames.CodexName(name, visible) : name;
+            return _FallbackError(local is null
+                ? "This tool requires direct authorization or exceeds the session ceiling. Find the tool by name and call it directly now so its permission rules are applied."
+                : $"'mcp__cockpit__{local}' requires direct authorization or exceeds the session ceiling. Call 'mcp__cockpit__{local}' directly now so its permission rules are applied.");
         }
         var parameters = new CallToolRequestParams { Name = name, Arguments = arguments, Meta = request.Params.Meta };
         return await tool.InvokeAsync(new RequestContext<CallToolRequestParams>(request.Server, request.JsonRpcRequest, parameters), ct);

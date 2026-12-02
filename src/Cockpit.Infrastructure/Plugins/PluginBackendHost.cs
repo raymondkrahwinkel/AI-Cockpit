@@ -496,13 +496,16 @@ internal class PluginBackendHost(
         return projects.Find(projectId)?.LinkedAsAll(key) ?? [];
     }
 
-    public async Task<IReadOnlyList<ProjectMemoryRow>> GetProjectMemoryRowsAsync(string? paneId, CancellationToken cancellationToken)
-    {
-        if (await _ProjectOfAsync(paneId, cancellationToken) is not { } projectId)
-        {
-            return [];
-        }
+    public async Task<IReadOnlyList<ProjectMemoryRow>> GetProjectMemoryRowsAsync(string? paneId, CancellationToken cancellationToken) =>
+        await _ProjectOfAsync(paneId, cancellationToken) is { } projectId
+            ? await _MemoryRowsAsync(projectId, cancellationToken)
+            : [];
 
+    public async Task<IReadOnlyList<ProjectMemoryRow>?> GetMemoryRowsOfProjectAsync(string projectId, CancellationToken cancellationToken) =>
+        await _MemoryRowsAsync(projectId, cancellationToken);
+
+    private async Task<IReadOnlyList<ProjectMemoryRow>> _MemoryRowsAsync(string projectId, CancellationToken cancellationToken)
+    {
         var projects = await services.GetRequiredService<IProjectStore>().LoadAsync(cancellationToken);
         var resources = projects.Find(projectId)?.Resources ?? [];
         return [.. resources
@@ -514,8 +517,59 @@ internal class PluginBackendHost(
     public async Task<IReadOnlyList<PluginProjectInfo>> GetProjectsAsync()
     {
         var projects = await services.GetRequiredService<IProjectStore>().LoadAsync().ConfigureAwait(false);
-        return [.. projects.Projects.Select(project => new PluginProjectInfo(project.Id, project.Name) { SourceDirectory = project.SourceDirectory })];
+        return [.. projects.Projects.Select(project => new PluginProjectInfo(project.Id, project.Name)
+        {
+            SourceDirectory = project.SourceDirectory,
+            Repositories = [.. project.SourceDirectories.Select(repository => new PluginProjectRepository(repository.Path, repository.Label))],
+            Links = _ProjectLinks(project),
+        })];
     }
+
+    private static IReadOnlyList<PluginProjectLink> _ProjectLinks(Project project)
+    {
+        var depotIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var links = new List<PluginProjectLink>();
+        links.AddRange(project.LinkedAsAll(Project.YouTrackProjectKey).Select(id => new PluginProjectLink("youtrack", id)));
+        links.AddRange(project.LinkedAsAll("github.repository").Select(id => new PluginProjectLink("github", id)));
+
+        // Shared bindings carry an authority before the project id; memory resources use the id directly.
+        if (project.SharedSourceKey is { } key && key.StartsWith("depot:", StringComparison.OrdinalIgnoreCase)
+            && Uri.TryCreate("https://" + key["depot:".Length..], UriKind.Absolute, out var binding)
+            && binding.HostNameType != UriHostNameType.Unknown && binding.UserInfo.Length == 0
+            && binding.Query.Length == 0 && binding.Fragment.Length == 0
+            && _IsDepotProjectId(binding.AbsolutePath[1..]))
+        {
+            var id = binding.AbsolutePath[1..];
+            depotIds.Add(id);
+            links.Add(new("depot", id));
+        }
+
+        foreach (var resource in project.Resources.Where(resource => resource.Role == ProjectResourceRole.Memory))
+        {
+            var separator = resource.Reference.IndexOf(':');
+            if (separator < 0)
+            {
+                continue;
+            }
+
+            var scheme = resource.Reference[..separator];
+            var id = resource.Reference[(separator + 1)..];
+            if ((scheme.Equals("depot", StringComparison.OrdinalIgnoreCase)
+                    || (scheme.StartsWith("depot.", StringComparison.OrdinalIgnoreCase) && _IsDepotSlug(scheme["depot.".Length..])))
+                && _IsDepotProjectId(id) && depotIds.Add(id))
+            {
+                links.Add(new("depot", id));
+            }
+        }
+
+        return links;
+    }
+
+    private static bool _IsDepotProjectId(string value) => value.Split('/', 2).All(_IsDepotSlug);
+
+    private static bool _IsDepotSlug(string value) =>
+        value.Length > 0 && char.IsLetterOrDigit(value[0])
+        && value.All(character => char.IsLetterOrDigit(character) || character is '-' or '_');
 
     public Task<string?> GetSessionProjectIdAsync(string paneId, CancellationToken cancellationToken) =>
         _ProjectOfAsync(paneId, cancellationToken);
@@ -708,6 +762,9 @@ internal class PluginBackendHost(
                 var effort = _DeclaredEffortOption(registry, profile);
                 return new PluginProfileInfo(profile.Label, profile.Provider.ToString(), profile.Claude?.ConfigDir ?? string.Empty)
                 {
+                    ProviderId = profile.ProviderConfig is Core.Profiles.PluginProviderConfig provider
+                        ? provider.ProviderId
+                        : profile.Provider.ToString(),
                     // AC-256: asks the provider for its models instead of keeping the host's own copy of the
                     // Claude aliases, which had drifted out of cheapest-first order. Falls back to the catalogue
                     // only when there is no registration to ask (unloaded provider plugin, legacy typed config).
@@ -720,13 +777,99 @@ internal class PluginBackendHost(
                     EffortSuggestions = effort?.KnownValues?.Select(value => value.Value).ToList()
                         ?? (profile.Claude is not null ? LegacyClaudeEfforts : []),
                     // The local, free-to-run providers; everything else (Claude, Codex, hosted plugin providers) is a paid API.
-                    ProviderAvailable = profile.ProviderConfig is not Core.Profiles.PluginProviderConfig plugin || registry.Resolve(plugin.ProviderId) is not null,
+                    ProviderAvailable = _ProviderAvailable(registry, profile),
                     RunsLocally = profile.Provider is Core.Profiles.SessionProvider.Ollama or Core.Profiles.SessionProvider.LmStudio,
                     UsesPersonalLogin = NodeCallerSessionPolicy.UsesPersonalLogin(profile, logins),
                 };
             })
             .ToList();
     }
+
+    private static bool _ProviderAvailable(IPluginProviderRegistry registry, Core.Profiles.SessionProfile profile) =>
+        profile.ProviderConfig is not Core.Profiles.PluginProviderConfig plugin || registry.Resolve(plugin.ProviderId) is not null;
+
+    public async Task<IReadOnlyList<PluginQuotaState>?> GetProfileQuotaAsync(
+        string profileLabel, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var profiles = await services.GetRequiredService<ISessionProfileStore>().LoadAsync(cancellationToken).ConfigureAwait(false);
+        var profile = profiles.FirstOrDefault(candidate =>
+            string.Equals(candidate.Label, profileLabel, StringComparison.OrdinalIgnoreCase));
+        if (profile is null || !_ProviderAvailable(services.GetRequiredService<IPluginProviderRegistry>(), profile))
+        {
+            return [];
+        }
+
+        var reader = services.GetRequiredService<ModelIntelligence.ModelPictureReader>();
+        return await reader.ReadQuotaAsync(profile.Label, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<PluginProfileModelCatalog> GetProfileModelCatalogAsync(
+        string profileLabel, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        budget.CancelAfter(ModelIntelligence.ModelPictureReader.ProviderBudget);
+
+        try
+        {
+            var profiles = await services.GetRequiredService<ISessionProfileStore>().LoadAsync(budget.Token)
+                .WaitAsync(budget.Token).ConfigureAwait(false);
+            var profile = profiles.FirstOrDefault(candidate =>
+                string.Equals(candidate.Label, profileLabel, StringComparison.OrdinalIgnoreCase));
+
+            switch (profile?.ProviderConfig)
+            {
+                case Core.Profiles.LmStudioConfig lmStudio:
+                    return await _ReadLocalModelCatalogAsync(lmStudio.BaseUrl, lmStudio.ApiKey, budget.Token).ConfigureAwait(false);
+                case Core.Profiles.OllamaConfig ollama:
+                    return await _ReadLocalModelCatalogAsync(ollama.BaseUrl, null, budget.Token).ConfigureAwait(false);
+                case Core.Profiles.PluginProviderConfig plugin:
+                    var registry = services.GetRequiredService<IPluginProviderRegistry>();
+                    if (registry.Resolve(plugin.ProviderId) is { } registration)
+                    {
+                        if (registration.ReadModelCatalogAsync is { } readCatalog)
+                        {
+                            return await readCatalog(plugin.ConfigJson, budget.Token).WaitAsync(budget.Token).ConfigureAwait(false);
+                        }
+
+                        var declared = registration.Capabilities.DeclaredOptions;
+                        var models = declared.FirstOrDefault(option => option.Key == WellKnownPluginSessionOptions.Model)
+                            ?.KnownValues?.Select(value => value.Value).ToArray()
+                            ?? (registration.Options.FirstOrDefault(option => option.Key == WellKnownPluginSessionOptions.Model)
+                                ?.Choices is { Count: > 0 } choices ? choices : null);
+                        var efforts = declared.FirstOrDefault(option => option.Key == WellKnownPluginSessionOptions.Effort)
+                            ?.KnownValues?.Select(value => value.Value).ToArray();
+                        return _BuildModelCatalog(models, efforts);
+                    }
+                    break;
+                case Core.Profiles.ClaudeConfig:
+                    return _BuildModelCatalog(
+                        LegacyClaudeModels.Count > 0 ? LegacyClaudeModels : null,
+                        LegacyClaudeEfforts.Count > 0 ? LegacyClaudeEfforts : null);
+            }
+        }
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            _Logger()?.LogDebug("Could not read the profile model catalog: {Reason}.", exception.GetType().Name);
+        }
+
+        return PluginProfileModelCatalog.Unknown;
+    }
+
+    private async Task<PluginProfileModelCatalog> _ReadLocalModelCatalogAsync(
+        string baseUrl, string? apiKey, CancellationToken cancellationToken)
+    {
+        var catalog = services.GetRequiredService<IModelCatalog>();
+        var models = await catalog.ReadModelsAsync(baseUrl, apiKey, cancellationToken)
+            .WaitAsync(cancellationToken).ConfigureAwait(false);
+        return _BuildModelCatalog(models, null);
+    }
+
+    private static PluginProfileModelCatalog _BuildModelCatalog(IReadOnlyList<string>? models, IReadOnlyList<string>? efforts) =>
+        models is null ? PluginProfileModelCatalog.Unknown : new(
+            PluginCatalogStatus.Known,
+            models.Select(id => new PluginProfileModel(id, efforts is null ? PluginCatalogStatus.Unknown : PluginCatalogStatus.Known, efforts ?? [])).ToArray());
 
     // The profile's model launch option, if its provider declares one, found via the well-known `Model`
     // key. Reads only statically declared options, not `ResolveOptionsAsync` — that hits a CLI, and this
@@ -1175,7 +1318,7 @@ internal class PluginBackendHost(
     public async Task AddMcpEndpoint(string serverName, object tools, Func<bool>? isEnabled = null, bool isInternal = false)
     {
         if (services.GetService<ICockpitMcpEndpointHost>() is { } endpointHost
-            && await endpointHost.MountAsync(serverName, tools, isEnabled, isInternal).ConfigureAwait(false))
+            && await endpointHost.MountPluginEndpointAsync(pluginId, serverName, tools, isEnabled, isInternal).ConfigureAwait(false))
         {
             Runtime.Add(() => endpointHost.Retire(serverName, $"plugin {pluginName} is uitgeschakeld"));
         }
@@ -1299,6 +1442,25 @@ internal class PluginBackendHost(
         return await act(decided).ConfigureAwait(false);
     }
 
+    // AC-2442: the assistant's brain as the session resolver sees it, read fresh so a profile change shows at once.
+    public async ValueTask<PluginBrainRef?> GetAssistantBrainAsync(CancellationToken cancellationToken = default)
+    {
+        if (services.GetService<SessionRoleResolver>() is not { } resolver)
+        {
+            return null;
+        }
+
+        try
+        {
+            var brain = await resolver.ResolveForAssistantAsync(cancellationToken).ConfigureAwait(false);
+            return brain is null ? null : new PluginBrainRef(brain.Source.Scheme, brain.Value);
+        }
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            return null;
+        }
+    }
+
     // AC-1338: the same inbox a session's `notify cockpit-assistant` lands in, with this plugin as the stated sender —
     // the shape CiWatcher/SessionWatcher already use for a non-pane sender. The assistant is not in the registry's
     // panes (deliberately unwakeable through SendToSessionAsync), so this is a plugin's only door to it.
@@ -1356,13 +1518,11 @@ internal class PluginBackendHost(
     public async Task<PluginWorktreeInfo?> CreateRunWorktreeAsync(string repositoryDirectory, string? label, string? baseRef, CancellationToken cancellationToken)
     {
         if (services.GetService<IWorktreeManager>() is not { } worktrees
-            || string.IsNullOrWhiteSpace(repositoryDirectory)
-            || await worktrees.DetectRepositoryAsync(repositoryDirectory, cancellationToken).ConfigureAwait(false) is null)
+            || await worktrees.CreateForRunAsync(repositoryDirectory, label, baseRef, cancellationToken).ConfigureAwait(false) is not { } worktree)
         {
             return null;
         }
 
-        var worktree = await worktrees.CreateForSessionAsync(Guid.NewGuid().ToString("N"), label, repositoryDirectory, baseRef: baseRef, cancellationToken: cancellationToken).ConfigureAwait(false);
         return new PluginWorktreeInfo(worktree.Path, worktree.Branch);
     }
 

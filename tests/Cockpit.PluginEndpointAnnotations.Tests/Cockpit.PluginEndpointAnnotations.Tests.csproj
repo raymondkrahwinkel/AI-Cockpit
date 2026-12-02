@@ -35,6 +35,7 @@
     <ProjectReference Include="..\..\plugins-dev\Cockpit.Plugin.LocalCi\Cockpit.Plugin.LocalCi.csproj" />
     <ProjectReference Include="..\..\plugins-dev\Cockpit.Plugin.Matomo\Cockpit.Plugin.Matomo.csproj" />
     <ProjectReference Include="..\..\plugins-dev\Cockpit.Plugin.Proxmox\Cockpit.Plugin.Proxmox.csproj" />
+    <ProjectReference Include="..\..\plugins-dev\Cockpit.Plugin.Ssh\Cockpit.Plugin.Ssh.csproj" />
     <ProjectReference Include="..\..\plugins-dev\Cockpit.Plugin.Workflows\Cockpit.Plugin.Workflows.csproj" />
     <ProjectReference Include="..\..\plugins-dev\Cockpit.Plugin.YouTrack\Cockpit.Plugin.YouTrack.csproj" />
   </ItemGroup>

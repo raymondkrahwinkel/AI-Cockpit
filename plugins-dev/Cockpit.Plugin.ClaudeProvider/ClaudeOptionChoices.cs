@@ -73,14 +73,15 @@ internal static class ClaudeOptionChoices
         ["max"] = 64_000,
     };
 
-    // The same three vocabularies as a schema the host can read (AC-649) — `effort` above all, which until now was a
-    // key only this plugin knew existed. Built from the lists above so the schema cannot drift from what the driver
-    // honours. Model stays free-form: the aliases are suggestions, a pinned snapshot is equally valid.
+    // Reuse the launch choices in the option schema the host reads (AC-649). Model stays free-form.
     public static readonly IReadOnlyList<PluginSessionOptionDescriptor> DeclaredSessionOptions =
     [
         new(ClaudeSdkSessionDriver.PermissionModeOptionKey, "Permission mode", _Values(PermissionModes, PermissionModeLabels), "default"),
         new(ClaudeSdkSessionDriver.ModelOptionKey, "Model"),
         new(ClaudeSdkSessionDriver.EffortOptionKey, "Effort", _Values(EffortLevels, EffortLabels), "medium"),
+        new(WellKnownPluginSessionOptions.ProviderPlugins, "Plugins to load (name@marketplace, comma-separated, or none)"),
+        new(ClaudePromptCacheLifetime.OptionKey, ClaudePromptCacheLifetime.Label,
+            _Values(ClaudePromptCacheLifetime.Choices, ClaudePromptCacheLifetime.ChoiceLabels), ClaudePromptCacheLifetime.ProviderDefault),
     ];
 
     private static IReadOnlyList<PluginSessionOptionValue> _Values(IReadOnlyList<string> values, IReadOnlyDictionary<string, string> labels) =>

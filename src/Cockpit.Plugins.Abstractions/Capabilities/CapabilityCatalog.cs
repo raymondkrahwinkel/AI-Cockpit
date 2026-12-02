@@ -339,7 +339,7 @@ public static class CapabilityCatalog
             "Reads a project's memory rows — the notes and instructions a session is started with.",
             CapabilityRisk.Sensitive,
             "0.22.0",
-            ["ICockpitHost.GetProjectMemoryRowsAsync"],
+            ["ICockpitHost.GetProjectMemoryRowsAsync", "ICockpitHost.GetMemoryRowsOfProjectAsync"],
             []),
 
         new(
@@ -408,10 +408,11 @@ public static class CapabilityCatalog
         new(
             "sessions.start",
             "Starting sessions",
-            "Opens a session on a named profile with a first prompt, running an agent with the operator's rights.",
+            "Opens a session with a first prompt, running an agent with the operator's rights, and closes sessions owned by the plugin.",
             CapabilityRisk.Dangerous,
             "0.3.0",
-            ["ICockpitActions.StartSessionAsync"],
+            ["ICockpitActions.StartSessionAsync", "ICockpitActions.CloseSessionAsync", "ICockpitActions.AddSessionMcpServerAsync",
+                "ICockpitActions.GetSessionMcpSetAsync", "ICockpitActions.CheckSessionMcpServersAsync"],
             [new("profileLabel", "The profile the plugin may start a session on.")]),
 
         new(

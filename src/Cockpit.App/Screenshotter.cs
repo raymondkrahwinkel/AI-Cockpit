@@ -271,6 +271,7 @@ internal static partial class Screenshotter
         ["vault-options-encryption-off"] = (_, _) => _VaultOptions(VaultAvailability.EncryptionOff),
         ["vault-statusbar-panel"] = (_, _) => _VaultStatusBarScene(),
         ["vault-consent"] = (width, height) => _VaultConsent(width, height),
+        ["vault-consent-long"] = (width, height) => _VaultConsentLong(width, height),
         ["test-runs"] = (_, _) => _TestRunsScene(),
         ["child-history-sidebar"] = (_, _) => _ChildHistorySidebar(),
         ["child-history-sidebar-open"] = (_, _) => _ChildHistorySidebar(),
@@ -534,6 +535,10 @@ internal static partial class Screenshotter
         ["new-session-roles"] = (_, _) => _RoleScene(false),
         ["assistant-profile-roles"] = (_, _) => _RoleScene(true),
         ["new-session"] = (_, _) => new NewSessionDialog { DataContext = new ViewModels.NewSessionDialogViewModel() },
+        // AC-2411: the MCP total per route — a local model preloads every schema (here over a tenth of its 16k window, so
+        // the amber hint shows), Claude loads them on demand.
+        ["new-session-mcp-local"] = (_, _) => _NewSessionMcp(new OllamaConfig("http://localhost:11434", "qwen3:14b", ContextTokens: 16384)),
+        ["new-session-mcp-claude"] = (_, _) => _NewSessionMcp(ClaudePluginProfile.Create("~/.claude-personal", null)),
         // AC-2026: the dialog on a profile that already runs its parallel-session maximum: the reason shows and Start is off.
         ["new-session-profile-full"] = (_, _) => new NewSessionDialog
         {
@@ -662,6 +667,14 @@ internal static partial class Screenshotter
         // the panels stand is hidden rather than dismantled, and that the title bar and the status bar around
         // both stands are the same in either.
         ["simple-view"] = (_, _) => new MainWindow { DataContext = _SimpleStand(withAssistant: true) },
+        ["usage-pill-cache"] = (_, _) => _UsagePillCacheWarmth(),
+        // Tall enough to reach "4. Usage pill", which the Appearance page keeps below the fold.
+        ["usage-pill-options"] = (_, _) =>
+        {
+            var dialog = _OptionsOnTab("Appearance");
+            dialog.Height = 1000;
+            return dialog;
+        },
         ["ac2066-assistant-claude"] = (_, _) => new MainWindow { DataContext = _UsageSimpleScene(true, false, false) },
         ["ac2066-assistant-codex"] = (_, _) => new MainWindow { DataContext = _UsageSimpleScene(true, true, false) },
         ["ac2066-docked-claude"] = (_, _) => new MainWindow { DataContext = _UsageSimpleScene(false, false, false) },
@@ -1303,6 +1316,37 @@ internal static partial class Screenshotter
         session.RolePicker.Restore("Programmer");
         session.RolePicker.LoadAsync(resolver, null, session.SelectedProfile).GetAwaiter().GetResult();
         return new NewSessionDialog { DataContext = session };
+    }
+
+    private static NewSessionDialog _NewSessionMcp(ProviderConfig provider)
+    {
+        var session = new NewSessionDialogViewModel(new _FakeSessionProfileStore(), new _LoggedInChecker(), tokenEstimator: new _FixedTokenEstimator());
+        session.Profiles.Add(new SessionProfile("project", provider));
+        session.SelectedProfile = session.Profiles[0];
+        session.SelectedKind = SessionKind.Sdk;
+        foreach (var (name, tools, tokens) in new[] { ("Depot", 12, 1400), ("YouTrack", 9, 1100), ("cockpit-agents", 6, 700) })
+        {
+            session.McpServers.Add(new McpServerSelectionItemViewModel(name) { IsEnabledForSession = true, TokenEstimate = new(name, tools, tokens, Available: true) });
+        }
+
+        var dialog = new NewSessionDialog { DataContext = session };
+        foreach (var checklist in Avalonia.LogicalTree.LogicalExtensions.GetLogicalDescendants(dialog).OfType<Controls.McpServerChecklist>())
+        {
+            checklist.IsExpanded = true;
+        }
+
+        return dialog;
+    }
+
+    private sealed class _LoggedInChecker : IProfileLoginChecker
+    {
+        public bool IsLoggedIn(SessionProfile profile) => true;
+    }
+
+    private sealed class _FixedTokenEstimator : IMcpToolTokenEstimator
+    {
+        public Task<McpServerToolEstimate> EstimateAsync(string serverName, bool refresh = false, CancellationToken cancellationToken = default) =>
+            Task.FromResult(McpServerToolEstimate.Unavailable(serverName));
     }
 
     private sealed class _FakeAssistantProfileStore(SessionProfile profile) : IAssistantProfileStore
@@ -4148,6 +4192,42 @@ internal static partial class Screenshotter
         return new ViewModels.AssistantChatViewModel(
             host, new _FakeAssistantSettingsStore(speakReplies), new _NullVoicePlaybackQueue(), indicator: indicator,
             cockpit: cockpit);
+    }
+
+    // AC-2413: the cache pill's states side by side, each from totals whose last request started that long ago.
+    private static Window _UsagePillCacheWarmth()
+    {
+        var rows = new StackPanel { Spacing = 12, Margin = new Thickness(16) };
+        (string Label, TimeSpan Ttl, int SecondsAgo)[] states =
+        [
+            ("warm, 5m", TimeSpan.FromMinutes(5), 170),
+            ("warm, 1h", TimeSpan.FromHours(1), 600),
+            ("last minute", TimeSpan.FromMinutes(5), 258),
+            ("cold", TimeSpan.FromMinutes(5), 400),
+        ];
+        foreach (var (label, ttl, secondsAgo) in states)
+        {
+            var oneHour = ttl > TimeSpan.FromMinutes(5);
+            var turn = new TokenUsage(1_200, 800, 90_000, 6_000)
+            {
+                CacheCreation5mInputTokens = oneHour ? 0 : 6_000,
+                CacheCreation1hInputTokens = oneHour ? 6_000 : 0,
+                CacheRequestStartedAt = DateTimeOffset.UtcNow.AddSeconds(-secondsAgo),
+            };
+            var session = new SessionViewModel { UsagePillVisibleFields = [Cockpit.Core.UsagePill.UsagePillField.Context, Cockpit.Core.UsagePill.UsagePillField.CacheTemperature] };
+            session.ContextUsedPercent = 37;
+            session.ReportContextTokens(148_000);
+            session.ShowUsageTotals(Cockpit.Core.Abstractions.Sessions.SessionUsageTotals.None.Add(turn, null));
+
+            var pill = session.UsagePillItems[^1];
+            var row = new StackPanel { Orientation = Avalonia.Layout.Orientation.Horizontal, Spacing = 12 };
+            row.Children.Add(new TextBlock { Text = label, Width = 90 });
+            row.Children.Add(new Controls.UsagePill { DataContext = session });
+            row.Children.Add(new TextBlock { Text = pill.Tooltip, FontSize = 11, Opacity = 0.7 });
+            rows.Children.Add(row);
+        }
+
+        return new Window { Content = rows, Width = 760, Height = 200 };
     }
 
     private static ViewModels.CockpitViewModel _UsageSimpleScene(bool assistant, bool codex, bool sessionSelected)

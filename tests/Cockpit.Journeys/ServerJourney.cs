@@ -87,13 +87,14 @@ public sealed class ServerJourney
         try
         {
             var refusedRun = _RunServer(serverDirectory, encryptedStateRoot, keyFile);
-            Assert.True(refusedRun.Process.WaitForExit(Until.Ceiling), "The server with an encrypted state kept running.");
-            refusedRun.Process.WaitForExit();
+            server = refusedRun.Process;
+            await refusedRun.WaitForExitAsync(Until.Ceiling);
             Assert.NotEqual(0, refusedRun.Process.ExitCode);
             Assert.Contains("this state has encrypted credentials, and the server does not support encryption", refusedRun.Output, StringComparison.Ordinal);
             Assert.DoesNotContain(RunningLine, refusedRun.Output, StringComparison.Ordinal);
             _AssertCarriesNoSecret(refusedRun, secrets);
-            refusedRun.Process.Dispose();
+            server.Dispose();
+            server = null;
 
             var run = _RunServer(
                 serverDirectory,
@@ -101,7 +102,7 @@ public sealed class ServerJourney
                 keyFile,
                 new Dictionary<string, string> { ["COCKPIT_UNLOCK_PASSWORD_FILE"] = Path.Combine(root, "legacy-unlock") });
             server = run.Process;
-            Assert.Equal($"{RunningLine}none.", await run.Running.WaitAsync(Until.Ceiling));
+            Assert.Equal($"{RunningLine}none.", await run.WaitForRunningAsync());
             Assert.Contains("COCKPIT_UNLOCK_PASSWORD_FILE is ignored", run.Output, StringComparison.Ordinal);
 
             using var admin = new BackendApiClient(new Uri($"https://127.0.0.1:{_McpPort(run.Output)}/"), key, fingerprint, TimeProvider.System);
@@ -207,8 +208,7 @@ public sealed class ServerJourney
                     await signal.WaitForExitAsync();
                 }
 
-                Assert.True(server.WaitForExit(StopGrace), "The server did not stop within a docker stop's grace.");
-                server.WaitForExit();
+                await run.WaitForExitAsync(StopGrace);
                 Assert.True(clock.Elapsed < StopGrace, $"The stop took {clock.Elapsed}.");
                 Assert.Equal(0, server.ExitCode);
                 Assert.Contains("Cockpit.Server stopped.", run.Output, StringComparison.Ordinal);
@@ -421,6 +421,7 @@ public sealed class ServerJourney
         {
             RedirectStandardOutput = true,
             RedirectStandardError = true,
+            CreateNoWindow = true,
             WorkingDirectory = serverDirectory,
         };
         start.Environment[CockpitBuild.StateRootVariable] = stateRoot;
@@ -511,23 +512,21 @@ public sealed class ServerJourney
         public ValueTask DisposeAsync() => app.DisposeAsync();
     }
 
-    // The server's console, collected; `Running` completes with the line that says it is up.
     internal sealed class ServerRun
     {
         private readonly List<string> _lines = [];
         private readonly TaskCompletionSource<string> _running = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _exited = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public ServerRun(Process process)
         {
             Process = process;
             process.OutputDataReceived += (_, line) => _Collect(line.Data);
             process.ErrorDataReceived += (_, line) => _Collect(line.Data);
-            process.Exited += (_, _) => _running.TrySetException(new InvalidOperationException($"Cockpit.Server exited before it ran:\n{Output}"));
+            process.Exited += (_, _) => _exited.TrySetResult();
         }
 
         public Process Process { get; }
-
-        public Task<string> Running => _running.Task;
 
         public string Output
         {
@@ -538,6 +537,46 @@ public sealed class ServerJourney
                     return string.Join("\n", _lines);
                 }
             }
+        }
+
+        public async Task<string> WaitForRunningAsync()
+        {
+            Task completed;
+            try
+            {
+                completed = await Task.WhenAny(_running.Task, _exited.Task).WaitAsync(Until.Ceiling);
+            }
+            catch (TimeoutException)
+            {
+                throw new TimeoutException(_Describe("Cockpit.Server did not report readiness"));
+            }
+
+            if (completed == _exited.Task || Process.HasExited)
+            {
+                throw new InvalidOperationException(_Describe("Cockpit.Server exited before it was ready"));
+            }
+
+            return await _running.Task;
+        }
+
+        public async Task WaitForExitAsync(TimeSpan timeout)
+        {
+            using var deadline = new CancellationTokenSource(timeout);
+            try
+            {
+                await Process.WaitForExitAsync(deadline.Token);
+            }
+            catch (OperationCanceledException) when (deadline.IsCancellationRequested)
+            {
+                throw new TimeoutException(_Describe("Cockpit.Server did not finish stopping"));
+            }
+        }
+
+        private string _Describe(string reason)
+        {
+            var status = Process.HasExited ? $"exited with code {Process.ExitCode}" : "still running";
+            var output = Regex.Replace(Output, @"ck_[A-Za-z0-9_-]{32,}", "[redacted]");
+            return $"{reason} (PID {Process.Id}, {status}). Console:\n{output}";
         }
 
         private void _Collect(string? line)

@@ -27,6 +27,7 @@ internal sealed class WorktreeRegistryEntry
     public bool IsRetained { get; set; }
 
     public string? RetentionReason { get; set; }
+    public bool IsRunWorktree { get; set; }
 
     // Whether an agent made this worktree through the MCP tool (AC-520 fix 5); absent on entries written before this was tracked, which deserialize to false — read as "session-own, protected", the safe default.
     public bool IsAgentCreated { get; set; }
@@ -43,6 +44,7 @@ internal sealed class WorktreeRegistryEntry
         IsLocked = record.IsLocked,
         IsRetained = record.IsRetained,
         RetentionReason = record.RetentionReason,
+        IsRunWorktree = record.IsRunWorktree,
         IsAgentCreated = record.IsAgentCreated,
     };
 
@@ -52,6 +54,7 @@ internal sealed class WorktreeRegistryEntry
         IsLocked = IsLocked,
         IsRetained = IsRetained,
         RetentionReason = RetentionReason,
+        IsRunWorktree = IsRunWorktree,
         IsAgentCreated = IsAgentCreated,
     };
 }

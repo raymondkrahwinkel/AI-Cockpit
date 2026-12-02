@@ -468,7 +468,13 @@ internal static class PluginEndpoints
             var writes = new List<Task>();
             var storage = new PluginStorage(
                 await store.LoadDataAsync(folderId, cancellationToken).ConfigureAwait(false),
-                data => writes.Add(store.SaveDataAsync(folderId, data, CancellationToken.None)),
+                // AC-2444: the write is returned too, so SetAsync waits for the same save the batch does.
+                data =>
+                {
+                    var write = store.SaveDataAsync(folderId, data, CancellationToken.None);
+                    writes.Add(write);
+                    return write;
+                },
                 key =>
                 {
                     SecretKeyHolder.Shared.Declare([key]);

@@ -29,6 +29,7 @@ internal sealed class ClaudeTtyProvider(Func<string, string?>? managedResolver =
         ClaudeWorkspaceTrust.MarkWorkingDirectoryTrusted(configJsonDirectory, workingDirectory);
 
         var environmentOverlay = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        ClaudePromptCacheLifetime.Apply(context.Options, environmentOverlay);
         var (statusFile, statusLineSettings) = ClaudeStatusLine.Install(configJsonDirectory, environmentOverlay);
         var settings = JsonNode.Parse(statusLineSettings ?? "{}") as JsonObject ?? new JsonObject();
         var hooks = statusFile is null ? new JsonObject() : JsonSerializer.SerializeToNode(TtyChildHooks.Settings(statusFile, "claude", environmentOverlay))!.AsObject();
@@ -37,6 +38,10 @@ internal sealed class ClaudeTtyProvider(Func<string, string?>? managedResolver =
         hooks["PreToolUse"] = JsonSerializer.SerializeToNode(new[] { new { hooks = new[] { new { type = "command", command = guard, timeout = 5 } } } });
         settings["hooks"] = hooks;
         ClaudeSandbox.Apply(settings, context.BaseEnvironment);
+        // Same precedence as the child's environment: the overlay set below, else the base environment, else ~/.claude.
+        var childStateDirectory = ClaudeConfigPaths.ResolveStateDirectory(
+            ClaudeConfigPaths.ResolveSpawnOverride(config.ConfigDir, userHome), context.BaseEnvironment.GetValueOrDefault(ClaudeConfigPaths.EnvironmentVariable), userHome);
+        ClaudePluginSelection.Apply(settings, context.Options.GetValueOrDefault(WellKnownPluginSessionOptions.ProviderPlugins), childStateDirectory);
         statusLineSettings = settings.ToJsonString();
 
         // AC-408/AC-1091: the session id is the transcript from the CLI's own statusline snapshot,

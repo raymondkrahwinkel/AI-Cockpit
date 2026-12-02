@@ -35,6 +35,8 @@ internal sealed class SwarmOptions(SwarmSettingsStore settings, SwarmMembershipS
 
     public async Task<IReadOnlyList<SwarmMachine>> MachinesAsync(CancellationToken ct = default)
     {
+        // AC-2401: the sidebar polls this on the UI thread; cached reads finish synchronously and would parse and decrypt there.
+        await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
         var register = await membership.LoadAsync(ct);
         if (register.Sequence > 0 && register.PublicKeyOf(identity.MemberId) is null)
         {

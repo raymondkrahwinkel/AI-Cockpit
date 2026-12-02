@@ -63,7 +63,7 @@ public static class TtyEnvironment
                 continue;
             }
 
-            if (IsHostControlled(key))
+            if (_IsBlockedOverlayKey(key))
             {
                 continue;
             }
@@ -78,7 +78,11 @@ public static class TtyEnvironment
     // composition stays testable; the launcher logs them, because a security rule that fires silently is one
     // nobody finds out about until it matters.
     public static IReadOnlyList<string> RejectedOverlayKeys(IReadOnlyDictionary<string, string?> overlay) =>
-        [.. overlay.Where(entry => entry.Value is not null && IsHostControlled(entry.Key)).Select(entry => entry.Key)];
+        [.. overlay.Where(entry => entry.Value is not null && _IsBlockedOverlayKey(entry.Key)).Select(entry => entry.Key)];
+
+    // The provider may opt into a cache lifetime for this launch. An inherited value still gets stripped.
+    private static bool _IsBlockedOverlayKey(string key) =>
+        IsHostControlled(key) && !key.Equals("CLAUDE_CODE_PROMPT_CACHE_TTL", StringComparison.OrdinalIgnoreCase);
 
     // True for a variable the host decides about, not a provider: the markers of the agent session the cockpit
     // was launched from, the host terminal's self-identification, and any Anthropic credential. These are

@@ -28,6 +28,9 @@
     <ProjectReference Include="$(_BundledPluginsDev)Cockpit.Plugin.Schedules\Cockpit.Plugin.Schedules.csproj"
                       ReferenceOutputAssembly="false" Private="false"
                       SetConfiguration="Configuration=$(Configuration)" />
+    <ProjectReference Include="$(_BundledPluginsDev)Cockpit.Plugin.Ssh\Cockpit.Plugin.Ssh.csproj"
+                      ReferenceOutputAssembly="false" Private="false"
+                      SetConfiguration="Configuration=$(Configuration)" />
   </ItemGroup>
 
   <!-- AC-1390: the bundled plugins, by project folder and installed folder id. Each one's files are taken from its
@@ -43,6 +46,7 @@
   <ItemGroup>
     <BundledPlugin Include="Depot" FolderId="depot" />
     <BundledPlugin Include="Schedules" FolderId="schedules" />
+    <BundledPlugin Include="Ssh" FolderId="ssh" />
   </ItemGroup>
 
   <!-- Resolved in a target, after the plugins are built: at evaluation time, and before ResolveProjectReferences,

@@ -135,6 +135,13 @@ public sealed record AssistantChannelRow
     /// Files and images that go out with this row, each under its own name (AC-1553).
     /// </summary>
     public IReadOnlyList<AssistantChannelAttachment> Attachments { get; init; } = [];
+
+    /// <summary>
+    /// The images the operator sent with a <see cref="AssistantChannelRowKind.UserText"/> row, as sent (AC-2445; host
+    /// 0.191.0). Only while the conversation runs: a row restored after a restart has none. Separate from
+    /// <see cref="Attachments"/>, so a channel that posts those does not repost the operator's own images.
+    /// </summary>
+    public IReadOnlyList<AssistantChannelAttachment> Images { get; init; } = [];
 }
 
 /// <summary>

@@ -14,6 +14,7 @@ public sealed class SessionMcpMounts : ISingletonService
     private readonly ConcurrentDictionary<string, SessionMcpConnectionReport> _connections = new(StringComparer.Ordinal);
 
     public event Action<string>? Changed;
+    public event Action<string>? SelectionChanged;
 
     public void Bind(string paneId, SessionMcpContext context)
     {
@@ -22,12 +23,20 @@ public sealed class SessionMcpMounts : ISingletonService
             _ => new SessionMcpSet(context, Array.Empty<string>().ToFrozenSet(StringComparer.OrdinalIgnoreCase)),
             (_, current) => current with { Context = current.Context?.Manager == SessionMcpManager.Assistant
                 ? context with { Manager = SessionMcpManager.Assistant } : context });
-        Changed?.Invoke(paneId);
+        _NotifySelectionChanged(paneId);
     }
 
     public SessionMcpSet? Set(string paneId) => _mounted.GetValueOrDefault(paneId);
 
     public SessionMcpConnectionReport? ConnectionReport(string paneId) => _connections.GetValueOrDefault(paneId);
+
+    public void RestrictPluginOwnedServers(string paneId, string pluginId, IReadOnlySet<string> names)
+    {
+        var owned = (pluginId, names.ToFrozenSet(StringComparer.OrdinalIgnoreCase));
+        _mounted.AddOrUpdate(paneId,
+            _ => new SessionMcpSet(null, Array.Empty<string>().ToFrozenSet(StringComparer.OrdinalIgnoreCase)) { PluginOwnedServers = owned },
+            (_, current) => current with { PluginOwnedServers = owned });
+    }
 
     public void RestrictDelegation(string paneId, IReadOnlySet<string> ceiling)
     {
@@ -35,10 +44,13 @@ public sealed class SessionMcpMounts : ISingletonService
         _mounted.AddOrUpdate(paneId,
             _ => new SessionMcpSet(null, Array.Empty<string>().ToFrozenSet(StringComparer.OrdinalIgnoreCase)) { DelegationCeiling = names },
             (_, current) => current with { DelegationCeiling = names });
-        Changed?.Invoke(paneId);
+        _NotifySelectionChanged(paneId);
     }
 
-    public bool TryChange(string paneId, SessionMcpSet expected, string name, bool add)
+    public bool TryChange(string paneId, SessionMcpSet expected, string name, bool add) =>
+        TryChange(paneId, expected, name, add, owningPluginId: null);
+
+    public bool TryChange(string paneId, SessionMcpSet expected, string name, bool add, string? owningPluginId)
     {
         var names = expected.ServerNames.ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (add)
@@ -49,11 +61,23 @@ public sealed class SessionMcpMounts : ISingletonService
         {
             names.Remove(name);
         }
-        if (!_mounted.TryUpdate(paneId, expected with { PreserveSelection = true, ServerNames = names.ToFrozenSet(StringComparer.OrdinalIgnoreCase) }, expected))
+        var owned = expected.PluginOwnedServers;
+        if (add && owningPluginId is not null)
+        {
+            var ownedNames = (owned?.Names ?? Array.Empty<string>().ToFrozenSet(StringComparer.OrdinalIgnoreCase))
+                .Append(name).ToFrozenSet(StringComparer.OrdinalIgnoreCase);
+            owned = (owningPluginId, ownedNames);
+        }
+        if (!_mounted.TryUpdate(paneId, expected with
+        {
+            PreserveSelection = true,
+            ServerNames = names.ToFrozenSet(StringComparer.OrdinalIgnoreCase),
+            PluginOwnedServers = owned,
+        }, expected))
         {
             return false;
         }
-        Changed?.Invoke(paneId);
+        _NotifySelectionChanged(paneId);
         return true;
     }
 
@@ -69,9 +93,10 @@ public sealed class SessionMcpMounts : ISingletonService
         Reported?.Invoke(paneId, connectedServerNames, issues ?? []);
     }
 
-    public void ReportConnections(string paneId, IReadOnlyList<string> connectedServerNames, IReadOnlyList<McpServerConnectionIssue> issues, Action<Exception> onHandlerError)
+    // AC-2423: settled=false is a stand-in while servers still connect; an empty list then is not "nothing mounted".
+    public void ReportConnections(string paneId, IReadOnlyList<string> connectedServerNames, IReadOnlyList<McpServerConnectionIssue> issues, Action<Exception> onHandlerError, bool settled = true)
     {
-        _connections[paneId] = new([.. connectedServerNames], [.. issues]);
+        _connections[paneId] = new([.. connectedServerNames], [.. issues], settled);
         Changed?.Invoke(paneId);
         foreach (var handler in Reported?.GetInvocationList() ?? [])
         {
@@ -99,6 +124,12 @@ public sealed class SessionMcpMounts : ISingletonService
                 ServerNames = names,
                 PreserveSelection = preserveSelection || current.Context?.Manager == SessionMcpManager.Assistant,
             });
+        _NotifySelectionChanged(paneId);
+    }
+
+    private void _NotifySelectionChanged(string paneId)
+    {
+        SelectionChanged?.Invoke(paneId);
         Changed?.Invoke(paneId);
     }
 
@@ -108,4 +139,4 @@ public sealed class SessionMcpMounts : ISingletonService
         _mounted.TryGetValue(paneId, out var set) && set.ServerNames.Contains(serverName);
 }
 
-public sealed record SessionMcpConnectionReport(IReadOnlyList<string> ConnectedServerNames, IReadOnlyList<McpServerConnectionIssue> Issues);
+public sealed record SessionMcpConnectionReport(IReadOnlyList<string> ConnectedServerNames, IReadOnlyList<McpServerConnectionIssue> Issues, bool Settled = true);

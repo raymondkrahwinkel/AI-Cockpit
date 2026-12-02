@@ -50,10 +50,21 @@ internal sealed partial class VaultHub
         }
     }
 
-    public static string GrantKey(string reference, string variable, IReadOnlyList<string> argv) =>
-        JsonSerializer.Serialize<string[]>([reference, variable, .. argv], StateOptions);
+    public static string GrantKey(VaultGrant grant) => JsonSerializer.Serialize(grant, StateOptions);
 
-    public static string ReferenceOf(string grantKey) => JsonSerializer.Deserialize<string[]>(grantKey, StateOptions)?[0] ?? string.Empty;
+    public static string ReferenceOf(string grantKey)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(grantKey);
+            return document.RootElement.ValueKind == JsonValueKind.Array && document.RootElement.GetArrayLength() > 0 ? document.RootElement[0].GetString() ?? string.Empty
+                : document.RootElement.GetProperty(nameof(VaultGrant.Reference)).GetString() ?? string.Empty;
+        }
+        catch (Exception exception) when (exception is JsonException or InvalidOperationException or KeyNotFoundException)
+        {
+            return string.Empty;
+        }
+    }
 
     // The pane's own grants and, when it has a project, that project's; an unreadable state grants nothing.
     public async Task<(IReadOnlySet<string> Session, IReadOnlySet<string> Project)> GrantsForAsync(
@@ -77,12 +88,18 @@ internal sealed partial class VaultHub
     }
 
     // Starts the run's process only while `lease` holds and `stillWanted` does. Serialised with every revoke and ended
-    // session, so none can land between this check and the start.
+    // session, so none can land between this check and the start: each of those raises the lease's generation.
+    // AC-2390: `stillWanted` calls into a plugin (CanWrite), so it is asked before `_gate`, never under it.
     public bool TryStart(VaultLease lease, Func<bool> stillWanted, Action start)
     {
+        if (!stillWanted())
+        {
+            return false;
+        }
+
         lock (_gate)
         {
-            if (!_Holds(lease) || !stillWanted())
+            if (!_Holds(lease))
             {
                 return false;
             }
@@ -221,13 +238,13 @@ internal sealed partial class VaultHub
         await AuditAsync("Revoked", null, reference, cancellationToken: cancellationToken).ConfigureAwait(false);
     }
 
-    public Task<bool> AuditAsync(string kind, string? paneId, string? item, int? count = null, CancellationToken cancellationToken = default) =>
-        TryAppendAuditAsync(new VaultAuditEvent(DateTimeOffset.UtcNow, kind, paneId, item, count), cancellationToken);
+    public Task<bool> AuditAsync(string kind, string? paneId, string? item, int? count = null, string? detail = null, CancellationToken cancellationToken = default) =>
+        TryAppendAuditAsync(new VaultAuditEvent(DateTimeOffset.UtcNow, kind, paneId, item, count, detail), cancellationToken);
 
     // One toast per closed period, so repeated calls do not stack them.
     public void ShowUnavailable()
     {
-        lock (_gate)
+        lock (_availabilityGate)
         {
             if (_isUnavailableToastShown)
             {

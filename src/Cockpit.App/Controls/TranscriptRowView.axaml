@@ -298,7 +298,6 @@
                             AutomationProperties.AcceleratorKey="M">
                         <materialIcons:MaterialIcon Kind="DragVertical" Width="13" Height="13"/>
                     </Button>
-                    <!-- AC-935: reply is scoped to the assistant chat only — see ReplyEnabled's own remarks. -->
                     <Button Classes="Subtle Compact"
                             IsVisible="{Binding $parent[controls:TranscriptRowView].ReplyEnabled}"
                             Command="{Binding Session.SetReplyTargetCommand}"
@@ -492,7 +491,6 @@
                                 AutomationProperties.AcceleratorKey="M">
                             <materialIcons:MaterialIcon Kind="DragVertical" Width="13" Height="13"/>
                         </Button>
-                        <!-- AC-935: reply is scoped to the assistant chat only — see ReplyEnabled's own remarks. -->
                         <Button Classes="Subtle Compact"
                                 IsVisible="{Binding $parent[controls:TranscriptRowView].ReplyEnabled}"
                                 Command="{Binding Session.SetReplyTargetCommand}"

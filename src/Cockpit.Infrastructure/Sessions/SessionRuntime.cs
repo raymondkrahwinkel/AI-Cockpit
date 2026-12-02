@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Cockpit.Core.Abstractions.Sessions;
 using Cockpit.Core.Profiles;
 using Cockpit.Core.Provisioning;
@@ -38,6 +39,7 @@ internal sealed class SessionRuntime : ISessionRuntime
     private readonly Lock _eventsLock = new();
 
     private ISessionDriver? _driver;
+    private SessionContextUsage _contextUsage;
     private readonly IModelImageInput? _imageInput;
     private readonly ISessionProfileStore? _profiles;
     private string? _model;
@@ -85,6 +87,8 @@ internal sealed class SessionRuntime : ISessionRuntime
     private ProvisionPolicy? _policy;
     private CancellationTokenSource? _lifetime;
     private Task? _pump;
+    private volatile bool _stopping;
+    private volatile bool _providerStreamFailed;
 
     // The OS ceiling around this session's process tree, while it has one (AC-661).
     private IDisposable? _memoryCap;
@@ -295,12 +299,40 @@ internal sealed class SessionRuntime : ISessionRuntime
     // The process this session runs in, once its driver started one (#78) — null for a provider that is an HTTP call rather than a process.
     public int? ProcessId => _driver?.ProcessId;
 
-    public SessionStatusFeed? CurrentStatus => _driver?.CurrentStatus;
+    public SessionStatusFeed? CurrentStatus
+    {
+        get
+        {
+            lock (_eventsLock)
+            {
+                var status = _driver?.CurrentStatus;
+                if (status is { HasAny: true })
+                {
+                    // A provider can clear its token count after a compaction. A missing feed changes neither field.
+                    _contextUsage = new SessionContextUsage(status.ContextUsedPercent ?? _contextUsage.UsedPercent, status.ContextTokens);
+                }
+
+                return status;
+            }
+        }
+    }
+
+    public SessionContextUsage ContextUsage
+    {
+        get
+        {
+            lock (_eventsLock)
+            {
+                _ = CurrentStatus;
+                return _contextUsage;
+            }
+        }
+    }
 
     public IReadOnlyList<SessionLiveOption> LiveOptions => _driver?.LiveOptions ?? [];
 
     // AC-693: the pump ends when the driver's stream does, so a death out of band shows here, not only at DisposeAsync.
-    public bool IsRunning => _pump is { IsCompleted: false };
+    public bool IsRunning => !_stopping && !_providerStreamFailed && _pump is { IsCompleted: false };
 
     public ProvisionPolicy? Policy => _policy;
 
@@ -361,7 +393,8 @@ internal sealed class SessionRuntime : ISessionRuntime
 
         // AC-661: cap the driver's own child (a spawned CLI) the moment it exists, before it has run a turn and
         // spawned anything itself. A provider that is an HTTP call has no process and nothing to cap.
-        if (_driver.ProcessId is { } processId)
+        int? startedProcessId = _driver.ProcessId;
+        if (startedProcessId is { } processId)
         {
             var anchorPane = launchOptions?.GetValueOrDefault(WellKnownPluginSessionOptions.PaneId);
             _processAnchor = _processAnchorFactory?.Anchor(processId, anchorPane,
@@ -373,7 +406,7 @@ internal sealed class SessionRuntime : ISessionRuntime
             }
         }
 
-        _pump = _PumpEventsAsync(_lifetime.Token);
+        _pump = _PumpEventsAsync(startedProcessId.HasValue, _lifetime.Token);
     }
 
     public Task SendUserMessageAsync(string text, IReadOnlyList<ImageAttachment>? images = null, CancellationToken cancellationToken = default)
@@ -383,14 +416,19 @@ internal sealed class SessionRuntime : ISessionRuntime
             throw new InvalidOperationException("This model does not support image input.");
         }
 
-        return _driver?.SendUserMessageAsync(text, images, cancellationToken) ?? Task.CompletedTask;
+        if (_stopping || _providerStreamFailed || _driver is not { } driver)
+        {
+            throw new InvalidOperationException("This session's provider is no longer running.");
+        }
+
+        return driver.SendUserMessageAsync(text, images, cancellationToken);
     }
 
     public Task InterruptAsync(CancellationToken cancellationToken = default) =>
         _driver?.InterruptAsync(cancellationToken) ?? Task.CompletedTask;
 
-    public Task CompactContextAsync(CancellationToken cancellationToken = default) =>
-        _driver?.CompactContextAsync(cancellationToken) ?? Task.CompletedTask;
+    public Task CompactContextAsync(string? focus = null, CancellationToken cancellationToken = default) =>
+        _driver?.CompactContextAsync(focus, cancellationToken) ?? Task.CompletedTask;
 
     public async Task SetPermissionModeAsync(string mode, CancellationToken cancellationToken = default)
     {
@@ -487,6 +525,7 @@ internal sealed class SessionRuntime : ISessionRuntime
 
     public async ValueTask DisposeAsync()
     {
+        _stopping = true;
         lock (_visionLock)
         {
             ++_visionRevision;
@@ -506,10 +545,9 @@ internal sealed class SessionRuntime : ISessionRuntime
             {
                 await _driver.InterruptAsync().WaitAsync(InterruptGrace);
             }
-            catch (Exception)
+            catch (Exception exception)
             {
-                // Best-effort: a session that is already gone, or that did not answer in time, must not make
-                // closing it throw or wait longer.
+                _LogTeardownFailure("interrupt", exception);
             }
         }
 
@@ -524,9 +562,9 @@ internal sealed class SessionRuntime : ISessionRuntime
             {
                 await Task.WhenAll(_pump ?? Task.CompletedTask, _visionRead);
             }
-            catch (Exception)
+            catch (Exception exception)
             {
-                // Teardown is best-effort: a failed provider stream must not retain the driver or cap.
+                _LogTeardownFailure("event pump and vision", exception);
             }
 
             _pump = null;
@@ -534,17 +572,19 @@ internal sealed class SessionRuntime : ISessionRuntime
 
         if (_driver is not null)
         {
+            long started = Stopwatch.GetTimestamp();
             try
             {
                 await _driver.DisposeAsync();
             }
-            catch (Exception)
+            catch (Exception exception)
             {
-                // Best-effort: a failed driver must not retain the remaining session resources.
+                _LogTeardownFailure("provider dispose", exception);
             }
             finally
             {
                 _driver = null;
+                _logger?.LogInformation("Pane {PaneId} provider dispose finished after {ElapsedMs} ms.", _paneId, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
             }
         }
 
@@ -552,9 +592,9 @@ internal sealed class SessionRuntime : ISessionRuntime
         {
             _processAnchor?.Dispose();
         }
-        catch (Exception)
+        catch (Exception exception)
         {
-            // Best-effort teardown continues with the memory limiter.
+            _LogTeardownFailure("process anchor dispose", exception);
         }
         finally
         {
@@ -566,9 +606,9 @@ internal sealed class SessionRuntime : ISessionRuntime
         {
             _memoryCap?.Dispose();
         }
-        catch (Exception)
+        catch (Exception exception)
         {
-            // Best-effort teardown continues with the lifetime.
+            _LogTeardownFailure("memory cap dispose", exception);
         }
         finally
         {
@@ -579,15 +619,18 @@ internal sealed class SessionRuntime : ISessionRuntime
         {
             _lifetime?.Dispose();
         }
-        catch (Exception)
+        catch (Exception exception)
         {
-            // Best-effort teardown has no remaining resources to retain.
+            _LogTeardownFailure("lifetime dispose", exception);
         }
         finally
         {
             _lifetime = null;
         }
     }
+
+    private void _LogTeardownFailure(string step, Exception exception) =>
+        _logger?.LogWarning("Pane {PaneId} {Step} failed ({ErrorType}).", _paneId, step, exception.GetType().Name);
 
     private async Task<ProvisionPolicy?> _ReadPolicyAsync(CancellationToken cancellationToken) =>
         _orgPolicy is null ? null : await _orgPolicy.ReadAsync(cancellationToken);
@@ -633,7 +676,7 @@ internal sealed class SessionRuntime : ISessionRuntime
         }
     }
 
-    private async Task _PumpEventsAsync(CancellationToken cancellationToken)
+    private async Task _PumpEventsAsync(bool startedWithProcess, CancellationToken cancellationToken)
     {
         if (_driver is null)
         {
@@ -651,57 +694,80 @@ internal sealed class SessionRuntime : ISessionRuntime
                 _Publish(evt);
             }
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested || _stopping)
         {
             // Expected on shutdown.
             return;
         }
         catch (Exception exception)
         {
-            _Publish(new SessionError
+            _providerStreamFailed = true;
+            if (!_stopping && !cancellationToken.IsCancellationRequested)
             {
-                SessionId = _lastSessionId,
-                Message = $"This session's provider stream ended in an error: {exception.Message}",
-            });
+                _Publish(new SessionError
+                {
+                    SessionId = _lastSessionId,
+                    Message = $"This session's provider stream ended in an error: {exception.Message}",
+                    IsTerminal = true,
+                });
+            }
             return;
         }
 
-        await _ReportOomdKillAsync(cancellationToken);
+        // A clean event-stream end only signals a lost provider when a subprocess was observed at start.
+        if (!startedWithProcess)
+        {
+            return;
+        }
+
+        _providerStreamFailed = true;
+        if (!_stopping && !cancellationToken.IsCancellationRequested)
+        {
+            string? oomdMessage = await _OomdKillMessageAsync(cancellationToken);
+            if (!_stopping && !cancellationToken.IsCancellationRequested)
+            {
+                _Publish(new SessionError
+                {
+                    SessionId = _lastSessionId,
+                    Message = oomdMessage ?? "This session's provider stopped unexpectedly.",
+                    IsTerminal = true,
+                });
+            }
+        }
     }
 
     // AC-1060: the stream ended on its own. `systemd-oomd` kills the whole cgroup, so there is no exit code and
     // no last line to read — its journal naming this session's group is the only fact that says what happened.
-    private async Task _ReportOomdKillAsync(CancellationToken cancellationToken)
+    private async Task<string?> _OomdKillMessageAsync(CancellationToken cancellationToken)
     {
         // Silence unless there is evidence: a session the operator closed also ends here when its process goes
         // before the lifetime is cancelled, and a guessed cause is what criterion 2 exists to avoid.
         if (cancellationToken.IsCancellationRequested || _cgroupName is not { } group)
         {
-            return;
+            return null;
         }
 
         if (await LinuxOomdJournal.FindKillAsync(group) is not { } kill)
         {
-            return;
+            return null;
         }
 
         var because = kill.Pressure.Length > 0
             ? $" — memory pressure in the slice it sits in was {kill.Pressure}"
             : string.Empty;
 
-        _Publish(new SessionError
-        {
-            // The conversation this row belongs to, as the driver last reported it — the kill itself carries no
-            // session id, and a row without one is attributed to no conversation at all.
-            SessionId = _lastSessionId,
-            Message = "This session was killed by systemd-oomd, not by anything in the session or in Cockpit. "
-                + $"Its whole cgroup ({kill.CgroupName}) went at once{because}.",
-        });
+        return "This session was killed by systemd-oomd, not by anything in the session or in Cockpit. "
+            + $"Its whole cgroup ({kill.CgroupName}) went at once{because}.";
     }
 
     private void _Publish(SessionEvent evt)
     {
         _Append(evt);
+        if (evt is TurnCompleted { ParentToolUseId: null })
+        {
+            _ = CurrentStatus;
+        }
+
         EventAppended?.Invoke(evt);
     }
 

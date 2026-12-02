@@ -31,18 +31,62 @@ internal sealed class SessionUsageMeter
     // Back to zero for a conversation that starts over in the same pane (AC-564's context clear).
     public void Reset() => Totals = SessionUsageTotals.None;
 
-    // Compact one-line meter, e.g. `45.2k tok · $0.0123` — the cost is dropped when the provider reports none (local models).
+    // Compact one-line meter, e.g. `45.2k tok · 87% cache · $0.0123` — an unknown cache rate and an unreported cost are dropped.
     public string Summary =>
-        TotalCostUsd > 0
-            ? $"{FormatTokens(TotalTokens)} tok · {FormatCost(TotalCostUsd)}"
-            : $"{FormatTokens(TotalTokens)} tok";
+        $"{FormatTokens(TotalTokens)} tok" +
+        (Totals.CacheHitRate is { } rate ? $" · {FormatHitRate(rate)} cache" : string.Empty) +
+        (TotalCostUsd > 0 ? $" · {FormatCost(TotalCostUsd)}" : string.Empty);
 
     // Per-bucket breakdown for the meter's hover text.
     public string Tooltip =>
         $"Input {FormatTokens(InputTokens)} · Output {FormatTokens(OutputTokens)} · " +
         $"Cache read {FormatTokens(CacheReadInputTokens)} · Cache write {FormatTokens(CacheCreationInputTokens)}" +
+        _CacheCreationSplit +
         (TotalCostUsd > 0 ? $" · {FormatCost(TotalCostUsd)}" : string.Empty) +
-        $" · {Turns} turn{(Turns == 1 ? string.Empty : "s")}";
+        $" · {Turns} turn{(Turns == 1 ? string.Empty : "s")}\n" +
+        CacheHitLine;
+
+    private string _CacheCreationSplit =>
+        Totals.CacheCreation5mInputTokens is null && Totals.CacheCreation1hInputTokens is null
+            ? string.Empty
+            : $" (5m {_FormatOptionalTokens(Totals.CacheCreation5mInputTokens)} · 1h {_FormatOptionalTokens(Totals.CacheCreation1hInputTokens)})";
+
+    private static string _FormatOptionalTokens(int? tokens) => tokens is { } count ? FormatTokens(count) : "n/a";
+
+    public string CacheHitLine => Totals.CacheHitRate is { } session
+        ? $"Cache hit: {FormatHitRate(session)} session · {FormatHitRate(Totals.LastTurn?.CacheHitRate)} last turn"
+        : "Cache hit: n/a (provider reports no cache)";
+
+    // AC-2408: the first turns are mostly cache writes, so the pill does not colour before the third.
+    public UsagePillItem CacheHitPill(double warnBelowPercent) => new(
+        $"cache {FormatHitRate(Totals.CacheHitRate)}",
+        Turns >= 3 && Totals.CacheHitRate is { } rate
+            ? UsageSeverity.LowBrushKeyFor(rate * 100, warnBelowPercent)
+            : "CockpitTextSecondaryBrush",
+        CacheHitLine);
+
+    // AC-2413: how long the prompt cache stays warm; null while the TTL or the start it counts from is unknown. The multipliers are Anthropic's
+    // cache-write prices, the only provider that reports a TTL.
+    public (UsagePillItem Pill, bool IsWarm)? CacheWarmth(DateTimeOffset now, long? contextTokens)
+    {
+        if (Totals is not { LastCacheTtl: { } ttl, CacheTouchedAt: { } touchedAt })
+        {
+            return null;
+        }
+
+        // Capped at the TTL: a remote host's clock may run ahead of this one.
+        var seconds = (int)Math.Ceiling(Math.Min((touchedAt + ttl - now).TotalSeconds, ttl.TotalSeconds));
+        var rewrite = contextTokens is { } count ? $"~{FormatTokens(count)} tokens" : "the context";
+        var price = ttl > TimeSpan.FromMinutes(5) ? "~2×" : "~1.25×";
+        var cost = $"re-writes {rewrite} to the cache ({price} input)";
+
+        return seconds > 0
+            ? (new UsagePillItem(
+                $"cache warm {seconds / 60}:{seconds % 60:00}",
+                seconds <= 60 ? "CockpitStatusWaitingBrush" : "CockpitTextSecondaryBrush",
+                $"Once cold, the next turn {cost}"), true)
+            : (new UsagePillItem("cache cold", "CockpitTextFaintBrush", $"Next turn {cost}"), false);
+    }
 
     // 950 → "950", 45210 → "45.2k", 2_300_000 → "2.30M": one glanceable number that never runs long.
     internal static string FormatTokens(long tokens) => tokens switch
@@ -51,6 +95,10 @@ internal sealed class SessionUsageMeter
         < 1_000_000 => (tokens / 1_000.0).ToString("0.0", CultureInfo.InvariantCulture) + "k",
         _ => (tokens / 1_000_000.0).ToString("0.00", CultureInfo.InvariantCulture) + "M",
     };
+
+    // A provider that says nothing about its cache reads as unknown, never as 0%.
+    internal static string FormatHitRate(double? rate) =>
+        rate is { } share ? (share * 100).ToString("0", CultureInfo.InvariantCulture) + "%" : "n/a";
 
     // Sub-dollar sessions need the extra digits to not read as "$0.00"; a dollar or more only needs cents.
     internal static string FormatCost(double costUsd) =>

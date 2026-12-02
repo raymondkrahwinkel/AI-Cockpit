@@ -11,6 +11,8 @@ public sealed class WorkspaceStorage(IPluginStorage inner, string workspaceId) :
 
     public void Set<T>(string key, T value) => inner.Set(_Scope(key), value);
 
+    public Task SetAsync<T>(string key, T value) => inner.SetAsync(_Scope(key), value);
+
     public void SetSecret(string key, string value) => inner.SetSecret(_Scope(key), value);
 
     public string? GetSecret(string key) => inner.GetSecret(_Scope(key));

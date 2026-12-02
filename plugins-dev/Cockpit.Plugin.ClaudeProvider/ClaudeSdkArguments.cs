@@ -44,7 +44,9 @@ internal static class ClaudeSdkArguments
         string? appendSystemPromptPath = null,
         string? mcpConfigPath = null,
         bool strictMcpConfig = false,
-        IReadOnlyDictionary<string, string>? environment = null)
+        IReadOnlyDictionary<string, string>? environment = null,
+        string? pluginSelection = null,
+        string stateDirectory = "")
     {
         var effectiveMode = string.IsNullOrWhiteSpace(permissionMode) ? "default" : permissionMode;
 
@@ -59,6 +61,7 @@ internal static class ClaudeSdkArguments
 
         var settings = new JsonObject();
         ClaudeSandbox.Apply(settings, environment);
+        ClaudePluginSelection.Apply(settings, pluginSelection, stateDirectory);
         if (settings.Count > 0)
         {
             arguments.Add("--settings");

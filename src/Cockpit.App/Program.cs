@@ -1,8 +1,8 @@
 using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Media;
+using Avalonia.Platform;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Cockpit.App.Composition;
 using Cockpit.App.Plugins;
@@ -12,6 +12,8 @@ using Cockpit.App.Views;
 using Cockpit.Core;
 using Cockpit.Core.Abstractions.Mcp;
 using Cockpit.Core.Configuration;
+using Cockpit.Core.Layout;
+using Cockpit.Core.Rendering;
 using Cockpit.Core.Startup;
 using Cockpit.Core.Updates;
 using Cockpit.Infrastructure.Assistant;
@@ -19,20 +21,33 @@ using Cockpit.Infrastructure.BackendApi;
 using Cockpit.Infrastructure.Configuration;
 using Cockpit.Infrastructure;
 using Cockpit.Infrastructure.Hosting;
+using Cockpit.Infrastructure.Layout;
 using Cockpit.Infrastructure.Plugins;
 using Cockpit.Infrastructure.Provisioning;
+using Cockpit.Infrastructure.Rendering;
+using Cockpit.Infrastructure.Voice;
 using Velopack;
 
 namespace Cockpit.App;
 
 sealed class Program
 {
+    private static RenderingSettings? _startupRenderingSettings;
+    internal static RenderBackendChoice? StartupRenderBackend => _startupRenderingSettings?.Backend;
+    internal static string? StartupGpuDeviceName => _startupRenderingSettings?.GpuDeviceName;
+
     // AC-883: internal rather than private so a view test can populate the container and then prove a pane did
     // *not* reach into it. With it null, "resolved nothing" and "was never allowed to resolve" look identical.
-    public static IServiceProvider Services { get; internal set; } = null!;
+    public static volatile IServiceProvider Services = null!;
 
     // AC-1827: null for a start with no splash (a remote window, the tests).
     internal static StartupSequence? Startup { get; private set; }
+    internal static Task? StartupWork { get; private set; }
+    internal static WindowBounds? StartupMainBounds { get; private set; }
+    internal static StartupTimeline? Timeline { get; private set; }
+    private static readonly TaskCompletionSource _avaloniaReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private static readonly CancellationTokenSource _startupStopping = new();
+    private static IDisposable? _avaloniaStartup;
 
     // AC-1505: what `--provision` brought in and AC-1506 applied; a failure opens the wizard with its reason.
     internal static ProvisioningOutcome? Provisioning { get; set; }
@@ -90,16 +105,27 @@ sealed class Program
         // Mark this process — and therefore every session it spawns — as running inside AI-Cockpit, then restrict
         // leftover credential files before any state access. Set before anything can spawn a session.
         CockpitBackend.MarkProcess();
+        if (OperatingSystem.IsWindows())
+        {
+            _startupRenderingSettings = RenderBackendConfig.Read();
+            _SetBrowserGpuArguments(_startupRenderingSettings.GpuDeviceName);
+        }
 
         var logPath = CockpitBuild.LogPath;
 
         // One logger factory shared between the pre-container plugin pass (below) and DI, so both write
         // to the same file — a second FileLoggerProvider would truncate the log a second time at startup.
         using var fileLogger = new Cockpit.App.Logging.FileLoggerProvider(logPath);
+        // AC-2444: the Depot plugin (mobile relay, pairing) and the OAuth sign-in lines, kept apart for days.
+        using var connectionsLogger = new Cockpit.App.Logging.FileLoggerProvider(
+            Path.Combine(Path.GetDirectoryName(logPath) ?? string.Empty, "connections.log"),
+            category => category.StartsWith("Cockpit.Plugin.Depot", StringComparison.Ordinal)
+                || category.StartsWith("Cockpit.Infrastructure.Mcp.McpOAuth", StringComparison.Ordinal));
         using var loggerFactory = LoggerFactory.Create(builder =>
         {
             builder.AddConsole();
             builder.AddProvider(fileLogger);
+            builder.AddProvider(connectionsLogger);
         });
         using var installationInstance = InstallationInstanceGuard.Acquire(
             loggerFactory.CreateLogger<InstallationInstanceGuard>());
@@ -110,10 +136,15 @@ sealed class Program
         Cockpit.App.Logging.LifecycleLog.Write(
             $"Cockpit {Cockpit.Core.Plugins.HostVersionInfo.Current} starting: pid {Environment.ProcessId}, args [{string.Join(' ', ProvisioningEntry.RedactArguments(args))}].");
 
+        var timeline = new StartupTimeline(loggerFactory.CreateLogger<StartupTimeline>());
+        Timeline = timeline;
+        var audioSpike = args.Contains("--audio-spike");
         // AC-1827: the heavy half of the start is the splash's first two steps; the single-instance claim above stays first.
         Startup = new StartupSequence();
         Startup.AddCore("Loading settings…", _ => _OnStaThread(() =>
         {
+            _startupStopping.Token.ThrowIfCancellationRequested();
+            using var phase = timeline.Measure("host settings");
             // Up front, before anything resolves a tool or spawns a session: the PATH repair and the stale-process sweep.
             CockpitBackend.RepairProcess(loggerFactory);
 
@@ -124,39 +155,53 @@ sealed class Program
                     provisionUrl,
                     args.Contains(ProvisioningEntry.ReapplyArgument),
                     CockpitBuild.StateRoot,
-                    loggerFactory.CreateLogger("Cockpit.Provisioning")).GetAwaiter().GetResult();
+                    loggerFactory.CreateLogger("Cockpit.Provisioning"), _startupStopping.Token).GetAwaiter().GetResult();
             }
 
             CockpitBackend.ApplyIncomingSettings(loggerFactory);
         }), essential: true);
-        Startup.AddCore("Loading plugins…", _ => _OnStaThread(() =>
+        Startup.AddCore("Loading plugins…", async _ =>
         {
-            // Plugins are discovered before the container is built so they can register services (#14). Safe mode is a
-            // UI-independent command-line escape hatch that still discovers them but loads none (AC-478). AC-2039: a
-            // start the last one did not finish turns off what it named, or goes to safe mode by itself.
-            var attempt = StartupAttempt.Begin(loggerFactory.CreateLogger<StartupAttempt>());
-            var backend = CockpitBackend.Build(
-                loggerFactory,
-                services =>
-                {
-                    AddDesktop(services, loggerFactory);
-                    services.AddSingleton(attempt);
-                },
-                args.Contains(PluginManager.SafeModeArgument) || attempt.SafeMode ? PluginStartup.SafeMode : PluginStartup.Load,
-                applyIncomingSettings: false,
-                enableStorageMaintenance: true);
-            Services = backend.Services;
-
-            // The hosted services, then the worktree reconcile; the planners follow once the main window is up (App).
-            if (!args.Contains("--audio-spike"))
+            if (!audioSpike)
             {
-                backend.Start();
+                await _avaloniaReady.Task.WaitAsync(_startupStopping.Token).ConfigureAwait(false);
             }
-        }), essential: true);
 
-        if (args.Contains("--audio-spike"))
+            await _OnStaThread(() =>
+            {
+                _startupStopping.Token.ThrowIfCancellationRequested();
+                // AC-2039: an unfinished start turns off the named plugin or enters safe mode.
+                var attempt = StartupAttempt.Begin(loggerFactory.CreateLogger<StartupAttempt>());
+                var backend = CockpitBackend.Build(
+                    loggerFactory,
+                    services =>
+                    {
+                        AddDesktop(services, loggerFactory);
+                        services.AddSingleton(attempt);
+                    },
+                    args.Contains(PluginManager.SafeModeArgument) || attempt.SafeMode ? PluginStartup.SafeMode : PluginStartup.Load,
+                    applyIncomingSettings: false,
+                    enableStorageMaintenance: true,
+                    startupTimeline: timeline);
+                if (!_PublishServices(backend.Services))
+                {
+                    attempt.Complete();
+                    backend.Services.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                    _startupStopping.Token.ThrowIfCancellationRequested();
+                }
+
+                if (!audioSpike)
+                {
+                    using var phase = timeline.Measure("host start");
+                    backend.Start(_startupStopping.Token);
+                }
+            }).ConfigureAwait(false);
+        }, essential: true);
+
+        if (audioSpike)
         {
             Startup.RunPendingAsync().GetAwaiter().GetResult();
+            timeline.Complete("audio spike");
             AudioSpike.RunAsync(Services).GetAwaiter().GetResult();
             return;
         }
@@ -207,27 +252,51 @@ sealed class Program
                     Avalonia.Threading.Dispatcher.UIThread.Post(app.RequestQuit);
                 })).ToList();
 
+        var exitCode = 0;
         try
         {
-            BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
+            _avaloniaStartup = timeline.Measure("Avalonia/UI");
+            var app = BuildAvaloniaApp();
+            StartupMainBounds = StartupWindowBounds.ReadMain();
+            // Prepare settings alongside Avalonia. Plugin and host startup wait for the desktop to be ready.
+            StartupWork = Startup.RunPendingAsync();
+            exitCode = app.StartWithClassicDesktopLifetime(args);
+        }
+        catch (Exception exception)
+        {
+            exitCode = 1;
+            Cockpit.App.Logging.LifecycleLog.Write($"Desktop lifetime failed: {exception}");
         }
         finally
         {
-            // The last line the app itself can write. A log whose tail is ordinary activity and then simply stops
-            // never reached here: nothing in the process asked to shut down, so it was ended from outside.
+            Interlocked.Exchange(ref _avaloniaStartup, null)?.Dispose();
             Cockpit.App.Logging.LifecycleLog.Write("Desktop lifetime ended; tearing down sessions and exiting.");
 
-            // A hard-exit watchdog bounds wedged teardown (#32), after bounded child cleanup. Deriving its deadline
-            // from the teardown budget prevents the old 4s/10s mismatch from cutting off credential-file cleanup
-            // while preserving prompt exit (AC-956).
-            StartExitWatchdog(TeardownBudget + TimeSpan.FromSeconds(1));
-
-            // After bounded child cleanup, hard-exit: Kestrel StopAsync can ignore cancellation while draining SSE,
-            // and SoundFlow native disposal can hang. The OS reclaims the loopback socket anyway.
             DisposeCockpit();
+            timeline.Complete(exitCode == 0 ? "desktop lifetime ended" : "failed");
             fileLogger.Flush();
             GC.KeepAlive(signals);
-            Environment.Exit(0);
+            Environment.Exit(exitCode);
+        }
+    }
+
+    internal static void CompleteAvaloniaStartup()
+    {
+        Interlocked.Exchange(ref _avaloniaStartup, null)?.Dispose();
+        _avaloniaReady.TrySetResult();
+    }
+
+    private static bool _PublishServices(IServiceProvider services)
+    {
+        lock (_teardownGate)
+        {
+            if (_startupStopping.IsCancellationRequested)
+            {
+                return false;
+            }
+
+            Services = services;
+            return true;
         }
     }
 
@@ -472,30 +541,34 @@ sealed class Program
     // practice; naming it here is what makes that a decision rather than a coincidence.
     private static readonly TimeSpan TeardownBudget = TimeSpan.FromSeconds(3);
 
-    // Set by whichever route enters the teardown first, so the fallback below cannot run it a second time.
-    private static int _teardownEntered;
+    private static readonly TimeSpan StartupShutdownBudget = TimeSpan.FromSeconds(3);
+    private static readonly Lock _teardownGate = new();
+    private static Task? _teardown;
 
-    // AC-958: every await in the teardown chain posts its continuation to the dispatcher, so this only finishes while
-    // the loop is still pumping — App holds the shutdown open and calls it there; from Main's finally it wedges.
-    internal static async Task TearDownCockpitAsync()
+    internal static Task TearDownCockpitAsync() => _GetTeardown(desktopRunning: true);
+
+    private static Task _GetTeardown(bool desktopRunning)
     {
-        if (Interlocked.Exchange(ref _teardownEntered, 1) == 1)
+        lock (_teardownGate)
         {
-            return;
+            return _teardown ??= _TearDownCockpitAsync(desktopRunning);
         }
+    }
 
-        // AC-2039: a quit or restart the operator asked for is not a crash, whatever the teardown below does next.
-        CompleteStartupAttempt();
-
-        // Started here and not only in Main's finally: while the shutdown is held open for this, nothing else bounds
-        // the process, and a wedged teardown must never hold the exit up (bug #32).
-        StartExitWatchdog(TeardownBudget + TimeSpan.FromSeconds(1));
+    private static async Task _TearDownCockpitAsync(bool desktopRunning)
+    {
+        var startupBudget = StartupWork is { IsCompleted: false } ? StartupShutdownBudget : TimeSpan.Zero;
+        StartExitWatchdog(startupBudget + TeardownBudget + TimeSpan.FromSeconds(1));
+        var continuation = desktopRunning ? ConfigureAwaitOptions.ContinueOnCapturedContext : ConfigureAwaitOptions.None;
+        await _AwaitStartupBeforeTeardownAsync().ConfigureAwait(continuation | ConfigureAwaitOptions.ForceYielding);
 
         try
         {
-            if (Services?.GetService<CockpitViewModel>() is { } cockpit)
+            CompleteStartupAttempt();
+            // AC-958: session teardown uses the dispatcher while the desktop is still pumping it.
+            if (desktopRunning && Application.Current is App { CockpitForTeardown: { } cockpit } && Services is { } services)
             {
-                if (Services.GetService<Cockpit.App.Services.AudioDuckingCoordinator>() is { } ducking)
+                if (services.GetService<AudioDuckingCoordinator>() is { } ducking)
                 {
                     await ducking.DisposeAsync();
                 }
@@ -505,6 +578,32 @@ sealed class Program
         finally
         {
             await DisposeServiceContainerAsync().ConfigureAwait(false);
+        }
+    }
+
+    private static async Task _AwaitStartupBeforeTeardownAsync()
+    {
+        if (StartupWork is not { } startup)
+        {
+            return;
+        }
+
+        try
+        {
+            var completion = startup.IsCompleted ? startup : Task.WhenAll(startup, _startupStopping.CancelAsync());
+            await completion.WaitAsync(StartupShutdownBudget).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (_startupStopping.IsCancellationRequested)
+        {
+            Cockpit.App.Logging.LifecycleLog.Write("Startup cancelled during shutdown.");
+        }
+        catch (TimeoutException) when (!startup.IsCompleted)
+        {
+            Cockpit.App.Logging.LifecycleLog.Write($"Startup did not stop within {StartupShutdownBudget} during shutdown.");
+        }
+        catch (Exception exception)
+        {
+            Cockpit.App.Logging.LifecycleLog.Write($"Startup failed before teardown: {exception}");
         }
     }
 
@@ -519,14 +618,15 @@ sealed class Program
     // Kept separate so tests can exercise it without starting TearDownCockpitAsync's exit watchdog.
     internal static async Task DisposeServiceContainerAsync()
     {
-        if (Services is not IAsyncDisposable disposable)
+        var services = Services;
+        if (services is not IAsyncDisposable disposable)
         {
             return;
         }
 
         // BackgroundService.Dispose only cancels; StopAsync also awaits its work and final writes.
         using var stopping = new CancellationTokenSource(ContainerDisposeBudget);
-        foreach (var service in Services.GetServices<IHostedService>().Reverse())
+        foreach (var service in services.GetService<CockpitBackend>()?.StartedHostedServices ?? [])
         {
             try
             {
@@ -556,9 +656,9 @@ sealed class Program
     {
         try
         {
-            if (await Task.WhenAny(teardown, Task.Delay(budget)) == teardown)
+            if (await Task.WhenAny(teardown, Task.Delay(budget)).ConfigureAwait(false) == teardown)
             {
-                await teardown;
+                await teardown.ConfigureAwait(false);
 
                 return;
             }
@@ -572,9 +672,9 @@ sealed class Program
         }
     }
 
-    // Fallback for an exit that never reached the teardown while the dispatcher was alive: a no-op once it has run,
-    // and bounded when it has not, because from here the chain wedges.
-    private static void DisposeCockpit() => TearDownCockpitAsync().Wait(TeardownBudget);
+    // A forced lifetime exit joins the same teardown, with a bound even if the dispatcher has stopped pumping.
+    private static void DisposeCockpit() => AwaitTeardownAsync(
+        _GetTeardown(desktopRunning: false), StartupShutdownBudget + TeardownBudget + ContainerDisposeBudget).GetAwaiter().GetResult();
 
     // A background hard-exit deadline ensures main-thread teardown cannot leave the process lingering at
     // "Application is shutting down..." (#32).
@@ -592,6 +692,21 @@ sealed class Program
         watchdog.Start();
     }
 
+    private static void _SetBrowserGpuArguments(string deviceName)
+    {
+        const string webViewArguments = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS";
+        var existingArguments = Environment.GetEnvironmentVariable(webViewArguments) ?? string.Empty;
+        var inheritedGpuArguments = Environment.GetEnvironmentVariable(ChromiumGpuArguments.EnvironmentVariable);
+        if (!string.IsNullOrEmpty(inheritedGpuArguments) && existingArguments.EndsWith(inheritedGpuArguments, StringComparison.Ordinal))
+        {
+            existingArguments = existingArguments[..^inheritedGpuArguments.Length];
+        }
+        var gpuArguments = string.Join(' ', ChromiumGpuArguments.For(deviceName));
+        Environment.SetEnvironmentVariable(ChromiumGpuArguments.DeviceNameVariable, deviceName);
+        Environment.SetEnvironmentVariable(ChromiumGpuArguments.EnvironmentVariable, gpuArguments);
+        Environment.SetEnvironmentVariable(webViewArguments, $"{existingArguments.TrimEnd()} {gpuArguments}".TrimStart());
+    }
+
     // Avalonia configuration, don't remove; also used by visual designer.
     public static AppBuilder BuildAvaloniaApp()
     {
@@ -606,12 +721,75 @@ sealed class Program
 
         // Before DI, honor COCKPIT_RENDER_BACKEND or the saved macOS override while leaving default Metal detection
         // alone. The inert-on-other-platforms option enables same-build Metal memory comparisons (AC-57/AC-67).
-        if (RenderBackendOverride.Resolve(RenderBackendConfig.Read()) is { } selection)
+        var settings = _startupRenderingSettings ?? RenderBackendConfig.Read();
+        if (RenderBackendOverride.Resolve(settings.Backend) is { } selection)
         {
             builder = builder.With(new AvaloniaNativePlatformOptions { RenderingMode = [.. selection.Modes] });
         }
+        if (OperatingSystem.IsWindows())
+        {
+            var options = new Win32PlatformOptions
+            {
+                GraphicsAdapterSelectionCallback = adapters => _SelectWindowsAdapter(adapters, settings.GpuDeviceName),
+            };
+            if (RenderBackendOverride.WindowsModes(settings.Backend) is { } modes)
+            {
+                options.RenderingMode = [.. modes];
+            }
+
+            builder = builder.With(options).AfterSetup(_ => _LogWindowsRenderMode(settings.Backend));
+        }
 
         return builder;
+    }
+
+    // AC-2460: the startup log names the chosen and the actual render mode; a chosen mode that did not take is
+    // recorded for Options to report, and Avalonia has already fallen through to Automatisch.
+    private static void _LogWindowsRenderMode(RenderBackendChoice choice)
+    {
+        // AvaloniaLocator is internal in Avalonia 12 and nothing public names the live render mode, so ask it by reflection.
+        var locator = Type.GetType("Avalonia.AvaloniaLocator, Avalonia.Base")?.GetProperty("Current")?.GetValue(null);
+        if (locator is null)
+        {
+            Cockpit.App.Logging.LifecycleLog.Write($"Render mode: chosen {choice}, in use unknown.");
+            return;
+        }
+
+        var graphics = locator.GetType().GetMethod("GetService", [typeof(Type)])
+            ?.Invoke(locator, [typeof(Avalonia.Platform.IPlatformGraphics)])?.GetType().Name ?? "";
+        var actual = graphics.Contains("Wgl", StringComparison.OrdinalIgnoreCase) ? RenderBackendChoice.Wgl
+            : graphics.Length > 0 ? RenderBackendChoice.Angle
+            : RenderBackendChoice.Software;
+        Cockpit.App.Logging.LifecycleLog.Write($"Render mode: chosen {choice}, in use {actual} ({(graphics.Length > 0 ? graphics : "software")}).");
+        if (choice != RenderBackendChoice.Auto && choice != actual)
+        {
+            RenderModeFallbackNotice = $"Render-modus {choice} werkte niet; Cockpit gebruikt Automatisch.";
+            Cockpit.App.Logging.LifecycleLog.Write(RenderModeFallbackNotice);
+        }
+    }
+
+    internal static string RenderModeFallbackNotice { get; private set; } = string.Empty;
+
+    private static int _SelectWindowsAdapter(
+        IReadOnlyList<PlatformGraphicsDeviceAdapterDescription> adapters, string deviceName)
+    {
+        using var phase = Timeline?.Measure("Avalonia GPU selection", summarize: false);
+        foreach (var (name, luid) in GpuHardwareProbe.WindowsAdapters(deviceName))
+        {
+            for (var index = 0; index < adapters.Count; index++)
+            {
+                var adapter = adapters[index];
+                if (adapter.DeviceLuid is { Length: sizeof(long) } bytes && BitConverter.ToInt64(bytes) == luid)
+                {
+                    var mode = string.Equals(name, deviceName, StringComparison.OrdinalIgnoreCase) ? "Selected" : "Automatic";
+                    Cockpit.App.Logging.LifecycleLog.Write($"Avalonia GPU preference {mode}: {name} (LUID {luid:X16}).");
+                    return index;
+                }
+            }
+        }
+
+        Cockpit.App.Logging.LifecycleLog.Write("Avalonia GPU preference Automatic: no matching DXGI adapter, using the default.");
+        return 0;
     }
 
     // Add platform emoji fallbacks because Inter/Cascadia Mono lack those glyphs. Share the setup so headless

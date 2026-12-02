@@ -65,6 +65,12 @@ internal sealed class DesktopSessionSeams(Func<CockpitViewModel> cockpit)
 
     public WorkspaceSettings Workspaces => _Workspaces.Settings;
 
+    public Task<WorkspaceSettings> GetWorkspacesAsync() => UiThreadCall.Uncapped(async () =>
+    {
+        await _Workspaces.InitializeAsync();
+        return _Workspaces.Settings;
+    });
+
     // The Simple stand keeps its own selection (AC-1301), so the stand on screen decides which one counts.
     public string? SelectedPaneId => cockpit() is { SimpleView: var simple } desktop
         ? (simple ? desktop.SimpleSelectedSession : desktop.SelectedSession)?.PaneId
@@ -74,6 +80,12 @@ internal sealed class DesktopSessionSeams(Func<CockpitViewModel> cockpit)
 
     public Task<Workspace> CreateSessionsWorkspaceAsync(string name) =>
         UiThreadCall.RunAsync(() => cockpit().Workspaces.CreateSessionsWorkspaceAsync(name));
+
+    public Task<Workspace> CreatePluginSessionsWorkspaceAsync(string pluginId, string name) =>
+        UiThreadCall.Uncapped(() => _Workspaces.CreatePluginSessionsWorkspaceAsync(pluginId, name));
+
+    public Task<bool> RenamePluginSessionsWorkspaceAsync(string pluginId, string workspaceId, string name) =>
+        UiThreadCall.Uncapped(() => _Workspaces.RenamePluginSessionsWorkspaceAsync(pluginId, workspaceId, name));
 
     public Task RenameWorkspaceAsync(string workspaceId, string name) =>
         UiThreadCall.RunAsync(() => cockpit().Workspaces.RenameWorkspaceAsync((workspaceId, name)));

@@ -21,6 +21,7 @@ public sealed class FileLoggerProvider : ILoggerProvider
     private readonly string _path;
     private readonly int _queueCapacity;
     private readonly Func<Stream> _openStream;
+    private readonly Func<string, bool>? _categories;
     private readonly object _queueGate = new();
     private readonly LinkedList<LogEntry> _queue = new();
     private readonly ConcurrentDictionary<string, FileLogger> _loggers = new();
@@ -33,9 +34,17 @@ public sealed class FileLoggerProvider : ILoggerProvider
     private bool _crashing;
     private long _crashDeadline;
     private bool _prepared;
+    // Writer thread only: the day the filtered log's current file began.
+    private DateTime _day = DateTime.Today;
 
-    public FileLoggerProvider(string path) : this(path, null)
+    public FileLoggerProvider(string path) : this(path, (Func<Stream>?)null)
     {
+    }
+
+    // AC-2444: a log of only these categories, whose lines carry the date — kept for days where the main log rolls over in minutes.
+    public FileLoggerProvider(string path, Func<string, bool> categories) : this(path, (Func<Stream>?)null)
+    {
+        _categories = categories;
     }
 
     internal FileLoggerProvider(string path, Func<Stream>? openStream, int queueCapacity = QueueCapacity)
@@ -43,15 +52,29 @@ public sealed class FileLoggerProvider : ILoggerProvider
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(queueCapacity);
         _path = path;
         _queueCapacity = queueCapacity;
-        _openStream = openStream ?? (() => new FileStream(path, FileMode.Append, FileAccess.Write, WriterShare));
+        _openStream = openStream ?? (() => _OpenAppend(path));
         _writer = new Thread(_WriteQueued) { IsBackground = true, Name = "cockpit-log-writer" };
         AppDomain.CurrentDomain.ProcessExit += _OnProcessExit;
         AppDomain.CurrentDomain.UnhandledException += _OnUnhandledException;
         _writer.Start();
     }
 
+    // AC-2444: every generation is created owner-only, also the successor a rollover starts.
+    private static FileStream _OpenAppend(string path)
+    {
+        var options = new FileStreamOptions { Mode = FileMode.Append, Access = FileAccess.Write, Share = WriterShare };
+        if (!OperatingSystem.IsWindows())
+        {
+            options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        }
+
+        return new FileStream(path, options);
+    }
+
     public ILogger CreateLogger(string categoryName) =>
-        _loggers.GetOrAdd(categoryName, name => new FileLogger(name, this));
+        _categories is null || _categories(categoryName)
+            ? _loggers.GetOrAdd(categoryName, name => new FileLogger(name, this))
+            : Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance;
 
     public void Dispose()
     {
@@ -136,7 +159,8 @@ public sealed class FileLoggerProvider : ILoggerProvider
 
     private void Write(string category, LogLevel level, string message, Exception? exception)
     {
-        var line = $"{DateTimeOffset.Now:HH:mm:ss.fff} [pid {Environment.ProcessId}] [{level}] {category}: {message}";
+        var now = DateTimeOffset.Now;
+        var line = $"{(_categories is null ? now.ToString("HH:mm:ss.fff") : now.ToString("yyyy-MM-dd HH:mm:ss.fff"))} [pid {Environment.ProcessId}] [{level}] {category}: {message}";
         if (exception is not null)
         {
             line += Environment.NewLine + exception;
@@ -283,16 +307,33 @@ public sealed class FileLoggerProvider : ILoggerProvider
                             using var previousWriter = new FileStream(_path, FileMode.Open, FileAccess.Write, WriterShare);
                         }
 
-                        CredentialFileHousekeeping.PrepareLogFile(_path);
+                        if (_categories is null)
+                        {
+                            CredentialFileHousekeeping.PrepareLogFile(_path);
+                        }
+                        else if (!File.Exists(_path))
+                        {
+                            // AC-2444: a restart appends; only the day rolls this log over, below.
+                            CockpitConfigPath.WriteAllTextPrivate(_path, string.Empty);
+                        }
+
                         _prepared = true;
                     }
 
                     stream = _openStream();
                     length = stream.Length;
+                    _day = length > 0 ? File.GetLastWriteTime(_path).Date : DateTime.Today;
                 }
 
-                if (length >= MaxSizeBytes)
+                // AC-2444: the filtered log rolls over once a day, and never over a .1 whose last line is younger than
+                // 24 hours, so it and its .1 hold at least the last 24 hours.
+                // ponytail: until the .1 has aged, the live file grows past the size cap; at most two days of connection lines.
+                if (_categories is null
+                        ? length >= MaxSizeBytes
+                        : (length >= MaxSizeBytes || DateTime.Today > _day)
+                            && File.GetLastWriteTimeUtc(RolloverPathFor(_path)) <= DateTime.UtcNow.AddHours(-24))
                 {
+                    _day = DateTime.Today;
                     stream.Dispose();
                     stream = null;
                     try

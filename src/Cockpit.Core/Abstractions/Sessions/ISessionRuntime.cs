@@ -61,6 +61,10 @@ public interface ISessionRuntime : IAsyncDisposable
     /// </summary>
     SessionStatusFeed? CurrentStatus => null;
 
+    SessionContextUsage ContextUsage => CurrentStatus is { } status
+        ? new(status.ContextUsedPercent, status.ContextTokens)
+        : default;
+
     /// <summary>
     /// The generic mid-session controls the running driver reports (#45 D4) — a plugin's model/effort, passed
     /// through without host-side vocabulary. Empty for a driver the host drives via typed members (Claude) or
@@ -119,7 +123,7 @@ public interface ISessionRuntime : IAsyncDisposable
     /// <summary>
     /// Asks the provider to compact this conversation in place (AC-664). See <see cref="ISessionDriver.CompactContextAsync"/>.
     /// </summary>
-    Task CompactContextAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+    Task CompactContextAsync(string? focus = null, CancellationToken cancellationToken = default) => Task.CompletedTask;
 
     Task SetPermissionModeAsync(string mode, CancellationToken cancellationToken = default);
 
