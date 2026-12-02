@@ -18,9 +18,7 @@ public partial class TranscriptRowView : UserControl
     public static readonly StyledProperty<bool> CompactProperty =
         AvaloniaProperty.Register<TranscriptRowView, bool>(nameof(Compact));
 
-    // AC-935: reply is Assistant-chat-only for now — SessionView never sets this, so its panes render no reply
-    // affordance at all. Default false rather than gating on the host type, so turning it on for sessions later
-    // is one attribute here instead of a code change.
+    // The host opts in for the rows that can be replied to.
     public static readonly StyledProperty<bool> ReplyEnabledProperty =
         AvaloniaProperty.Register<TranscriptRowView, bool>(nameof(ReplyEnabled));
 
@@ -124,6 +122,10 @@ public partial class TranscriptRowView : UserControl
         if (this.FindAncestorOfType<AssistantChatView>() is { } chat)
         {
             Dispatcher.UIThread.Post(chat.FocusInput);
+        }
+        else if (this.FindAncestorOfType<SessionView>() is { } session)
+        {
+            Dispatcher.UIThread.Post(session.FocusInput);
         }
     }
 
