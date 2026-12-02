@@ -93,6 +93,8 @@ internal sealed class SessionRuntime : ISessionRuntime
     // The OS ceiling around this session's process tree, while it has one (AC-661).
     private IDisposable? _memoryCap;
     private IDisposable? _processAnchor;
+    private readonly Lock _processSetupLock = new();
+    private Task? _processSetup;
 
     // The conversation id the driver last reported, so an event Cockpit raises itself lands on the same
     // conversation as the driver's own (AC-1060).
@@ -381,7 +383,9 @@ internal sealed class SessionRuntime : ISessionRuntime
         launchOptions = LaunchPermissionClamp.WithNeverSend(_policy, launchOptions);
         _driver = _driverFactory.Create(profile);
         var clampedTo = _ClampStart(ref permissionMode, ref launchOptions);
-        await _driver.StartAsync(profile, permissionMode, model, enabledMcpServerNames, workingDirectory, resume, launchOptions, projectId, _lifetime.Token);
+        var lifetimeToken = _lifetime.Token;
+        var driver = _driver;
+        await driver.StartAsync(profile, permissionMode, model, enabledMcpServerNames, workingDirectory, resume, launchOptions, projectId, lifetimeToken);
         if (profile is not null) LocalModelImageFacts.Invalidate(profile);
         var optionModel = launchOptions?.GetValueOrDefault(WellKnownPluginSessionOptions.Model);
         _RefreshVision(!string.IsNullOrWhiteSpace(optionModel) ? optionModel
@@ -393,20 +397,36 @@ internal sealed class SessionRuntime : ISessionRuntime
 
         // AC-661: cap the driver's own child (a spawned CLI) the moment it exists, before it has run a turn and
         // spawned anything itself. A provider that is an HTTP call has no process and nothing to cap.
-        int? startedProcessId = _driver.ProcessId;
-        if (startedProcessId is { } processId)
+        if (driver.ProcessId is not { } processId)
         {
-            var anchorPane = launchOptions?.GetValueOrDefault(WellKnownPluginSessionOptions.PaneId);
-            _processAnchor = _processAnchorFactory?.Anchor(processId, anchorPane,
-                string.IsNullOrWhiteSpace(anchorPane) ? null : SessionScratch.JobNameOf(SessionScratch.PathFor(anchorPane)));
-            if (_memoryLimiter is not null)
-            {
-                _memoryCap = _memoryLimiter.Apply(processId, SessionMemoryCap.ResolveBytes(profile, launchOptions));
-                _cgroupName = LinuxSessionCgroup.NameFor(processId);
-            }
+            _pump = _PumpEventsAsync(startedWithProcess: false, lifetimeToken);
+            return;
         }
 
-        _pump = _PumpEventsAsync(startedProcessId.HasValue, _lifetime.Token);
+        Task processSetup;
+        lock (_processSetupLock)
+        {
+            if (_stopping)
+            {
+                return;
+            }
+
+            processSetup = _processSetup = Task.Run(() =>
+            {
+                var anchorPane = launchOptions?.GetValueOrDefault(WellKnownPluginSessionOptions.PaneId);
+                _processAnchor = _processAnchorFactory?.Anchor(processId, anchorPane,
+                    string.IsNullOrWhiteSpace(anchorPane) ? null : SessionScratch.JobNameOf(SessionScratch.PathFor(anchorPane)));
+                if (_memoryLimiter is not null)
+                {
+                    _memoryCap = _memoryLimiter.Apply(processId, SessionMemoryCap.ResolveBytes(profile, launchOptions));
+                    _cgroupName = LinuxSessionCgroup.NameFor(processId);
+                }
+
+                _pump = _PumpEventsAsync(startedWithProcess: true, lifetimeToken);
+            });
+        }
+
+        await processSetup;
     }
 
     public Task SendUserMessageAsync(string text, IReadOnlyList<ImageAttachment>? images = null, CancellationToken cancellationToken = default)
@@ -525,7 +545,17 @@ internal sealed class SessionRuntime : ISessionRuntime
 
     public async ValueTask DisposeAsync()
     {
-        _stopping = true;
+        Task? processSetup;
+        lock (_processSetupLock)
+        {
+            _stopping = true;
+            processSetup = _processSetup;
+        }
+
+        if (processSetup is not null)
+        {
+            await processSetup.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        }
         lock (_visionLock)
         {
             ++_visionRevision;

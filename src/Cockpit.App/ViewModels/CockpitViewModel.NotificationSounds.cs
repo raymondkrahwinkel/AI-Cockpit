@@ -90,7 +90,7 @@ public partial class CockpitViewModel
                 return;
             }
 
-            var settings = await _notificationSettingsStore.LoadAsync();
+            var settings = await Task.Run(() => _notificationSettingsStore.LoadAsync());
             if (!stillCurrent())
             {
                 return;

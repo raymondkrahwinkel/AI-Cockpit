@@ -463,6 +463,8 @@ All notable changes to Wispslate Cockpit are recorded here, newest first. The fo
 
 ### Fixed
 
+- AC-2478: The diagnostics log measures UI-thread delays. Session process protection and notification sound settings load off the window's thread, and the Live note badge batches pending refreshes.
+
 - Sessions that start directly in a project folder keep their no-isolation warning visible until an operator closes it.
 - The local gate now uses the available Windows or Unix Python launcher for its guards.
 
