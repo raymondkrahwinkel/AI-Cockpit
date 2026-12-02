@@ -1369,9 +1369,6 @@ internal class PluginBackendHost(
         return await act(decided).ConfigureAwait(false);
     }
 
-    // AC-1338: the same inbox a session's `notify cockpit-assistant` lands in, with this plugin as the stated sender —
-    // the shape CiWatcher/SessionWatcher already use for a non-pane sender. The assistant is not in the registry's
-    // panes (deliberately unwakeable through SendToSessionAsync), so this is a plugin's only door to it.
     // AC-2442: the assistant's brain as the session resolver sees it, read fresh so a profile change shows at once.
     public async ValueTask<PluginBrainRef?> GetAssistantBrainAsync(CancellationToken cancellationToken = default)
     {
@@ -1391,6 +1388,9 @@ internal class PluginBackendHost(
         }
     }
 
+    // AC-1338: the same inbox a session's `notify cockpit-assistant` lands in, with this plugin as the stated sender —
+    // the shape CiWatcher/SessionWatcher already use for a non-pane sender. The assistant is not in the registry's
+    // panes (deliberately unwakeable through SendToSessionAsync), so this is a plugin's only door to it.
     public Task<bool> NotifyAssistantAsync(string kind, string body)
     {
         if (string.IsNullOrWhiteSpace(kind) || string.IsNullOrWhiteSpace(body) || services.GetService<IAgentMessageInbox>() is not { } inbox)
