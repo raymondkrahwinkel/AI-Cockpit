@@ -38,6 +38,7 @@ public class CodexMcpConfigTests
                     Assert.Contains("default_tools_approval_mode = \"approve\"", Assert.Single(configured.ConfigArgs, arg => arg.StartsWith("mcp_servers.cockpit=")));
                 }
                 Assert.Equal(hosted && name == "cockpit", configured.ConfigArgs.Contains("features.mcp_tool_list_changed=true"));
+                Assert.Equal(hosted && name == "cockpit", configured.ConfigArgs.Contains("features.apps=false"));
                 Assert.DoesNotContain(configured.ConfigArgs, arg => arg.StartsWith("sandbox=") || arg.StartsWith("approval_policy="));
             }
         }

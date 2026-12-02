@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Codex sessions no longer pick their own ChatGPT Depot app, which failed with "Connection failed"; Depot now comes only through the Cockpit gateway.
+
 - AC-2401: The window freezes less. Cockpit now writes file permissions only when they are wrong, instead of rewriting them over a whole folder tree on every save. Closing a session, saving settings, refreshing the swarm sidebar and showing a desktop notification no longer do their file and process work on the window's thread.
 
 - AC-2402: Cockpit prepares settings while Avalonia starts and shows the login as soon as it is ready. The startup log includes host, plugin and UI timings and a single timeline through the first login frame.

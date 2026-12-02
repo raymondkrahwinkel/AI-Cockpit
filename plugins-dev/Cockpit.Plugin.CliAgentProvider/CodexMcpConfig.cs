@@ -54,6 +54,11 @@ internal static class CodexMcpConfig
             {
                 configArgs.Add("-c");
                 configArgs.Add("features.mcp_tool_list_changed=true");
+                // Codex's ChatGPT-app connectors (server `codex_apps`, e.g. its own "Depot" app) otherwise offer a
+                // second Depot next to the gateway's. The model picks it, it has no Cockpit auth, and the call
+                // fails with "Connection failed". A gateway session gets its servers from the gateway only.
+                configArgs.Add("-c");
+                configArgs.Add("features.apps=false");
             }
             configArgs.Add("-c");
             configArgs.Add($"mcp_servers.{codexName}={inlineTable}");
