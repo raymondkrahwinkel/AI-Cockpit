@@ -37,7 +37,8 @@ public class WorkspaceSettingsStoreTests : IDisposable
             SessionKind = PaneSessionKind.Tty,
             ProjectId = "proj-1",
         });
-        var saved = WorkspaceSettings.Default.WithWorkspace(sessions).WithWorkspace(dashboard);
+        var saved = WorkspaceSettings.Default.WithWorkspace(sessions).WithWorkspace(dashboard)
+            .WithManager(sessions.Id, sessions.Panes.Single().Id);
 
         // AC-1306: and the sidebar tree's folded nodes, or every start begins at the bottom of your own tree.
         var folded = saved.Workspaces.First(workspace => workspace.Type == WorkspaceType.Sessions).Id;
@@ -54,7 +55,9 @@ public class WorkspaceSettingsStoreTests : IDisposable
         Assert.Equal(3, reloaded.Layout.Columns);
         Assert.Equivalent(dashboard.Panes[0], Assert.Single(reloaded.Panes));
 
-        var pane = loaded.Workspaces.Single(workspace => workspace.Id == sessions.Id).Panes.Single();
+        var loadedSessions = loaded.Workspaces.Single(workspace => workspace.Id == sessions.Id);
+        var pane = loadedSessions.Panes.Single();
+        Assert.Equal(pane.Id, loadedSessions.ManagerPaneId);
         Assert.Equal("webshop", pane.Title);
         Assert.True(pane.NameIsChosen);
         Assert.Equal(PaneSessionKind.Tty, pane.SessionKind);

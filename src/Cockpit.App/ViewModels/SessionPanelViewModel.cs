@@ -501,6 +501,9 @@ public abstract partial class SessionPanelViewModel : ViewModelBase, IAsyncDispo
     // AC-1456: a session on a connect server always asks, since stopping it ends it there for good.
     public bool RequiresCloseConfirmation => IsRemote || SessionStatus is SessionStatus.Busy or SessionStatus.WorkingBackground;
 
+    [ObservableProperty]
+    private bool _isWorkspaceManager;
+
     // AC-1456: the connect server this session runs on; null for one on this laptop.
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsRemote), nameof(ServerChipLabel), nameof(ShowsLocalChip), nameof(RequiresCloseConfirmation), nameof(CloseConfirmationText), nameof(IsConfirmingRemoteStop))]

@@ -334,6 +334,11 @@ Closing a workspace with running sessions asks first, and says what it is about 
 the global layout choice or follow it, which is its own setting rather than something Options decides for every
 desk at once.
 
+On a local Sessions workspace, use **Manager** in the tab or sidebar workspace context menu to choose an AI
+session on that workspace. Cockpit saves the selection as the optional per-workspace `ManagerPaneId` in
+`cockpit.json`. The assistant manages the workspace by default and takes over again if the chosen session
+closes or moves to another workspace.
+
 Widgets are dragged, dropped and resized freely on the dashboard's grid — drop one on another and they swap;
 leave a hole and the next widget you add reuses it. Drag one onto another dashboard's tab and it moves there,
 settings and all. Each placed instance keeps its own configuration, so two System Monitors side by side can watch

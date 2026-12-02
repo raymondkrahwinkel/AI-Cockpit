@@ -173,6 +173,12 @@ public sealed record WorkspaceSettings
     public WorkspaceSettings WithUpdated(Workspace workspace) =>
         this with { Workspaces = [.. Workspaces.Select(existing => existing.Id == workspace.Id ? workspace : existing)] };
 
+    public WorkspaceSettings WithManager(string workspaceId, string? paneId) =>
+        Workspaces.FirstOrDefault(workspace => workspace.Id == workspaceId) is { } workspace
+        && workspace.ManagerPaneId != paneId
+            ? WithUpdated(workspace with { ManagerPaneId = paneId })
+            : this;
+
     // These settings with `workspaceId` active (a no-op when it holds no such workspace). Every route that walks
     // to another desk goes through here — the tab strip, the sidebar tree, the Ctrl+Shift+arrows and the add/close
     // helpers above — so the two rules below hold wherever the operator switched from.
