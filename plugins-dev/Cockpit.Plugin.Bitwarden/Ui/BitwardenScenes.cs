@@ -20,7 +20,7 @@ internal static class BitwardenScenes
     {
         var page = new BitwardenConnectPage(new SceneChannel(connections, test), null) { Margin = new(16) };
         page.Token.Text = "0." + new string('x', 36) + "." + new string('y', 30) + ":" + new string('z', 24);
-        page.TestAsync().GetAwaiter().GetResult();
+        _ = page.TestAsync(); // the canned channel answers with completed tasks, so this finishes before the page is returned
         return page;
     }
 
