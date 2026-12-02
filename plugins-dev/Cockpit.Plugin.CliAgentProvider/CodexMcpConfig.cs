@@ -24,6 +24,9 @@ internal static class CodexMcpConfig
     // defaults to 30 s (measured); a cold-started remote server can need more. Servers start concurrently.
     internal const int StartupTimeoutSeconds = 60;
 
+    // Connector id of Codex's native ChatGPT "Depot" app (seen as `connectorId` on the failed `depot.bootstrap` calls).
+    internal const string NativeDepotAppConnectorId = "asdk_app_6ae74b0e00088191b7bf989136c2776e";
+
     public static CodexMcpLaunch Build(IReadOnlyList<PluginMcpServer>? servers, IReadOnlyDictionary<string, string>? options = null)
     {
         if (servers is null || servers.Count == 0)
@@ -54,11 +57,11 @@ internal static class CodexMcpConfig
             {
                 configArgs.Add("-c");
                 configArgs.Add("features.mcp_tool_list_changed=true");
-                // Codex's ChatGPT-app connectors (server `codex_apps`, e.g. its own "Depot" app) otherwise offer a
-                // second Depot next to the gateway's. The model picks it, it has no Cockpit auth, and the call
-                // fails with "Connection failed". A gateway session gets its servers from the gateway only.
+                // Codex's native ChatGPT "Depot" app (server `codex_apps`) otherwise offers a second Depot next to the
+                // gateway's. The model picks it, it has no Cockpit auth, and the call fails with "Connection failed".
+                // Only that one connector is disabled; other native apps stay available.
                 configArgs.Add("-c");
-                configArgs.Add("features.apps=false");
+                configArgs.Add($"apps.{NativeDepotAppConnectorId}.enabled=false");
             }
             configArgs.Add("-c");
             configArgs.Add($"mcp_servers.{codexName}={inlineTable}");
