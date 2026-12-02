@@ -1,0 +1,26 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Cockpit.App.ViewModels"
+             xmlns:materialIcons="clr-namespace:Material.Icons.Avalonia;assembly=Material.Icons.Avalonia"
+             x:Class="Cockpit.App.Controls.ReplyChip"
+             x:DataType="vm:SessionViewModel"
+             IsVisible="{Binding HasPendingReplyTo, FallbackValue=False}">
+    <Border Background="{DynamicResource CockpitSecondaryBgBrush}"
+            BorderBrush="{DynamicResource CockpitHairlineBrush}" BorderThickness="1"
+            CornerRadius="{StaticResource CockpitControlRadius}"
+            Padding="8,4" Margin="0,0,0,6">
+        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+            <materialIcons:MaterialIcon Kind="CommentArrowLeftOutline" Width="13" Height="13"
+                                        Foreground="{DynamicResource CockpitTextFaintBrush}"/>
+            <TextBlock Text="Replying to" FontSize="11" VerticalAlignment="Center"
+                       Foreground="{DynamicResource CockpitTextFaintBrush}"/>
+            <TextBlock Text="{Binding PendingReplyExcerpt}" FontSize="12" VerticalAlignment="Center"
+                       MaxWidth="320" TextTrimming="CharacterEllipsis"
+                       Foreground="{DynamicResource CockpitTextSecondaryBrush}"/>
+            <Button x:Name="ReplyChipCancelButton" Command="{Binding ClearReplyTargetCommand}" Classes="Subtle"
+                    VerticalAlignment="Center" Padding="4,0" ToolTip.Tip="Cancel this reply">
+                <materialIcons:MaterialIcon Kind="Close" Width="11" Height="11"/>
+            </Button>
+        </StackPanel>
+    </Border>
+</UserControl>
