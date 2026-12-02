@@ -1975,24 +1975,50 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
     [RelayCommand]
     private void SelectRenderMode(string mode)
     {
+        var choice = RenderBackendFromLabel(mode);
+        if (choice != _laterRenderBackend)
+        {
+            _laterRenderBackend = null;
+        }
+
         RenderBackendSelection = mode;
-        RenderBackendNeedsRestart = RenderChoiceNeedsRestart(RenderBackendFromLabel(mode));
+        RenderBackendNeedsRestart = RenderChoiceNeedsRestart(choice);
     }
 
-    // "Later": the choice is saved with Apply and applies at the next start.
+    // "Later": save the chosen mode now (it applies at the next start) and hide the bar once that worked.
     [RelayCommand]
-    private void DismissRenderBackendRestart()
+    private async Task DismissRenderBackendRestartAsync()
     {
         _laterRenderBackend = RenderBackendFromLabel(RenderBackendSelection);
-        RenderBackendNeedsRestart = false;
+        if (!await TrySaveRenderingSettingsAsync())
+        {
+            _laterRenderBackend = null;
+        }
     }
 
-    // "Nu herstarten": store the chosen mode first, then take the existing restart route.
+    // "Nu herstarten": store the chosen mode first, then take the existing restart route; a failed save keeps the bar.
     [RelayCommand]
     private async Task RestartForRenderModeAsync()
     {
-        await SaveRenderingSettingsAsync();
-        RestartApp();
+        if (await TrySaveRenderingSettingsAsync())
+        {
+            RestartApp();
+        }
+    }
+
+    private async Task<bool> TrySaveRenderingSettingsAsync()
+    {
+        try
+        {
+            await SaveRenderingSettingsAsync();
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            RenderingSettingsStatus = $"Opslaan mislukt: {ex.Message}";
+            RenderBackendNeedsRestart = true;
+            return false;
+        }
     }
 
     public ObservableCollection<GpuDeviceOption> GpuDevices { get; } = [AutomaticGpuDevice];
