@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Codex sessions no longer pick their own ChatGPT Depot app, which failed with "Connection failed"; Depot now comes only through the Cockpit gateway (Codex provider 0.17.3).
+
 - AC-2455: Choose a manager from the sessions on a local workspace using the tab or sidebar menu. The sidebar shows who manages it, and the assistant takes over when the chosen session closes or moves away.
 
 - Keep the assistant's conversation after context compaction and let it start when its old scratch directory is locked.
