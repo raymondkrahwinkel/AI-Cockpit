@@ -722,7 +722,8 @@ public partial class CockpitView : UserControl
             return;
         }
 
-        if (sender is Border { DataContext: SessionWorkspaceGroupViewModel group } && DataContext is CockpitViewModel cockpit)
+        if (sender is Border { DataContext: SessionWorkspaceGroupViewModel group } border
+            && e.GetCurrentPoint(border).Properties.IsLeftButtonPressed && DataContext is CockpitViewModel cockpit)
         {
             cockpit.Workspaces.SelectWorkspaceCommand.Execute(group.Id);
         }
@@ -1317,6 +1318,42 @@ public partial class CockpitView : UserControl
     private void OnScheduleSessionResume(object? sender, RoutedEventArgs e) => _InvokeSessionCommand(sender, (c, s) => c.ScheduleSessionResumeCommand.Execute(s));
 
     private void OnClearSessionStatus(object? sender, RoutedEventArgs e) => _InvokeSessionCommand(sender, (c, s) => c.ClearSessionStatusCommand.Execute(s));
+
+    private void OnWorkspaceManagerMenuOpened(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not ContextMenu menu || DataContext is not CockpitViewModel cockpit
+            || menu.Items.OfType<MenuItem>().FirstOrDefault(item => item.Header is "Manager") is not { } managerMenu)
+        {
+            return;
+        }
+
+        var workspaceId = menu.DataContext switch
+        {
+            WorkspaceTabViewModel tab => tab.Id,
+            SessionWorkspaceGroupViewModel group => group.Id,
+            _ => null,
+        };
+        managerMenu.IsVisible = !cockpit.IsRemoteWindow && workspaceId is not null
+            && cockpit.Workspaces.Settings.Workspaces.Any(workspace => workspace.Id == workspaceId && workspace.Type == WorkspaceType.Sessions);
+        if (workspaceId is null || !managerMenu.IsVisible)
+        {
+            return;
+        }
+
+        var selected = cockpit.GetWorkspaceManager(workspaceId)?.PaneId;
+        var choices = new List<MenuItem> { Choice("Assistent (standaard)", null) };
+        choices.AddRange(cockpit.WorkspaceManagerCandidates(workspaceId)
+            .Where(session => !session.HasRestoreOffer)
+            .Select(session => Choice(session.Title, session.PaneId)));
+        managerMenu.ItemsSource = choices;
+
+        MenuItem Choice(string title, string? paneId)
+        {
+            var item = new MenuItem { Header = title, ToggleType = MenuItemToggleType.Radio, IsChecked = paneId == selected };
+            item.Click += async (_, _) => await cockpit.SetWorkspaceManagerAsync(workspaceId, paneId);
+            return item;
+        }
+    }
 
     // AC-674/AC-703: built here, not bound via ItemsSource - a popup ContextMenu can't reach CockpitViewModel via $parent.
     // Populated on Opened, not the item's Click: a second ContextMenu opened from a Click inside an already-open one

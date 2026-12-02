@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- AC-2455: Choose a manager from the sessions on a local workspace using the tab or sidebar menu. The sidebar shows who manages it, and the assistant takes over when the chosen session closes or moves away.
+
 - Keep the assistant's conversation after context compaction and let it start when its old scratch directory is locked.
 
 - AC-2147: bring the Browser host integration up to date with main, including the agent redirect boundary fix (Browser 0.12.20).

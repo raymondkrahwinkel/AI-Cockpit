@@ -366,6 +366,9 @@ public sealed partial class WorkspacesViewModel : ObservableObject, ISingletonSe
             ? desk with { Name = name }
             : null) is not null;
 
+    internal Task SetManagerAsync(string workspaceId, string? paneId) =>
+        _ApplyAsync(Settings.WithManager(workspaceId, paneId));
+
     internal Task UpdateWorkspaceAsync(Workspace workspace) =>
         Settings.Workspaces.FirstOrDefault(current => current.Id == workspace.Id) is { } current
             ? _ApplyAsync(Settings.WithUpdated(current.WithPresentation(workspace))) : Task.CompletedTask;
