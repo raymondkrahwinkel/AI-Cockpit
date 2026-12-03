@@ -2,16 +2,29 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace Cockpit.Plugin.Bitwarden;
 
-internal sealed class BitwardenException(string reason) : Exception(reason)
+internal sealed class BitwardenException : Exception
 {
-    public string Reason { get; } = reason;
+    private readonly string? _detail;
+
+    public BitwardenException(string reason, string? detail = null) : base(reason)
+    {
+        Reason = reason;
+        _detail = detail;
+    }
+
+    // The short reason callers compare on; never carries bws's own text.
+    public string Reason { get; }
+
+    // What the operator sees: the short reason plus the first substantive line bws printed, already bounded and redacted.
+    public string Shown => string.IsNullOrEmpty(_detail) ? Reason : $"{Reason}: {_detail}";
 }
 
 // Runs the official `bws` CLI. The machine-account access token goes only into the child's environment, never into an argument.
-internal sealed class BitwardenCli(Func<string, string?> resolveManagedCliPath)
+internal sealed partial class BitwardenCli(Func<string, string?> resolveManagedCliPath)
 {
     public const string TokenVariable = "BWS_ACCESS_TOKEN";
     public const string ServerVariable = "BWS_SERVER_URL";
@@ -35,10 +48,8 @@ internal sealed class BitwardenCli(Func<string, string?> resolveManagedCliPath)
         }
 
         start.Environment[TokenVariable] = token;
-        if (ServerUrl(server) is { } url)
-        {
-            start.Environment[ServerVariable] = url;
-        }
+        // Always explicit, so an inherited BWS_SERVER_URL or a bws profile can never pick the server instead of the connection.
+        start.Environment[ServerVariable] = ServerUrl(server);
 
         Process process;
         try
@@ -64,7 +75,7 @@ internal sealed class BitwardenCli(Func<string, string?> resolveManagedCliPath)
                     return await output.ConfigureAwait(false);
                 }
 
-                throw new BitwardenException(Classify(await error.ConfigureAwait(false), token));
+                throw Classify(await error.ConfigureAwait(false), token);
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
@@ -79,40 +90,66 @@ internal sealed class BitwardenCli(Func<string, string?> resolveManagedCliPath)
         }
     }
 
-    // Null or "us" = bws's default (US cloud); "eu" = the EU cloud; anything else is the base address of a self-hosted server.
-    internal static string? ServerUrl(string? server) => server?.Trim() switch
+    private const string UsServer = "https://vault.bitwarden.com";
+
+    // Empty or "us" = the US cloud; "eu" = the EU cloud; anything else is the base address of a self-hosted server.
+    internal static string ServerUrl(string? server) => server?.Trim() switch
     {
-        null or "" => null,
-        { } value when value.Equals("us", StringComparison.OrdinalIgnoreCase) => null,
+        null or "" => UsServer,
+        { } value when value.Equals("us", StringComparison.OrdinalIgnoreCase) => UsServer,
         { } value when value.Equals("eu", StringComparison.OrdinalIgnoreCase) => "https://vault.bitwarden.eu",
         { } value => value,
     };
 
-    // Maps bws's stderr to a short reason. The two catch-all reasons carry the first line of bws's own text, minus the token.
-    internal static string Classify(string standardError, string token = "")
+    // Maps bws's stderr to a short reason (what callers compare on) plus the first substantive line bws printed.
+    internal static BitwardenException Classify(string standardError, string token = "")
     {
         var text = standardError.ToLowerInvariant();
+        var detail = Detail(standardError, token);
         if (text.Contains("403") || text.Contains("forbidden") || text.Contains("permission") || text.Contains("read-only") || text.Contains("read only"))
         {
-            return "write permission denied";
+            return new BitwardenException("write permission denied", detail);
         }
 
-        var detail = standardError.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? string.Empty;
-        if (token.Length > 0)
-        {
-            detail = detail.Replace(token, "***", StringComparison.Ordinal);
-        }
-
-        detail = detail.Length > 200 ? detail[..200] : detail;
         var invalid = text.Contains("token") || text.Contains("authenticat") || text.Contains("401") || text.Contains("unauthori") || text.Contains("invalid");
         if (!invalid && (text.Contains("network") || text.Contains("dns") || text.Contains("sending request") || text.Contains("timeout") || text.Contains("connect")))
         {
-            return "network";
+            return new BitwardenException("network", detail);
         }
 
-        var reason = invalid ? "token invalid (check the server: US or EU)" : "bws failed";
-        return detail.Length == 0 ? reason : $"{reason}: {detail}";
+        return new BitwardenException(invalid ? "token invalid (check the server: US or EU)" : "bws failed", detail);
     }
+
+    // bws 2.x prints "Error:" alone on a line, then "Caused by:" and numbered causes. The first line with real text wins.
+    internal static string Detail(string standardError, string token)
+    {
+        foreach (var raw in standardError.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+        {
+            var line = LeadingNoise().Replace(raw, string.Empty).Trim();
+            if (line.Length == 0 || line.Equals("caused by:", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (token.Length > 0)
+            {
+                line = line.Replace(token, "***", StringComparison.Ordinal);
+            }
+
+            line = SecretShapes().Replace(line, "***");
+            return line.Length > 200 ? line[..200] : line;
+        }
+
+        return string.Empty;
+    }
+
+    [GeneratedRegex(@"^(?:\d+:\s*)?(?:error:?\s*)?", RegexOptions.IgnoreCase)]
+    private static partial Regex LeadingNoise();
+
+    // An access token (0.<id>.<secret>[:<key>]) or a bearer value, even when it is not the one the connection holds.
+    [GeneratedRegex(@"\b0\.[0-9a-f-]{36}\.\S+|bearer\s+\S+", RegexOptions.IgnoreCase)]
+    private static partial Regex SecretShapes();
+
     // Lenient: entries without a usable id or name are skipped; only a response that is not a JSON array is an error.
     internal static List<(string Id, string Name)> ParseProjects(string json) => _Parse(json, "name");
 

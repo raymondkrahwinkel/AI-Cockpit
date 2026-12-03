@@ -209,7 +209,7 @@ internal sealed class BitwardenProvider(BitwardenCli cli, IPluginStorage storage
             }
             catch (BitwardenException exception)
             {
-                readable[key] = (null, exception.Reason);
+                readable[key] = (null, exception.Shown);
             }
         }
 
@@ -428,7 +428,7 @@ internal sealed class BitwardenProvider(BitwardenCli cli, IPluginStorage storage
         }
         catch (BitwardenException exception)
         {
-            return new TestReply(false, exception.Reason, []);
+            return new TestReply(false, exception.Shown, []);
         }
     }
 
@@ -462,7 +462,7 @@ internal sealed class BitwardenProvider(BitwardenCli cli, IPluginStorage storage
         }
         catch (BitwardenException exception)
         {
-            error = exception.Reason;
+            error = exception.Shown;
         }
 
         return await StatusAsync(cancellationToken, error).ConfigureAwait(false);

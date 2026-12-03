@@ -15,9 +15,15 @@ public sealed class BitwardenConnectionsTests
 
         // A record stored before the server setting has no server: bws keeps its US default. EU and an own address become BWS_SERVER_URL.
         Assert.Null(legacy.Server);
-        Assert.Null(BitwardenCli.ServerUrl(legacy.Server));
+        Assert.Equal("https://vault.bitwarden.com", BitwardenCli.ServerUrl(legacy.Server));
+        Assert.Equal("https://vault.bitwarden.com", BitwardenCli.ServerUrl("US"));
         Assert.Equal("https://vault.bitwarden.eu", BitwardenCli.ServerUrl(" EU "));
         Assert.Equal("https://bw.example.test", BitwardenCli.ServerUrl("https://bw.example.test"));
+
+        // bws 2.1.0 prints a bare "Error:" first; the cause on the next lines must still show, without the token.
+        var denied = BitwardenCli.Classify("Error:\n\nCaused by:\n    0: Received error message from server: [403 Forbidden] for tok-123\n", "tok-123");
+        Assert.Equal("write permission denied", denied.Reason);
+        Assert.Equal("write permission denied: Received error message from server: [403 Forbidden] for ***", denied.Shown);
 
         var synvolution = new Connection("t2", "p-syn", "Agents", "Synvolution");
         var stored = JsonSerializer.Serialize(new BitwardenProvider.ConnectionList([legacy, synvolution]));
