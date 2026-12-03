@@ -48,8 +48,13 @@ internal sealed partial class BitwardenCli(Func<string, string?> resolveManagedC
         }
 
         start.Environment[TokenVariable] = token;
-        // Always explicit, so an inherited BWS_SERVER_URL or a bws profile can never pick the server instead of the connection.
-        start.Environment[ServerVariable] = ServerUrl(server);
+        // No server on the connection: bws keeps whatever it uses today. Otherwise a plugin-owned bws profile carries the server.
+        if (ServerUrl(server) is { } url)
+        {
+            start.Environment[ConfigVariable] = WriteProfile(url);
+            start.Environment[ProfileVariable] = ProfileName;
+            start.Environment.Remove(ServerVariable);
+        }
 
         Process process;
         try
@@ -92,10 +97,65 @@ internal sealed partial class BitwardenCli(Func<string, string?> resolveManagedC
 
     private const string UsServer = "https://vault.bitwarden.com";
 
-    // Empty or "us" = the US cloud; "eu" = the EU cloud; anything else is the base address of a self-hosted server.
-    internal static string ServerUrl(string? server) => server?.Trim() switch
+    private const string ConfigVariable = "BWS_CONFIG_FILE";
+    private const string ProfileVariable = "BWS_PROFILE";
+    private const string ProfileName = "cockpit";
+
+    // The plugin's own bws config: the chosen server plus state_opt_out and state_dir taken over from the operator's bws config.
+    // The file name carries a hash of its content, so connections with different servers never overwrite each other.
+    private static string WriteProfile(string url)
     {
-        null or "" => UsServer,
+        var text = new StringBuilder($"[profiles.{ProfileName}]\nserver_base = \"{url}\"\n");
+        foreach (var line in ExistingSettings())
+        {
+            text.Append(line).Append('\n');
+        }
+
+        var directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Cockpit.Plugin.Bitwarden", "bws");
+        Directory.CreateDirectory(directory);
+        var path = Path.Combine(directory, "config-" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(text.ToString())))[..16]);
+        if (!File.Exists(path))
+        {
+            File.WriteAllText(path, text.ToString());
+        }
+
+        return path;
+    }
+
+    // state_opt_out and state_dir lines of the profile bws would use today; none when there is no config.
+    internal static IEnumerable<string> ExistingSettings()
+    {
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var explicitFile = Environment.GetEnvironmentVariable(ConfigVariable);
+        var candidates = explicitFile is { Length: > 0 }
+            ? [explicitFile]
+            : new[] { Path.Combine(home, ".bws", "config"), Path.Combine(home, ".config", "bws", "config") };
+        var file = candidates.FirstOrDefault(File.Exists);
+        if (file is null)
+        {
+            yield break;
+        }
+
+        var profile = Environment.GetEnvironmentVariable(ProfileVariable) is { Length: > 0 } name ? name : "default";
+        var inProfile = false;
+        foreach (var raw in File.ReadLines(file))
+        {
+            var line = raw.Trim();
+            if (line.StartsWith('['))
+            {
+                inProfile = line.Equals($"[profiles.{profile}]", StringComparison.OrdinalIgnoreCase);
+            }
+            else if (inProfile && (line.StartsWith("state_opt_out", StringComparison.Ordinal) || line.StartsWith("state_dir", StringComparison.Ordinal)))
+            {
+                yield return line;
+            }
+        }
+    }
+
+    // Null or empty = no server chosen (bws unchanged); "us" = the US cloud; "eu" = the EU cloud; anything else is the base address of a self-hosted server.
+    internal static string? ServerUrl(string? server) => server?.Trim() switch
+    {
+        null or "" => null,
         { } value when value.Equals("us", StringComparison.OrdinalIgnoreCase) => UsServer,
         { } value when value.Equals("eu", StringComparison.OrdinalIgnoreCase) => "https://vault.bitwarden.eu",
         { } value => Validated(value),
@@ -108,12 +168,13 @@ internal sealed partial class BitwardenCli(Func<string, string?> resolveManagedC
         && (uri.Scheme == Uri.UriSchemeHttps || (uri.Scheme == Uri.UriSchemeHttp && uri.IsLoopback))
         && uri.UserInfo.Length == 0 && uri.Query.Length == 0 && uri.Fragment.Length == 0
         && !value.Contains('@') && !value.Contains('?') && !value.Contains('#')
-            ? value
+            ? uri.AbsoluteUri
             : throw new BitwardenException("server address refused: use https://host[:port][/path] without credentials, ? or #");
 
     // Maps bws's stderr to a short reason (what callers compare on) plus the first substantive line bws printed.
     internal static BitwardenException Classify(string standardError, string token = "")
     {
+        standardError = ErrorBlock(standardError);
         var text = standardError.ToLowerInvariant();
         var detail = Detail(standardError, token);
         if (text.Contains("403") || text.Contains("forbidden") || text.Contains("permission") || text.Contains("read-only") || text.Contains("read only"))
@@ -129,6 +190,17 @@ internal sealed partial class BitwardenCli(Func<string, string?> resolveManagedC
 
         return new BitwardenException(invalid ? "token invalid (check the server: US or EU)" : "bws failed", detail);
     }
+
+    // With an "Error:" block in stderr only that block counts; warnings printed before it do not. Without one, everything counts.
+    private static string ErrorBlock(string standardError)
+    {
+        var lines = standardError.Split('\n');
+        var start = Array.FindIndex(lines, line => ErrorHead().IsMatch(line));
+        return start < 0 ? standardError : string.Join('\n', lines[start..]);
+    }
+
+    [GeneratedRegex(@"^\s*error\b:?", RegexOptions.IgnoreCase)]
+    private static partial Regex ErrorHead();
 
     // bws 2.x prints "Error:" alone on a line, then "Caused by:" and numbered causes. The first line with real text wins.
     internal static string Detail(string standardError, string token)
