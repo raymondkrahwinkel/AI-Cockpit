@@ -27,6 +27,11 @@ public sealed class SettingsCarrierSync : ISingletonService, IDisposable
     // A write refused because another machine wrote in between is read and merged again, this many times per run.
     private const int Attempts = 3;
 
+    private static readonly HashSet<string> SecretQueryNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "token", "access_token", "key", "apikey", "api_key", "secret", "password", "pwd", "auth", "sig", "signature",
+    };
+
     private static readonly JsonSerializerOptions StateJson = new() { WriteIndented = true };
 
     private readonly SettingsCarriers _carriers;
@@ -115,11 +120,13 @@ public sealed class SettingsCarrierSync : ISingletonService, IDisposable
 
         var configFile = new CockpitConfigFileAccess(configFilePath);
         var local = await _ReadLocalAsync(configFile, cancellationToken).ConfigureAwait(false);
+        var filter = SettingsCarrierFilter.ForLocalSnapshot(local.Document);
         var apply = new Dictionary<string, _Incoming>(StringComparer.Ordinal);
         foreach (var (key, taken) in state.Incoming)
         {
             var mine = local.Units.GetValueOrDefault(key)?.Text;
-            if (_IsManaged(key, local.Managed))
+            if (_IsManaged(key, local.Managed) ||
+                (taken.Steps is [{ Name: "SettingsSync" }, { Name: "PluginValues" }, var category] && !filter.AllowsPlugin(category.Name)))
             {
                 continue;
             }
@@ -686,25 +693,26 @@ public sealed class SettingsCarrierSync : ISingletonService, IDisposable
     {
         var file = await configFile.ReadAsync(cancellationToken).ConfigureAwait(false) ?? new CockpitConfigFile();
         var document = JsonSerializer.SerializeToNode(file, CockpitConfigFileAccess.SerializerOptions) as JsonObject ?? new JsonObject();
-        var carried = _Carried(document);
-        return new _Local(_Units(carried), carried.ToJsonString(), new HashSet<string>(file.Provisioning?.Managed.Keys ?? Enumerable.Empty<string>(), StringComparer.Ordinal), carried, document);
+        var carried = _Carried(document, SettingsCarrierFilter.ForLocalSnapshot(document));
+        var text = carried.ToJsonString() + "\n" + document["SettingsSync"]?["Categories"]?.ToJsonString();
+        return new _Local(_Units(carried), text, new HashSet<string>(file.Provisioning?.Managed.Keys ?? Enumerable.Empty<string>(), StringComparer.Ordinal), carried, document);
     }
 
-    // The white list's cut, with every address cut to scheme, host and path: a token in a git URL stays here.
     private static JsonObject _Carried(JsonObject document, SettingsCarrierFilter? filter = null)
     {
         var carried = JsonNode.Parse(SettingsCarrierWhitelist.Extract(document, filter ?? SettingsCarrierFilter.All)) as JsonObject ?? new JsonObject();
-        _StripCredentials(carried);
+        _StripCredentials(carried, carried["SettingsSync"]?["PluginValues"]?["plugin:browser/favourites"]);
         return carried;
     }
 
-    private static void _StripCredentials(JsonNode? node)
+    private static void _StripCredentials(JsonNode? node, JsonNode? favourites, bool preserveQuery = false)
     {
+        preserveQuery |= ReferenceEquals(node, favourites);
         if (node is JsonArray array)
         {
             foreach (var item in array)
             {
-                _StripCredentials(item);
+                _StripCredentials(item, favourites, preserveQuery);
             }
         }
 
@@ -715,15 +723,34 @@ public sealed class SettingsCarrierSync : ISingletonService, IDisposable
 
         foreach (var (name, value) in obj.ToList())
         {
-            if (value is JsonValue text && text.TryGetValue<string>(out var address) && _Bare(address) is { } bare)
+            if (value is JsonValue text && text.TryGetValue<string>(out var address) &&
+                (preserveQuery ? _StripFavouriteCredentials(address) : _Bare(address)) is { } safeAddress)
             {
-                obj[name] = bare;
+                obj[name] = safeAddress;
             }
             else
             {
-                _StripCredentials(value);
+                _StripCredentials(value, favourites, preserveQuery);
             }
         }
+    }
+
+    private static string? _StripFavouriteCredentials(string text)
+    {
+        if (!Uri.TryCreate(text, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https"))
+        {
+            return null;
+        }
+
+        var parameters = uri.Query.Length > 1 ? uri.Query[1..].Split('&') : [];
+        var kept = parameters.Where(parameter => !SecretQueryNames.Contains(Uri.UnescapeDataString(parameter.Split('=', 2)[0]))).ToArray();
+        if (uri.UserInfo.Length == 0 && kept.Length == parameters.Length)
+        {
+            return null;
+        }
+
+        var query = kept.Length == parameters.Length ? uri.Query : kept.Length == 0 ? "" : "?" + string.Join('&', kept);
+        return uri.GetComponents(UriComponents.SchemeAndServer | UriComponents.Path, UriFormat.UriEscaped) + query + uri.Fragment;
     }
 
     // Null when the text is no address with a user, password or query in it.
