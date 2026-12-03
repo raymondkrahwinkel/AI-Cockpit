@@ -35,7 +35,9 @@ internal sealed record TabShareRequest(
     double? X = null,
     double? Y = null,
     string? Selector = null,
-    long Since = 0);
+    long Since = 0,
+    string? SelectorType = null,
+    string? SelectorName = null);
 
 internal sealed record TabShareAnswer(
     string Id,

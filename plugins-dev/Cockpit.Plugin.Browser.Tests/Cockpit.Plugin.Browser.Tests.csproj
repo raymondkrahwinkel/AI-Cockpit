@@ -27,6 +27,7 @@
     <!-- The UI part as the backend project's build leaves it in its bin/ (AC-1390), so dropping the build of UI/
          from the backend project fails this project rather than going unseen. -->
     <Reference Include="Cockpit.Plugin.Browser.UI">
+      <Aliases>global,browserUi</Aliases>
       <HintPath>..\Cockpit.Plugin.Browser\bin\$(Configuration)\$(TargetFramework)\Cockpit.Plugin.Browser.UI.dll</HintPath>
     </Reference>
   </ItemGroup>

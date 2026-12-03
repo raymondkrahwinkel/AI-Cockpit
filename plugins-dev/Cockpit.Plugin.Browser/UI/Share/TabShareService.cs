@@ -1,5 +1,7 @@
 using System.Text.Json;
+using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Threading;
 using Cockpit.Plugin.Browser.Ipc;
 using Cockpit.Plugin.Browser.UI.Engine;
@@ -7,6 +9,7 @@ using Cockpit.Plugins.Abstractions.Notifications;
 using Cockpit.Plugins.Abstractions.Consent;
 using Cockpit.Plugins.Abstractions.Sessions;
 using Cockpit.Plugins.Abstractions.UI;
+using Xilium.CefGlue;
 using static Cockpit.Plugin.Browser.TabShareContract;
 
 namespace Cockpit.Plugin.Browser.UI.Share;
@@ -224,6 +227,10 @@ internal sealed partial class TabShareService : IDisposable
     private async Task<TabShareAnswer> _HandleAsync(TabShareRequest request, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        if (request.Tool == "upload")
+        {
+            return await _ChooseUploadAsync(request, cancellationToken);
+        }
         if (ControlTools.Contains(request.Tool))
         {
             return await _ControlAsync(request, cancellationToken);
@@ -302,6 +309,30 @@ internal sealed partial class TabShareService : IDisposable
         return request.Tool == "screenshot"
             ? _Answer(request, grant, tab, image: TabReader.Png(result))
             : _Answer(request, grant, tab, text: request.Mode == "tree" ? TabReader.Tree(result) : TabReader.Text(result));
+    }
+
+    private async Task<TabShareAnswer> _ChooseUploadAsync(TabShareRequest request, CancellationToken cancellationToken)
+    {
+        if (_host.RemoteServer is not null || request.TabId?.StartsWith("owned:", StringComparison.Ordinal) != true ||
+            request.Mode is not ("single" or "multiple") ||
+            !Uri.TryCreate(request.Text, UriKind.Absolute, out var address) || address.Scheme is not ("http" or "https") ||
+            Application.Current?.ApplicationLifetime is not IClassicDesktopStyleApplicationLifetime { MainWindow: { } window })
+        {
+            return _Refuse(request, "The browser file picker is unavailable.");
+        }
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(CardTimeout);
+        var mode = request.Mode == "multiple" ? CefFileDialogMode.OpenMultiple : CefFileDialogMode.Open;
+        var dialog = new BrowserTabFileDialog((int)mode, $"Choose files to upload to {address.GetLeftPart(UriPartial.Authority)}", "", []);
+        try
+        {
+            string[] paths = await BrowserFilePicker.ChooseAsync(window, dialog, timeout.Token).WaitAsync(timeout.Token);
+            return new TabShareAnswer(request.Id, paths.Length > 0, Data: JsonSerializer.SerializeToElement(paths, Json));
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return _Refuse(request, "The file selection expired.");
+        }
     }
 
     // After the click: the grant (this session, this tab, watching) and the first read through the same path as any other.

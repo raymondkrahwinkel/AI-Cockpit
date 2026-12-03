@@ -13,11 +13,14 @@ public class AgentTabBoundaryTests
     public async Task RedirectToDataOrFile_IsRecordedAsInvalidArgument_BeforeTheRequestIsFailed()
     {
         await using var browser = new FakeCdpBrowser();
-        using var boundary = new AgentTabBoundary(_ => true, _ => { }, new AddressPolicy(() => ["127.0.0.0/8"]));
+        using var boundary = new AgentTabBoundary((_, _) => true, _ => { }, new AddressPolicy(() => ["127.0.0.0/8"]));
         browser.AtFailRequest = () => boundary.TakeBlocked("T1");
         await boundary.StartAsync(browser.Upstream, CancellationToken.None);
 
-        await browser.EventAsync("Target.attachedToTarget", new { sessionId = "S1", targetInfo = new { targetId = "T1", url = "about:blank" }, waitingForDebugger = true });
+        await browser.EventAsync("Target.attachedToTarget", new
+        {
+            sessionId = "S1", targetInfo = new { targetId = "T1", url = "about:blank", type = "page" }, waitingForDebugger = true,
+        });
         await boundary.ReadyAsync("T1", CancellationToken.None);
 
         foreach (var location in new[] { "data:text/html,secret", "file:///secret" })

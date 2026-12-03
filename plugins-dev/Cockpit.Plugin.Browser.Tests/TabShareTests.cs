@@ -1,9 +1,11 @@
 extern alias browserBackend;
+extern alias browserUi;
 
 using System.Text.Json;
 using Cockpit.Plugins.Abstractions.Consent;
 using Cockpit.Plugin.Browser.Host;
 using Cockpit.Plugin.Browser.UI.Share;
+using BrowserDiagnosticRedaction = browserUi::Cockpit.Plugin.Browser.Host.BrowserDiagnosticRedaction;
 using BrowserEvaluateDomains = browserBackend::Cockpit.Plugin.Browser.Contracts.BrowserEvaluateDomains;
 using BrowserEvaluatePolicy = browserBackend::Cockpit.Plugin.Browser.Contracts.BrowserEvaluatePolicy;
 

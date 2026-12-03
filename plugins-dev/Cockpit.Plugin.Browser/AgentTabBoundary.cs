@@ -3,7 +3,7 @@ using System.Text.Json;
 
 namespace Cockpit.Plugin.Browser;
 
-internal sealed class AgentTabBoundary(Func<string, bool> register, Action<string> closed, AddressPolicy addressPolicy) : IDisposable
+internal sealed partial class AgentTabBoundary(Func<string, string?, bool> register, Action<string> closed, AddressPolicy addressPolicy) : IDisposable
 {
     internal sealed record Blocked(string Code, string Error);
     private readonly CancellationTokenSource _lifetime = new();
@@ -13,9 +13,8 @@ internal sealed class AgentTabBoundary(Func<string, bool> register, Action<strin
     private readonly ConcurrentDictionary<string, string> _openers = new();
     private readonly ConcurrentDictionary<string, ConcurrentQueue<Popup>> _popupUrls = new();
     private sealed record Popup(string Url, ActionFeedback? Feedback);
-    private readonly SemaphoreSlim _actionGate = new(1, 1);
     private readonly object _feedbackGate = new();
-    private ActionFeedback? _feedback;
+    private readonly Dictionary<string, ActionFeedback> _feedback = new();
     private readonly ConcurrentDictionary<string, AgentNavigation> _agentNavigations = new();
     private readonly ConcurrentDictionary<(string Target, string Url), string> _pendingLocalNavigations = new();
     private readonly ConcurrentDictionary<(string Target, string Frame), byte> _localFrames = new();
@@ -52,22 +51,26 @@ internal sealed class AgentTabBoundary(Func<string, bool> register, Action<strin
 
     public async Task<ActionFeedback> ObserveActionAsync(string target, CancellationToken token)
     {
-        await _actionGate.WaitAsync(token).ConfigureAwait(false);
+        SemaphoreSlim gate = Observe(target).ActionGate;
+        await gate.WaitAsync(token).ConfigureAwait(false);
         lock (_feedbackGate)
         {
-            return _feedback = new ActionFeedback(this, target);
+            return _feedback[target] = new ActionFeedback(this, target, gate);
         }
     }
+
+    private ActionFeedback? FeedbackFor(string target) =>
+        _feedback.GetValueOrDefault(target) ?? _feedback.Values.FirstOrDefault(feedback => feedback.Targets.Contains(target));
 
     // Input replies and their Page events must arrive on the same CDP connection (AC-2211).
     public Task<JsonElement> CallAsync(string target, string method, object? parameters, CancellationToken token, Action beforeSend)
     {
-        var session = _targets.FirstOrDefault(pair => pair.Value == target).Key
+        var session = _pageSessions.GetValueOrDefault(target)
             ?? throw new IOException("The tab has closed.");
         return Browser.CallAsync(method, parameters, token, beforeSend, session);
     }
 
-    internal sealed class ActionFeedback(AgentTabBoundary owner, string target) : IDisposable
+    internal sealed class ActionFeedback(AgentTabBoundary owner, string target, SemaphoreSlim gate) : IDisposable
     {
         internal HashSet<string> Targets { get; } = [target];
         internal HashSet<string> Frames { get; } = [];
@@ -103,9 +106,9 @@ internal sealed class AgentTabBoundary(Func<string, bool> register, Action<strin
         {
             lock (owner._feedbackGate)
             {
-                owner._feedback = null;
+                owner._feedback.Remove(target);
             }
-            owner._actionGate.Release();
+            gate.Release();
         }
     }
 
@@ -113,7 +116,7 @@ internal sealed class AgentTabBoundary(Func<string, bool> register, Action<strin
     {
         lock (_feedbackGate)
         {
-            if (_feedback is { } feedback && feedback.Targets.Contains(target))
+            if (FeedbackFor(target) is { } feedback)
             {
                 feedback.Pending = true;
                 feedback.Frames.Add(frame);
@@ -125,7 +128,7 @@ internal sealed class AgentTabBoundary(Func<string, bool> register, Action<strin
     {
         lock (_feedbackGate)
         {
-            if (_feedback is { } feedback && feedback.Targets.Contains(target) && feedback.Frames.Contains(frame))
+            if (FeedbackFor(target) is { } feedback && feedback.Frames.Contains(frame))
             {
                 feedback.Completion.TrySetResult(null);
             }
@@ -137,7 +140,7 @@ internal sealed class AgentTabBoundary(Func<string, bool> register, Action<strin
         _blocked[target] = blocked;
         lock (_feedbackGate)
         {
-            if (_feedback is { } feedback && feedback.Targets.Contains(target))
+            if (FeedbackFor(target) is { } feedback)
             {
                 feedback.Completion.TrySetResult(blocked);
             }
@@ -147,7 +150,7 @@ internal sealed class AgentTabBoundary(Func<string, bool> register, Action<strin
     public async Task PermitAgentNavigationAsync(string target, Uri url, CancellationToken token, bool beginsAfterBlank = false)
     {
         foreach (var key in _pendingLocalNavigations.Keys.Where(key => key.Target == target)) _pendingLocalNavigations.TryRemove(key, out _);
-        var session = _targets.FirstOrDefault(pair => pair.Value == target).Key;
+        var session = _pageSessions.GetValueOrDefault(target);
         string? mainFrame = null;
         if (session is not null && !beginsAfterBlank)
         {
@@ -175,6 +178,15 @@ internal sealed class AgentTabBoundary(Func<string, bool> register, Action<strin
         string? target = session is not null && _targets.TryGetValue(session, out var id) ? id : null;
         try
         {
+            if (name == "Target.detachedFromTarget")
+            {
+                string detached = RequiredString(data, "sessionId");
+                if (_targets.TryRemove(detached, out var detachedTarget) && _observations.TryGetValue(detachedTarget, out var observation))
+                {
+                    observation.Detach(detached);
+                }
+                return;
+            }
             if (name == "Target.targetDestroyed")
             {
                 var destroyed = RequiredString(data, "targetId");
@@ -188,11 +200,16 @@ internal sealed class AgentTabBoundary(Func<string, bool> register, Action<strin
                 session = RequiredString(data, "sessionId");
                 var info = data.GetProperty("targetInfo");
                 var attachedTarget = RequiredString(info, "targetId");
+                var contextId = info.TryGetProperty("browserContextId", out var context) ? context.GetString() : null;
                 target = attachedTarget;
                 if (info.TryGetProperty("parentFrameId", out var parentFrame) && parentFrame.GetString() is { } parentId
                     && _frameOwners.TryGetValue(parentId, out var owner)) target = owner;
                 _targets[session] = target;
                 _attachedOwners[attachedTarget] = target;
+                if (info.GetProperty("type").GetString() == "page")
+                {
+                    _pageSessions[target] = session;
+                }
                 if (info.TryGetProperty("openerId", out var opener))
                 {
                     var openerId = opener.GetString() ?? throw new IOException("The popup has no opener.");
@@ -201,7 +218,7 @@ internal sealed class AgentTabBoundary(Func<string, bool> register, Action<strin
                     {
                         lock (_feedbackGate)
                         {
-                            if (_feedback is { } feedback && ReferenceEquals(feedback, popup.Feedback))
+                            if (popup.Feedback is { } feedback && _feedback.Values.Contains(feedback))
                             {
                                 feedback.Targets.Add(target);
                                 feedback.Frames.Add(attachedTarget);
@@ -234,7 +251,7 @@ internal sealed class AgentTabBoundary(Func<string, bool> register, Action<strin
                     await CloseAsync(attachedTarget).ConfigureAwait(false);
                     return;
                 }
-                if (data.GetProperty("waitingForDebugger").GetBoolean() && !register(target))
+                if (data.GetProperty("waitingForDebugger").GetBoolean() && !register(target, ContextName(contextId)))
                 {
                     var close = CloseAsync(attachedTarget);
                     await SendAsync("Runtime.runIfWaitingForDebugger", null, session).ConfigureAwait(false);
@@ -243,9 +260,15 @@ internal sealed class AgentTabBoundary(Func<string, bool> register, Action<strin
                 }
                 var chooser = SendAsync("Page.setInterceptFileChooserDialog", new { enabled = true }, session);
                 var pageEvents = SendAsync("Page.enable", null, session);
-                await SendAsync("Runtime.runIfWaitingForDebugger", null, session).ConfigureAwait(false);
+                var networkEvents = SendAsync("Network.enable", new { maxPostDataSize = 0 }, session);
+                var consoleEvents = SendAsync("Runtime.enable", null, session);
+                var logEvents = SendAsync("Log.enable", null, session);
                 await chooser.ConfigureAwait(false);
                 await pageEvents.ConfigureAwait(false);
+                await networkEvents.ConfigureAwait(false);
+                await consoleEvents.ConfigureAwait(false);
+                await logEvents.ConfigureAwait(false);
+                await SendAsync("Runtime.runIfWaitingForDebugger", null, session).ConfigureAwait(false);
                 _ready.GetOrAdd(target, _ => new(TaskCreationOptions.RunContinuationsAsynchronously)).TrySetResult();
             }
             else if (name is "Page.frameRequestedNavigation" or "Page.frameStartedNavigating" && target is not null)
@@ -320,7 +343,7 @@ internal sealed class AgentTabBoundary(Func<string, bool> register, Action<strin
             {
                 lock (_feedbackGate)
                 {
-                    var feedback = _feedback is { } current && current.Targets.Contains(target) ? current : null;
+                    ActionFeedback? feedback = FeedbackFor(target);
                     if (feedback is not null)
                     {
                         feedback.Pending = true;
@@ -337,6 +360,10 @@ internal sealed class AgentTabBoundary(Func<string, bool> register, Action<strin
                 {
                     _blocked[opener] = new("confirmation_required", "File transfer requires an operator action.");
                 }
+            }
+            else if (target is not null && session is not null)
+            {
+                RecordPageEvent(target, session, name, data);
             }
         }
         catch (Exception ex) when (AgentOwnedTabs.IsBrowserFailure(ex))
@@ -404,6 +431,8 @@ internal sealed class AgentTabBoundary(Func<string, bool> register, Action<strin
 
     private void ClearTarget(string target)
     {
+        _pageSessions.TryRemove(target, out _);
+        _observations.TryRemove(target, out _);
         _agentNavigations.TryRemove(target, out _);
         foreach (var key in _pendingLocalNavigations.Keys.Where(key => key.Target == target)) _pendingLocalNavigations.TryRemove(key, out _);
         foreach (var key in _localFrames.Keys.Where(key => key.Target == target)) _localFrames.TryRemove(key, out _);

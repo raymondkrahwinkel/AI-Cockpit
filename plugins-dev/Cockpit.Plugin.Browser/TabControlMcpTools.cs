@@ -27,18 +27,24 @@ internal sealed partial class TabShareMcpTools
     }
 
     [McpServerTool(Name = "browser_click", Destructive = true)]
-    [Description("Clicks in a tab your session controls, at x,y in CSS pixels of the visible page, or on the first element matching a CSS selector (scrolled into view first). Refused without control of that tab.")]
+    [Description("Clicks at x,y in visible-page CSS pixels, or on the first matching element after scrolling it into view. CSS selectors also work on shared tabs under the existing control grant. Role and text selectors require your own tab.")]
     public Task<string> Click(
         [Description("The tab id.")] string tabId,
         [Description("X in CSS pixels of the visible page.")] double? x = null,
         [Description("Y in CSS pixels of the visible page.")] double? y = null,
-        [Description("A CSS selector, instead of x and y.")] string? selector = null) =>
-        _ActAsync("browser_click", new TabShareRequest(string.Empty, string.Empty, "click", tabId, X: x, Y: y, Selector: selector));
+        [Description("A CSS selector, ARIA role or exact visible text, instead of x and y.")] string? selector = null,
+        [Description("css (default), role or text.")] string? selectorType = null,
+        [Description("Exact accessible name when selectorType is role.")] string? name = null) =>
+        _ActAsync("browser_click", new TabShareRequest(string.Empty, string.Empty, "click", tabId, X: x, Y: y, Selector: selector,
+            SelectorType: selectorType, SelectorName: name));
 
     [McpServerTool(Name = "browser_type", Destructive = true)]
-    [Description("Types text into the focused element of a tab your session controls (click the field first). Refused without control of that tab.")]
-    public Task<string> Type([Description("The tab id.")] string tabId, [Description("The text to type, at most 2000 characters.")] string text) =>
-        _ActAsync("browser_type", new TabShareRequest(string.Empty, string.Empty, "type", tabId, Text: text));
+    [Description("Types text into the focused element in a tab you control. In your own tab, supply a selector to focus a field first.")]
+    public Task<string> Type([Description("The tab id.")] string tabId, [Description("The text to type, at most 2000 characters.")] string text,
+        string? selector = null, [Description("css (default), role or text (exact visible text).")] string? selectorType = null,
+        [Description("Exact accessible name when selectorType is role.")] string? name = null) =>
+        _ActAsync("browser_type", new TabShareRequest(string.Empty, string.Empty, "type", tabId, Text: text, Selector: selector,
+            SelectorType: selectorType, SelectorName: name));
 
     [McpServerTool(Name = "browser_press_key", Destructive = true)]
     [Description("Presses one key in a tab your session controls: Enter, Tab, Escape, Backspace, Delete, ArrowUp, ArrowDown, ArrowLeft, ArrowRight, PageUp, PageDown, Home, End, Space or a letter. Refused without control of that tab.")]
@@ -66,7 +72,15 @@ internal sealed partial class TabShareMcpTools
         {
             var result = owned is null ? new TabShareAnswer("", false, "browser_unavailable")
                 : await owned.ActAsync(caller, action).ConfigureAwait(false);
-            return result.Ok ? _Serialize(new { ok = true, done = result.Action }) : _Refusal(result.Error);
+            return result.Ok ? result.Data is not null
+                ? _Serialize(new { ok = true, done = result.Action, dialogPending = true })
+                : _Serialize(new { ok = true, done = result.Action }) : _Refusal(result.Error);
+        }
+        if (action.SelectorType is not (null or "css") || action.SelectorName is not null ||
+            (action.Selector is not null || action.SelectorType is not null) && action.Tool != "click" ||
+            action.SelectorType is not null && action.Selector is null)
+        {
+            return _Refusal("not_owner: This selector requires a tab opened by this session.");
         }
 
         var answer = await bridge.AskAsync(action with { Id = Guid.NewGuid().ToString("N"), PaneId = caller }, TimeSpan.FromSeconds(15)).ConfigureAwait(false);

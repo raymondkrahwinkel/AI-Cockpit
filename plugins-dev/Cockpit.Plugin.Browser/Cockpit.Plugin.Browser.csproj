@@ -41,6 +41,7 @@
 
   <ItemGroup>
     <Compile Include="..\..\src\_shared\DxgiAdapters.cs" Link="DxgiAdapters.cs" />
+    <Compile Include="Host\BrowserDiagnosticRedaction.cs" />
     <None Include="plugin.json">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
