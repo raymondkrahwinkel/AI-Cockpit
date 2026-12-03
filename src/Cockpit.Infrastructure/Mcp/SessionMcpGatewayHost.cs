@@ -68,6 +68,7 @@ internal sealed partial class SessionMcpGatewayHost : IHostedService, IAsyncDisp
         {
             Environment = environment is null ? _mounts.Set(paneId)?.Context?.Environment : StdioServerEnvironment.Build(environment),
             Brain = brain,
+            HasWorkingDirectory = !string.IsNullOrWhiteSpace(workingDirectory),
         });
     }
 

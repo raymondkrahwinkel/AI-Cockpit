@@ -121,6 +121,9 @@ public sealed class SessionStartComposer(
         request.ResolvedPluginBrain ?? SessionStartDefaults.ResolveAssistant(
             await _FindLaunchProjectAsync(request.ProjectId, null).ConfigureAwait(false), request.Profile);
 
+    internal string? BrainServer(string? brain) =>
+        SessionStartDefaults.ResolveBrainMcpServer(brain, memorySources?.Sources.ToMemorySources());
+
     internal async Task<SessionLaunchRequest> ComposeRoleAsync(SessionLaunchRequest request, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(request.Role) || string.Equals(request.Role.Trim(), "none", StringComparison.OrdinalIgnoreCase))
@@ -347,7 +350,7 @@ public sealed class SessionStartComposer(
     {
         var catalog = await mcpServers.GetServersForProjectAsync(project.Id, cancellationToken).ConfigureAwait(false);
         return McpServerRegistryFilter.OfferedToOperator(catalog)
-            .Where(server => project.McpOverlay.IsSelectedByDefault(server))
+            .Where(project.McpOverlay.IsSelectedByDefault)
             .Select(server => server.Name)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
     }

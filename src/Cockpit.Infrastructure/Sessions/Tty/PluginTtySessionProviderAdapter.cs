@@ -33,7 +33,8 @@ internal sealed class PluginTtySessionProviderAdapter(
         _gatewayServerNames = null;
         // Registry lookup and permission-rule preparation share one launch budget.
         using var budget = new CancellationTokenSource(RenewalBudget);
-        var (mcpServers, canDelegate) = _ResolveRegistry(context.EnabledMcpServerNames, context.ProjectId, context.WorkingDirectory, context.Profile?.Label, context, budget.Token);
+        var selection = McpServerRegistryFilter.EffectiveProviderSelection(context.EnabledMcpServerNames, context.Profile);
+        var (mcpServers, canDelegate) = _ResolveRegistry(selection, context.ProjectId, context.WorkingDirectory, context.Profile?.Label, context, budget.Token);
 
         // The launcher owns the pane identity, carried in the base environment.
         var paneId = _PaneId(context.BaseEnvironment);
@@ -125,7 +126,8 @@ internal sealed class PluginTtySessionProviderAdapter(
             var autoMounted = GitHubPullRequestsAutoMount.NamesAsync(worktreeManager, workingDirectory, budget).GetAwaiter().GetResult();
             var effectiveSelection = McpServerRegistryFilter.WithAutoMountedServers(enabledServerNames, registry, autoMounted);
             var eligible = McpServerRegistryFilter.ApplySessionSelection(registry, effectiveSelection)
-                .Where(server => McpConfigFile.IsAgentEligible(server) && (desired?.AllowsServer(server) ?? true)).ToList();
+                .Where(server => McpConfigFile.IsAgentEligible(server) && (desired?.AllowsServer(server) ?? true))
+                .Where(server => McpServerRegistryFilter.CanMountInDirectory(server.Name, workingDirectory)).ToList();
             var confineRoot = context.Options.GetValueOrDefault(WellKnownPluginSessionOptions.ConfineFileToolsToWorkingDirectory) == "true" ? workingDirectory : null;
             Task.Run(() => gateway.BindLaunchAsync(paneId, projectId, workingDirectory, confineRoot, agentName, enabledServerNames is ExactMcpServerSelection { AssistantManaged: true }, budget, context.BaseEnvironment.ToDictionary(pair => pair.Key, pair => (string?)pair.Value), context.Options.GetValueOrDefault(WellKnownPluginSessionOptions.Brain)), budget).GetAwaiter().GetResult();
             var names = eligible.Select(server => server.Name).ToList();
