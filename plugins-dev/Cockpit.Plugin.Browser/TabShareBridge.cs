@@ -8,7 +8,7 @@ namespace Cockpit.Plugin.Browser;
 // answer in time, is a refusal: an unanswered read never turns into one that went ahead.
 internal sealed class TabShareBridge : IDisposable
 {
-    private static readonly TimeSpan AnswerTimeout = TimeSpan.FromSeconds(15);
+    internal static readonly TimeSpan AnswerTimeout = TimeSpan.FromSeconds(15);
 
     private readonly ICockpitHost _host;
     private readonly Dictionary<string, (string PaneId, TaskCompletionSource<TabShareAnswer> Answer)> _pending = [];

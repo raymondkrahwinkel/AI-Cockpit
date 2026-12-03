@@ -1,5 +1,7 @@
 using System.Text.Json;
 using Avalonia.Threading;
+using Cockpit.Plugin.Browser.Ipc;
+using Cockpit.Plugin.Browser.UI.Engine;
 using Cockpit.Plugins.Abstractions.Notifications;
 using Cockpit.Plugins.Abstractions.Consent;
 using Cockpit.Plugins.Abstractions.Sessions;
@@ -247,6 +249,21 @@ internal sealed partial class TabShareService : IDisposable
         }
 
         var (tab, grant) = before;
+        if (request.Tool is "console" or "network" or "query")
+        {
+            var diagnostics = new BrowserTabDiagnostics(request.Tool, grant.Origin, request.Text, request.Since);
+            var data = tab.View is HostBrowserView view ? await view.ReadDiagnosticsAsync(diagnostics) : null;
+            cancellationToken.ThrowIfCancellationRequested();
+            if (data is null || _Authorized(request.PaneId, tabId) is not { } current ||
+                ReferenceEquals(current.Grant, grant) == false || current.Grant.Origin != diagnostics.Origin)
+            {
+                return _Refuse(request, "The diagnostics were unavailable or sharing ended while the tab was being read.");
+            }
+
+            Grants.MarkRead(grant, DateTimeOffset.Now);
+            return new TabShareAnswer(request.Id, true, Origin: grant.Origin, Data: data);
+        }
+
         var result = request.Tool switch
         {
             "screenshot" => await _DevToolsAsync(tab, "Page.captureScreenshot", TabReader.ScreenshotParameters),

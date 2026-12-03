@@ -34,7 +34,8 @@ internal sealed record TabShareRequest(
     string? Text = null,
     double? X = null,
     double? Y = null,
-    string? Selector = null);
+    string? Selector = null,
+    long Since = 0);
 
 internal sealed record TabShareAnswer(
     string Id,
@@ -47,6 +48,7 @@ internal sealed record TabShareAnswer(
     string? ImagePng = null,
     IReadOnlyList<SharedTabInfo>? Tabs = null,
     string? Action = null,
-    string? TabId = null);
+    string? TabId = null,
+    JsonElement? Data = null);
 
 internal sealed record SharedTabInfo(string TabId, string Title, string Url, string Mode, bool Paused);

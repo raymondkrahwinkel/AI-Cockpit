@@ -32,7 +32,7 @@ internal sealed partial class BrowserHostTab : IAsyncDisposable
     private long _frameId;
     private long _bufferRevision;
     private Task _frameSender = Task.CompletedTask;
-    private readonly ConcurrentDictionary<int, TaskCompletionSource<string?>> _devTools = new();
+    private readonly ConcurrentDictionary<int, DevToolsResponse> _devTools = new();
     private int _devToolsId;
     private CefRegistration? _devToolsObserver;
 
@@ -182,9 +182,16 @@ internal sealed partial class BrowserHostTab : IAsyncDisposable
         {
             throw new InvalidDataException("DevTools method refused.");
         }
+        var result = await _ExecuteDevToolsAsync(call.Method, call.Parameters, token);
+        return JsonSerializer.SerializeToElement(result ?? throw new InvalidDataException("The DevTools method failed."));
+    }
+
+    private async Task<string?> _ExecuteDevToolsAsync(string method, IReadOnlyDictionary<string, object> parameters,
+        CancellationToken token, Action<CefBrowser>? verify = null, int maxBytes = int.MaxValue)
+    {
         int id = Interlocked.Increment(ref _devToolsId);
         var pending = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _devTools[id] = pending;
+        _devTools[id] = new DevToolsResponse(pending, maxBytes);
         try
         {
             using var cancel = token.Register(() => pending.TrySetCanceled(token));
@@ -194,25 +201,29 @@ internal sealed partial class BrowserHostTab : IAsyncDisposable
                 {
                     throw new InvalidDataException("The browser tab is closed.");
                 }
+                verify?.Invoke(browser);
                 var arguments = CefDictionaryValue.Create();
-                foreach (var (key, value) in call.Parameters)
+                foreach (var (key, value) in parameters)
                 {
-                    _ = value is JsonElement element ? element.ValueKind switch
+                    _ = value switch
                     {
-                        JsonValueKind.True or JsonValueKind.False => arguments.SetBool(key, element.GetBoolean()),
-                        JsonValueKind.Number when element.TryGetInt32(out int number) => arguments.SetInt(key, number),
-                        JsonValueKind.String => arguments.SetString(key, element.GetString()),
+                        bool boolean => arguments.SetBool(key, boolean),
+                        int number => arguments.SetInt(key, number),
+                        string text => arguments.SetString(key, text),
+                        JsonElement { ValueKind: JsonValueKind.True or JsonValueKind.False } element => arguments.SetBool(key, element.GetBoolean()),
+                        JsonElement { ValueKind: JsonValueKind.Number } element when element.TryGetInt32(out int number) => arguments.SetInt(key, number),
+                        JsonElement { ValueKind: JsonValueKind.String } element => arguments.SetString(key, element.GetString()),
                         _ => throw new InvalidDataException("Invalid DevTools parameter."),
-                    } : throw new InvalidDataException("Invalid DevTools parameter.");
+                    };
                 }
                 var host = browser.GetHost();
                 _devToolsObserver ??= host.AddDevToolsMessageObserver(new DevToolsObserver(this));
-                if (host.ExecuteDevToolsMethod(id, call.Method, arguments) == 0)
+                if (host.ExecuteDevToolsMethod(id, method, arguments) == 0)
                 {
                     pending.TrySetResult(null);
                 }
             }, token);
-            return JsonSerializer.SerializeToElement(await pending.Task ?? throw new InvalidDataException("The DevTools method failed."));
+            return await pending.Task;
         }
         finally
         {
@@ -224,7 +235,7 @@ internal sealed partial class BrowserHostTab : IAsyncDisposable
     {
         foreach (var pending in _devTools.Values)
         {
-            pending.TrySetResult(null);
+            pending.Completion.TrySetResult(null);
         }
     }
 
@@ -619,6 +630,7 @@ internal sealed partial class BrowserHostTab : IAsyncDisposable
                 return;
             }
             browser.GetHost().WasResized();
+            owner._StartDiagnostics(browser.GetHost());
         }
         protected override void OnBeforeClose(CefBrowser browser)
         {
@@ -662,6 +674,7 @@ internal sealed partial class BrowserHostTab : IAsyncDisposable
                 owner._State(owner._state with { Audible = owner._closing == false && message.EndsWith('1') });
                 return true;
             }
+            owner._diagnostics.Console(level.ToString().ToLowerInvariant(), message, source, line);
             return false;
         }
     }
@@ -673,6 +686,8 @@ internal sealed partial class BrowserHostTab : IAsyncDisposable
             owner._FinishContextMenu(null);
             if (frame.IsMain)
             {
+                owner._documentRevision++;
+                owner._diagnostics.StartDocument();
                 // CEF resets native mute on a new document, including the first restored navigation (AC-2156).
                 browser.GetHost().SetAudioMuted(owner._muted);
                 frame.ExecuteJavaScript(BrowserPageHooks.Script, frame.Url, 0);
@@ -768,7 +783,8 @@ internal sealed partial class BrowserHostTab : IAsyncDisposable
         }
     }
 
-    // Only method results are wanted; raw messages and events pass through untouched.
+    private sealed record DevToolsResponse(TaskCompletionSource<string?> Completion, int MaxBytes);
+
     private sealed class DevToolsObserver(BrowserHostTab owner) : CefDevToolsMessageObserver
     {
         protected override bool OnDevToolsMessage(CefBrowser browser, nint message, int messageSize) => false;
@@ -776,10 +792,11 @@ internal sealed partial class BrowserHostTab : IAsyncDisposable
         {
             if (owner._devTools.TryGetValue(messageId, out var pending))
             {
-                pending.TrySetResult(success ? Marshal.PtrToStringUTF8(result, resultSize) : null);
+                pending.Completion.TrySetResult(success && resultSize <= pending.MaxBytes ? Marshal.PtrToStringUTF8(result, resultSize) : null);
             }
         }
-        protected override void OnDevToolsEvent(CefBrowser browser, string method, nint parameters, int parametersSize) { }
+        protected override void OnDevToolsEvent(CefBrowser browser, string method, nint parameters, int parametersSize) =>
+            owner._OnNetworkEvent(method, parameters, parametersSize);
         protected override void OnDevToolsAgentAttached(CefBrowser browser) { }
         protected override void OnDevToolsAgentDetached(CefBrowser browser) { }
     }
