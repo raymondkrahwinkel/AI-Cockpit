@@ -13,9 +13,10 @@ public sealed class BitwardenConnectionsTests
         var legacy = Assert.Single(BitwardenProvider.ParseConnections("""{"Token":"t1","ProjectId":"p-agents","ProjectName":"Agents"}""", legacyAllowWrites: true));
         Assert.Equal(new Connection("t1", "p-agents", "Agents", "Agents", AllowWrites: true), legacy);
 
-        // A record stored before the server setting has no server: nothing about bws's server changes. US, EU and an own address go into the plugin's bws profile.
+        // A record stored before the server setting has no server, and an empty field means the same: US.
         Assert.Null(legacy.Server);
-        Assert.Null(BitwardenCli.ServerUrl(legacy.Server));
+        Assert.Equal("https://vault.bitwarden.com", BitwardenCli.ServerUrl(legacy.Server));
+        Assert.Equal("https://vault.bitwarden.com", BitwardenCli.ServerUrl(" "));
         Assert.Equal("https://vault.bitwarden.com", BitwardenCli.ServerUrl("US"));
         Assert.Equal("https://vault.bitwarden.eu", BitwardenCli.ServerUrl(" EU "));
         Assert.Equal("https://bw.example.test/", BitwardenCli.ServerUrl("https://bw.example.test"));
@@ -26,19 +27,25 @@ public sealed class BitwardenConnectionsTests
         Assert.Equal("token invalid (check the server: US or EU)", warned.Reason);
         Assert.Equal("token invalid (check the server: US or EU): [401 Unauthorized]", warned.Shown);
 
-        // The plugin's bws profile keeps state_opt_out and state_dir of the operator's existing bws config.
-        var config = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".cfg");
-        var previous = Environment.GetEnvironmentVariable("BWS_CONFIG_FILE");
+        // Every bws call gets the plugin's own one-profile config (state_opt_out as the string "true") and no inherited server variable.
+        var directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var inherited = Environment.GetEnvironmentVariable("BWS_SERVER_URL");
         try
         {
-            File.WriteAllText(config, "[profiles.default]\nserver_base = \"https://x.invalid\"\nstate_opt_out = true\nstate_dir = \"d\"\n[profiles.other]\nstate_opt_out = false\n");
-            Environment.SetEnvironmentVariable("BWS_CONFIG_FILE", config);
-            Assert.Equal(["state_opt_out = true", "state_dir = \"d\""], BitwardenCli.ExistingSettings());
+            Environment.SetEnvironmentVariable("BWS_SERVER_URL", "https://inherited.invalid");
+            var start = new System.Diagnostics.ProcessStartInfo("bws");
+            BitwardenCli.Configure(start, "tok", "", directory);
+            Assert.False(start.Environment.ContainsKey("BWS_SERVER_URL"));
+            Assert.Equal("cockpit", start.Environment["BWS_PROFILE"]);
+            Assert.Equal("[profiles.cockpit]\nserver_base = \"https://vault.bitwarden.com\"\nstate_opt_out = \"true\"\n", File.ReadAllText(start.Environment["BWS_CONFIG_FILE"]!));
+            BitwardenCli.Configure(start, "tok", "EU", directory);
+            Assert.Contains("https://vault.bitwarden.eu", File.ReadAllText(start.Environment["BWS_CONFIG_FILE"]!));
+            Assert.Equal(2, Directory.GetFiles(directory).Length);
         }
         finally
         {
-            Environment.SetEnvironmentVariable("BWS_CONFIG_FILE", previous);
-            File.Delete(config);
+            Environment.SetEnvironmentVariable("BWS_SERVER_URL", inherited);
+            Directory.Delete(directory, recursive: true);
         }
 
         // bws 2.1.0 prints a bare "Error:" first; the cause on the next lines must still show, without the token.

@@ -47,14 +47,7 @@ internal sealed partial class BitwardenCli(Func<string, string?> resolveManagedC
             start.ArgumentList.Add(argument);
         }
 
-        start.Environment[TokenVariable] = token;
-        // No server on the connection: bws keeps whatever it uses today. Otherwise a plugin-owned bws profile carries the server.
-        if (ServerUrl(server) is { } url)
-        {
-            start.Environment[ConfigVariable] = WriteProfile(url);
-            start.Environment[ProfileVariable] = ProfileName;
-            start.Environment.Remove(ServerVariable);
-        }
+        Configure(start, token, server);
 
         Process process;
         try
@@ -101,61 +94,37 @@ internal sealed partial class BitwardenCli(Func<string, string?> resolveManagedC
     private const string ProfileVariable = "BWS_PROFILE";
     private const string ProfileName = "cockpit";
 
-    // The plugin's own bws config: the chosen server plus state_opt_out and state_dir taken over from the operator's bws config.
-    // The file name carries a hash of its content, so connections with different servers never overwrite each other.
-    private static string WriteProfile(string url)
+    // Every bws call gets the plugin's own config for the chosen server and nothing from the environment: no inherited server variable.
+    internal static void Configure(ProcessStartInfo start, string token, string? server, string? directory = null)
     {
-        var text = new StringBuilder($"[profiles.{ProfileName}]\nserver_base = \"{url}\"\n");
-        foreach (var line in ExistingSettings())
-        {
-            text.Append(line).Append('\n');
-        }
+        start.Environment[TokenVariable] = token;
+        start.Environment.Remove(ServerVariable);
+        start.Environment[ConfigVariable] = WriteConfig(ServerUrl(server), directory);
+        start.Environment[ProfileVariable] = ProfileName;
+    }
 
-        var directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Cockpit.Plugin.Bitwarden", "bws");
+    // One config per server in the plugin's own data folder, one profile. state_opt_out is the TOML string "true": bws never caches
+    // authentication state for the plugin. Written to a temp file in the same folder and moved over; an identical file is left alone.
+    private static string WriteConfig(string url, string? directory)
+    {
+        var text = $"[profiles.{ProfileName}]\nserver_base = \"{url}\"\nstate_opt_out = \"true\"\n";
+        directory ??= Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Cockpit.Plugin.Bitwarden", "bws");
         Directory.CreateDirectory(directory);
-        var path = Path.Combine(directory, "config-" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(text.ToString())))[..16]);
-        if (!File.Exists(path))
+        var path = Path.Combine(directory, "config-" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(url)))[..16]);
+        if (!File.Exists(path) || File.ReadAllText(path) != text)
         {
-            File.WriteAllText(path, text.ToString());
+            var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            File.WriteAllText(temp, text);
+            File.Move(temp, path, overwrite: true);
         }
 
         return path;
     }
 
-    // state_opt_out and state_dir lines of the profile bws would use today; none when there is no config.
-    internal static IEnumerable<string> ExistingSettings()
+    // Null or empty = the US cloud; "us" = the US cloud; "eu" = the EU cloud; anything else is the base address of a self-hosted server.
+    internal static string ServerUrl(string? server) => server?.Trim() switch
     {
-        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        var explicitFile = Environment.GetEnvironmentVariable(ConfigVariable);
-        var candidates = explicitFile is { Length: > 0 }
-            ? [explicitFile]
-            : new[] { Path.Combine(home, ".bws", "config"), Path.Combine(home, ".config", "bws", "config") };
-        var file = candidates.FirstOrDefault(File.Exists);
-        if (file is null)
-        {
-            yield break;
-        }
-
-        var profile = Environment.GetEnvironmentVariable(ProfileVariable) is { Length: > 0 } name ? name : "default";
-        var inProfile = false;
-        foreach (var raw in File.ReadLines(file))
-        {
-            var line = raw.Trim();
-            if (line.StartsWith('['))
-            {
-                inProfile = line.Equals($"[profiles.{profile}]", StringComparison.OrdinalIgnoreCase);
-            }
-            else if (inProfile && (line.StartsWith("state_opt_out", StringComparison.Ordinal) || line.StartsWith("state_dir", StringComparison.Ordinal)))
-            {
-                yield return line;
-            }
-        }
-    }
-
-    // Null or empty = no server chosen (bws unchanged); "us" = the US cloud; "eu" = the EU cloud; anything else is the base address of a self-hosted server.
-    internal static string? ServerUrl(string? server) => server?.Trim() switch
-    {
-        null or "" => null,
+        null or "" => UsServer,
         { } value when value.Equals("us", StringComparison.OrdinalIgnoreCase) => UsServer,
         { } value when value.Equals("eu", StringComparison.OrdinalIgnoreCase) => "https://vault.bitwarden.eu",
         { } value => Validated(value),
