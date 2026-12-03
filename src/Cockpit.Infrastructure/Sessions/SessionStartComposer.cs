@@ -127,10 +127,8 @@ public sealed class SessionStartComposer(
         }
 
         var role = request.Role.Trim();
-        // AC-2176: the Depot role source opens a fresh MCP connection per load, and that handshake sometimes outlasts
-        // 5 s (6.5 s measured). Each attempt gets 10 s inside a 20 s total; a load that threw or timed out gets the
-        // remaining time for one more attempt, a role that answers "not found" returns without throwing and is
-        // refused at once.
+        // AC-2176: a fresh Depot handshake can take 6.5 s: 10 s per attempt inside 20 s total. A throw or timeout
+        // gets one more attempt; "not found" returns without throwing and is refused at once.
         using var total = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         total.CancelAfter(TimeSpan.FromSeconds(20));
         string? brainReference = null;
