@@ -6,7 +6,7 @@ namespace Cockpit.Infrastructure.Mcp;
 // AC-646: watches the token endpoint for the one answer that says a refresh grant is really dead, from the SDK's
 // own HttpClient since ClientOAuthProvider.RefreshTokensAsync discards the body on non-2xx. Only
 // invalid_grant/invalid_client (RFC 6749 §5.2) count; everything else reports "could not be confirmed".
-internal sealed class McpOAuthGrantRejectionWatcher : DelegatingHandler
+internal sealed class McpOAuthGrantRejectionWatcher : McpOAuthResponseObserver
 {
     // How much of an error body is worth reading to find one word in it. An OAuth error response is a few dozen
     // bytes; anything past this is not one, and reading it on the strength of a remote server's say-so is not

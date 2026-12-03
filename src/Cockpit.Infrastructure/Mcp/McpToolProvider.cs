@@ -257,7 +257,7 @@ internal sealed partial class McpToolProvider(
         McpClient? client = null;
         var connected = false;
         string? accessToken = null;
-        var scopeChallenge = server.Auth == McpServerAuth.OAuth ? new InsufficientScopeObserver() : null;
+        var oauthResponse = server.Auth == McpServerAuth.OAuth ? new McpOAuthResponseObserver() : null;
         var signIn = new McpSignInStageRecorder();
         var local = _LocalConnectionFor(server);
         LocalConnection? lockedLocal = null;
@@ -271,7 +271,12 @@ internal sealed partial class McpToolProvider(
                 var access = await _oauthCoordinator.AcquireAsync(server, interactive: false, cancellationToken).ConfigureAwait(false);
                 if (access.State != McpAuthState.Authorized)
                 {
-                    return (null, NeedsSignIn);
+                    return (null, access switch
+                    {
+                        { UpstreamForbidden: true } => McpOAuthSignInGuidance.UpstreamForbidden,
+                        { Reason: McpOAuthAttentionReason.ServerUnreachable } => "Upstream server could not be reached.",
+                        _ => NeedsSignIn,
+                    });
                 }
 
                 accessToken = access.AccessToken;
@@ -286,7 +291,7 @@ internal sealed partial class McpToolProvider(
                     return (null, local.FailureReason);
                 }
             }
-            var transport = _BuildTransport(server, sessionToken, agentName, gateway, paneId, scopeChallenge, signIn);
+            var transport = _BuildTransport(server, sessionToken, agentName, gateway, paneId, oauthResponse, signIn);
             if (gateway)
             {
                 transport = new CancellationForwardingTransport(transport, _logger);
@@ -322,7 +327,7 @@ internal sealed partial class McpToolProvider(
             return (new ServerConnection(client, [.. serverTools], server.Name, classes), null);
         }
         catch (Exception ex) when (lockedLocal is not null && !callerToken.IsCancellationRequested &&
-            !signIn.SignInRequired && scopeChallenge?.Seen != true &&
+            !signIn.SignInRequired && oauthResponse is not { InsufficientScope: true } and not { ForbiddenWithoutChallenge: true } &&
             (NodeConnectionFailure.Find<SocketException>(ex) is not null ||
                 (cancellationToken.IsCancellationRequested && ex is OperationCanceledException)))
         {
@@ -336,14 +341,16 @@ internal sealed partial class McpToolProvider(
         }
         catch (Exception ex) when (server.Auth == McpServerAuth.OAuth)
         {
-            // Same idiom as McpOAuthCoordinator's non-interactive handshake: with nobody here to answer a browser
-            // prompt, any failure at this transport reads as "no usable sign-in yet" rather than a specific status
-            // code — the SDK's own OAuth negotiation can fail several ways before it ever gets as far as one.
+            if (oauthResponse is { ForbiddenWithoutChallenge: true, InsufficientScope: false })
+            {
+                return (null, McpOAuthSignInGuidance.UpstreamForbidden);
+            }
+
             if (signIn.SignInRequired && accessToken is not null)
             {
                 await _oauthCoordinator.ReportSignInRequiredAsync(server, accessToken, CancellationToken.None).ConfigureAwait(false);
             }
-            else if (scopeChallenge?.Seen == true && accessToken is not null)
+            else if (oauthResponse?.InsufficientScope == true && accessToken is not null)
             {
                 await _oauthCoordinator.ReportInsufficientScopeAsync(server, accessToken, CancellationToken.None).ConfigureAwait(false);
             }
@@ -358,6 +365,10 @@ internal sealed partial class McpToolProvider(
                 if (cancellationToken.IsCancellationRequested)
                 {
                     return (null, "Connection timed out.");
+                }
+                if (NodeConnectionFailure.Find<SocketException>(ex) is not null)
+                {
+                    return (null, "Upstream server could not be reached.");
                 }
             }
 
@@ -494,22 +505,5 @@ internal sealed partial class McpToolProvider(
         }
 
         return headers;
-    }
-
-    // Notes a 403 whose Bearer challenge says error="insufficient_scope", which the SDK otherwise turns into a refused sign-in.
-    private sealed class InsufficientScopeObserver : DelegatingHandler
-    {
-        public bool Seen { get; private set; }
-
-        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-        {
-            var response = await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
-            Seen |= response.StatusCode == System.Net.HttpStatusCode.Forbidden
-                && response.Headers.WwwAuthenticate.Any(challenge =>
-                    string.Equals(challenge.Scheme, "Bearer", StringComparison.OrdinalIgnoreCase)
-                    && challenge.Parameter is { } parameter
-                    && System.Text.RegularExpressions.Regex.IsMatch(parameter, @"(^|[\s,])error\s*=\s*""?insufficient_scope""?\s*(,|$)", System.Text.RegularExpressions.RegexOptions.IgnoreCase));
-            return response;
-        }
     }
 }
