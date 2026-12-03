@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Avalonia.Controls;
 using Avalonia.Threading;
 using Cockpit.Plugin.Browser.Ipc;
 using Cockpit.Plugin.Browser.UI.Engine;
@@ -68,21 +69,28 @@ internal sealed partial class TabShareService : IDisposable
 
     // The share card: which session, and what it may do. Only an approval with a pick grants anything; Escape, Deny,
     // the timeout and a server without a card all leave the tab unshared.
-    public async Task ShareAsync(BrowserTab tab)
+    public async Task<string> ShareAsync(BrowserTab tab, Window? owner, CancellationToken cancellationToken)
     {
         using var pending = _NewPending();
         var id = Guid.NewGuid().ToString("N");
         if (_disposed || tab.View.HostStopped.IsCancellationRequested)
         {
-            return;
+            return "Browser unavailable";
+        }
+
+        using var cancelOnDetach = cancellationToken.Register(pending.Cancel);
+        if (owner is not null)
+        {
+            pending.CancelAfter(CardTimeout);
         }
         _pending.Add(id, (null, pending));
         try
         {
-            await _ShareAsync(tab, pending.Token);
+            return await _ShareAsync(tab, owner, pending.Token);
         }
         catch (OperationCanceledException) when (pending.IsCancellationRequested)
         {
+            return "Sharing cancelled";
         }
         finally
         {
@@ -90,13 +98,13 @@ internal sealed partial class TabShareService : IDisposable
         }
     }
 
-    private async Task _ShareAsync(BrowserTab tab, CancellationToken cancellationToken)
+    private async Task<string> _ShareAsync(BrowserTab tab, Window? owner, CancellationToken cancellationToken)
     {
         var sessions = await _OpenSessionsAsync(cancellationToken);
         if (sessions.Count == 0)
         {
             _host.ShowToast("No session has the browser tools (cockpit-browser). Start one with them, or give a running one a restart with them.", PluginToastSeverity.Information);
-            return;
+            return "No agents available";
         }
 
         var origin = TabGrantRegistry.OriginOf(tab.Address);
@@ -123,11 +131,15 @@ internal sealed partial class TabShareService : IDisposable
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(CardTimeout);
-        var decision = await _host.RequestConsentAsync(request, timeout.Token).WaitAsync(cancellationToken);
+        var consent = owner is null
+            ? _host.RequestConsentAsync(request, timeout.Token)
+            : _host.RequestConsentAsync(request, owner, timeout.Token);
+        var decision = await consent.WaitAsync(cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
-        if (decision.IsApproved == false || decision.Chosen is not { } chosen || chosen.TryGetValue("session", out var picked) == false)
+        if (decision.IsApproved == false || decision.Chosen is not { } chosen ||
+            chosen.TryGetValue("session", out var picked) == false || picked.Count == 0)
         {
-            return;
+            return "Sharing cancelled";
         }
 
         var paneId = picked[0];
@@ -136,7 +148,10 @@ internal sealed partial class TabShareService : IDisposable
         if (_model.Tabs.Contains(tab) && tab.View.HostStopped.IsCancellationRequested == false)
         {
             Grants.Share(paneId, name, tab.Id, origin, mode);
+            return $"Shared with {name}";
         }
+
+        return "Tab unavailable";
     }
 
     public void Dispose()

@@ -1,3 +1,4 @@
+using Cockpit.App.Docking;
 using Cockpit.App.Services;
 using Cockpit.Core.Abstractions;
 using Cockpit.Infrastructure.Consent;
@@ -9,11 +10,15 @@ namespace Cockpit.App.Composition;
 internal sealed class BrokerConsentPrompts : IConsentPrompts, ISingletonService
 {
     private readonly IConsentBroker _broker;
+    private static readonly AsyncLocal<DockPanelWindow?> FloatingOwner = new();
 
     public BrokerConsentPrompts(IConsentBroker broker)
     {
         _broker = broker;
-        broker.PromptOpened += (_, prompt) => Opened?.Invoke(this, new ConsentQuestion(prompt.Id, prompt.Request, prompt.CanRemember));
+        broker.PromptOpened += (_, prompt) => Opened?.Invoke(this, new ConsentQuestion(prompt.Id, prompt.Request, prompt.CanRemember)
+        {
+            FloatingOwner = FloatingOwner.Value,
+        });
         broker.PromptClosed += (_, promptId) => Closed?.Invoke(this, promptId);
     }
 
@@ -23,6 +28,21 @@ internal sealed class BrokerConsentPrompts : IConsentPrompts, ISingletonService
 
     public Task<ConsentDecision> RequestAsync(ConsentRequest request, CancellationToken cancellationToken = default) =>
         _broker.RequestConsentAsync(request, cancellationToken);
+
+    // Keep the desktop owner with this request while the backend stamps it and publishes PromptOpened.
+    internal static async Task<ConsentDecision> WithFloatingOwnerAsync(DockPanelWindow owner, Func<Task<ConsentDecision>> request)
+    {
+        var previous = FloatingOwner.Value;
+        FloatingOwner.Value = owner;
+        try
+        {
+            return await request();
+        }
+        finally
+        {
+            FloatingOwner.Value = previous;
+        }
+    }
 
     public void Respond(Guid promptId, ConsentOutcome outcome, bool remember) => _broker.Respond(promptId, outcome, remember);
 

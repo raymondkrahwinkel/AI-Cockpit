@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Avalonia.Controls;
 using Microsoft.Extensions.Logging;
+using Cockpit.App.Composition;
 using Cockpit.App.Controls;
 using Cockpit.App.Docking;
 using Cockpit.App.Services;
@@ -504,6 +505,11 @@ internal sealed partial class CockpitUiHost(
 
     public Task<ConsentDecision> RequestConsentAsync(ConsentRequest request, CancellationToken cancellationToken) =>
         host.RequestConsentAsync(request, cancellationToken);
+
+    public Task<ConsentDecision> RequestConsentAsync(ConsentRequest request, Window owner, CancellationToken cancellationToken) =>
+        owner is DockPanelWindow floating
+            ? BrokerConsentPrompts.WithFloatingOwnerAsync(floating, () => host.RequestConsentAsync(request, cancellationToken))
+            : host.RequestConsentAsync(request, cancellationToken);
 
     public Task<IReadOnlyList<PluginProfileInfo>> GetProfilesAsync() => host.GetProfilesAsync();
 

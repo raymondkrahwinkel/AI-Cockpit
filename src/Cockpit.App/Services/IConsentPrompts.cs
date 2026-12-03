@@ -37,4 +37,7 @@ public interface IConsentPrompts
 }
 
 // One open prompt as the desktop shows it: the request verbatim, and whether "remember" may be offered.
-public sealed record ConsentQuestion(Guid Id, ConsentRequest Request, bool CanRemember);
+public sealed record ConsentQuestion(Guid Id, ConsentRequest Request, bool CanRemember)
+{
+    internal Cockpit.App.Docking.DockPanelWindow? FloatingOwner { get; init; }
+}
