@@ -94,6 +94,7 @@ internal sealed partial class HostBrowserView : BrowserView
             return;
         }
         _control = (origin, actingGrant);
+        _contextMenu?.Close();
         _Direct("tab.control", new BrowserTabControl(origin, actingGrant, ++_controlRevision));
     }
 
@@ -254,6 +255,12 @@ internal sealed partial class HostBrowserView : BrowserView
             string[] paths = await selection.WaitAsync(token);
             return JsonSerializer.SerializeToElement(_closing || _faulted || _control.Origin is not null ? [] : paths);
         }
+        if (message.Operation is "tab.copyLink" or "tab.copyImage")
+        {
+            var copy = await Dispatcher.UIThread.InvokeAsync(() => _CopyContextAsync(message), DispatcherPriority.Normal, token);
+            await copy;
+            return JsonSerializer.SerializeToElement(true);
+        }
         await Dispatcher.UIThread.InvokeAsync(() =>
         {
             token.ThrowIfCancellationRequested();
@@ -263,6 +270,9 @@ internal sealed partial class HostBrowserView : BrowserView
             }
             switch (message.Operation)
             {
+                case "tab.contextMenu":
+                    _OpenContextMenu(message.Payload.Deserialize<BrowserTabContextMenu>() ?? throw new InvalidDataException("Missing browser menu."));
+                    break;
                 case "tab.newTab":
                     var popup = message.Payload.Deserialize<BrowserTabNewTab>() ?? throw new InvalidDataException("Missing popup address.");
                     if (_faulted == false && _control.Origin is null && popup.ControlRevision == _controlRevision)
@@ -362,6 +372,7 @@ internal sealed partial class HostBrowserView : BrowserView
     private void _Fail(string reason)
     {
         _ClearPopup();
+        _contextMenu?.Close();
         _ime.Cancel();
         _faulted = true;
         Failure = reason;
@@ -379,6 +390,7 @@ internal sealed partial class HostBrowserView : BrowserView
             return _close;
         }
         _ClearPopup();
+        _contextMenu?.Close();
         _ime.Cancel();
         _closing = true;
         OnAudibleChanged(false);
@@ -438,6 +450,7 @@ internal sealed partial class HostBrowserView : BrowserView
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
         _ClearPopup();
+        _contextMenu?.Close();
         _ime.Cancel();
         if (_topLevel is not null)
         {
@@ -497,7 +510,10 @@ internal sealed partial class HostBrowserView : BrowserView
     protected override void OnPointerExited(PointerEventArgs e)
     {
         base.OnPointerExited(e);
-        _Mouse(e, "move", up: true);
+        if (e.Pointer.Captured != this)
+        {
+            _Mouse(e, "move", up: true);
+        }
     }
     protected override void OnPointerPressed(PointerPressedEventArgs e)
     {
@@ -511,8 +527,12 @@ internal sealed partial class HostBrowserView : BrowserView
     protected override void OnPointerReleased(PointerReleasedEventArgs e)
     {
         base.OnPointerReleased(e);
-        e.Pointer.Capture(null);
         _Mouse(e, "click", up: true);
+        e.Pointer.Capture(null);
+        if (new Rect(Bounds.Size).Contains(e.GetPosition(this)) == false)
+        {
+            _Mouse(e, "move", up: true);
+        }
         e.Handled = true;
     }
     protected override void OnPointerWheelChanged(PointerWheelEventArgs e)

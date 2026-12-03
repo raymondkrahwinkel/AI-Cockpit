@@ -19,3 +19,8 @@ internal sealed record BrowserTabFrame(BrowserIpcFrameDescriptor Buffer, long Re
 internal sealed record BrowserTabPopup(long Revision, long SizeRevision, double Scale, bool Visible,
     int X, int Y, int Width, int Height, BrowserIpcFrameDescriptor? Buffer = null);
 internal sealed record BrowserTabNewTab(string Address, long ControlRevision);
+internal sealed record BrowserTabContextMenu(long Id, long ControlRevision, int X, int Y, BrowserMenuItem[] Items);
+internal sealed record BrowserMenuItem(int Id, string Label, bool Enabled);
+internal sealed record BrowserMenuSelection(long Id, int? Command);
+internal sealed record BrowserClipboardImage(long ControlRevision, BrowserIpcFrameDescriptor Buffer);
+internal sealed record BrowserClipboardText(long ControlRevision, string Text);
