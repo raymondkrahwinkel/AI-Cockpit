@@ -61,14 +61,12 @@ internal static partial class DepotMemorySource
         var result = await host.CallMcpToolAsync(connection.McpServerName, "get_agent",
             new Dictionary<string, object?> { ["project"] = value[..value.LastIndexOf('@')], ["agent"] = role },
             cancellationToken: cancellationToken).ConfigureAwait(false);
-        // AC-2176: the role's place in the brain, named in a refusal so the operator can look it up.
-        var path = $"AGENTS/{role}/Index.md";
         if (result.Outcome != PluginMcpToolCallOutcome.Success || result.Content is null)
         {
             // Depot's own "[NotFound]" answer is a missing role, not an outage: no retry, refuse at once.
             var missing = result.Outcome == PluginMcpToolCallOutcome.Unavailable ||
                 result.Error?.StartsWith("[NotFound]", StringComparison.Ordinal) == true;
-            return new(missing ? RoleSourceOutcome.NoRoles : RoleSourceOutcome.Unavailable) { Path = path };
+            return new(missing ? RoleSourceOutcome.NoRoles : RoleSourceOutcome.Unavailable);
         }
         try
         {
@@ -77,7 +75,7 @@ internal static partial class DepotMemorySource
             var instructions = _RoleString(root, "instructions");
             if (string.IsNullOrWhiteSpace(instructions) || !string.Equals(_RoleString(root, "name"), role, StringComparison.OrdinalIgnoreCase))
             {
-                return new(RoleSourceOutcome.NoRoles) { Path = path };
+                return new(RoleSourceOutcome.NoRoles);
             }
             var text = instructions;
             if (root.TryGetProperty("skills", out var skills) && skills.ValueKind == JsonValueKind.Array)

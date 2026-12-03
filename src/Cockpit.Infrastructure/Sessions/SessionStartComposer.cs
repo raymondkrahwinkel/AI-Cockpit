@@ -148,7 +148,6 @@ public sealed class SessionStartComposer(
                 if (brain?.Source.LoadRoleAsync is { } load)
                 {
                     var result = await load(brain.Value, role, timeout.Token).WaitAsync(timeout.Token).ConfigureAwait(false);
-                    rolePath = result.Path ?? rolePath;
                     cause = $"the brain answered {result.Outcome}" +(result.Outcome == RoleSourceOutcome.Success ? " without instructions" : string.Empty);
                     if (result.Outcome == RoleSourceOutcome.Success && !string.IsNullOrWhiteSpace(result.Instructions))
                     {

@@ -25,7 +25,7 @@ public static class ProjectMemorySourceMapping
             LoadRoleAsync = registration.LoadRoleAsync is not { } load ? null : async (brain, role, ct) =>
             {
                 var result = await load(brain, role, ct).ConfigureAwait(false);
-                return new Cockpit.Core.Projects.RoleLoadResult(_Outcome(result.Outcome), result.Instructions) { Path = result.Path };
+                return new Cockpit.Core.Projects.RoleLoadResult(_Outcome(result.Outcome), result.Instructions);
             },
             BrainMcpServerName = registration.BrainMcpServerName,
             BrainMcpServerQuery = registration.BrainMcpServerQuery is not { } query ? null
