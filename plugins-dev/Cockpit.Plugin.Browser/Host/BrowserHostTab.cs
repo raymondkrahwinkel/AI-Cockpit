@@ -134,6 +134,9 @@ internal sealed partial class BrowserHostTab : IAsyncDisposable
             case "tab.ime":
                 _Ime(host, message.Payload.Deserialize<BrowserTabIme>() ?? throw new InvalidDataException("Missing browser composition."));
                 break;
+            case "tab.find":
+                _Find(host, message.Payload.Deserialize<BrowserFindRequest>() ?? throw new InvalidDataException("Missing browser search."));
+                break;
             case "tab.contextSelection":
                 var selection = message.Payload.Deserialize<BrowserMenuSelection>() ?? throw new InvalidDataException("Missing browser menu selection.");
                 if (_contextMenu?.Menu.Id == selection.Id)
@@ -577,6 +580,8 @@ internal sealed partial class BrowserHostTab : IAsyncDisposable
         private readonly DialogHandler _dialog = new(owner);
         private readonly DownloadHandler _download = new(owner);
         private readonly ContextMenuHandler _contextMenu = new(owner);
+        private readonly FindHandler _find = new(owner);
+        protected override CefFindHandler GetFindHandler() => _find;
         protected override CefContextMenuHandler GetContextMenuHandler() => _contextMenu;
         protected override CefDownloadHandler GetDownloadHandler() => _download;
         protected override CefDialogHandler GetDialogHandler() => _dialog;
