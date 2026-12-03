@@ -7,6 +7,7 @@ namespace Cockpit.Plugin.Browser.UI;
 // One tab of the user's profile. Every field follows its BrowserView, on the UI thread.
 internal sealed class BrowserTab
 {
+    internal BrowserDeviceMode? DeviceMode { get; set; }
     public BrowserTab(BrowserView view, string address)
     {
         View = view;

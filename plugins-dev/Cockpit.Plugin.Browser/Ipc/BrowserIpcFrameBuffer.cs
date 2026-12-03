@@ -10,16 +10,22 @@ namespace Cockpit.Plugin.Browser.Ipc;
 
 internal sealed record BrowserIpcFrameDescriptor(Guid Generation, Guid BufferId, int Width, int Height, Guid TabId = default)
 {
+    private const int MaxDimension = 8192;
+    private const int MaxBytes = 128 * 1024 * 1024;
+
+    internal static bool SupportsDimensions(double width, double height) =>
+        width is > 0 and <= MaxDimension && height is > 0 and <= MaxDimension && Math.Ceiling(width) * Math.Ceiling(height) * 4 <= MaxBytes;
+
     internal long ByteLength
     {
         get
         {
-            if (Generation == Guid.Empty || BufferId == Guid.Empty || Width <= 0 || Height <= 0 || Width > 8192 || Height > 8192)
+            if (Generation == Guid.Empty || BufferId == Guid.Empty || Width <= 0 || Height <= 0 || Width > MaxDimension || Height > MaxDimension)
             {
                 throw new InvalidDataException("Invalid IPC frame dimensions.");
             }
             long length = checked((long)Width * Height * 4);
-            if (length > 128 * 1024 * 1024)
+            if (length > MaxBytes)
             {
                 throw new InvalidDataException("IPC frame exceeds the buffer limit.");
             }

@@ -6,6 +6,7 @@ using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
+using Cockpit.Plugins.Abstractions;
 using Cockpit.Plugin.Browser.UI.Engine;
 using Cockpit.Plugin.Browser.UI.Share;
 using Material.Icons;
@@ -28,6 +29,7 @@ internal sealed partial class BrowserShell : UserControl, IDisposable
     private readonly Border _agentLabel = new() { IsVisible = false, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 0, 0) };
     private readonly Button _newTab;
     private readonly MenuItem _developerTools;
+    private readonly MenuItem _deviceMenuItem;
     private bool _agentSide;
     private readonly StackPanel _tabStrip = new() { Orientation = Orientation.Horizontal, Spacing = 2 };
     private readonly Button _back;
@@ -61,7 +63,7 @@ internal sealed partial class BrowserShell : UserControl, IDisposable
         TabGrantRegistry? grants = null,
         Func<BrowserTab, Window?, CancellationToken, Task<string>>? shareRequested = null,
         BrowserTabSession? tabSession = null,
-        BrowserFavourites? favourites = null, Func<Task>? openSyncOptions = null)
+        BrowserFavourites? favourites = null, Func<Task>? openSyncOptions = null, IPluginStorage? deviceStorage = null)
     {
         _model = model;
         _agents = agents;
@@ -71,6 +73,7 @@ internal sealed partial class BrowserShell : UserControl, IDisposable
         _shareRequested = shareRequested;
         _tabSession = tabSession;
         _favourites = favourites;
+        _deviceStorage = deviceStorage;
         _openSyncOptions = openSyncOptions ?? (() => Task.CompletedTask);
         _star = _IconButton(MaterialIconKind.StarOutline, "Add to favourites (Ctrl+D)", () => _ = _StarAsync());
         _star.Width = 26;
@@ -122,12 +125,16 @@ internal sealed partial class BrowserShell : UserControl, IDisposable
         var more = _IconButton(MaterialIconKind.DotsHorizontal, "More", () => { });
         _developerTools = _MenuItem("Developer tools", () => _OpenDeveloperTools());
         _developerTools.InputGesture = new KeyGesture(Key.F12);
+        _deviceMenuItem = _MenuItem("Device emulation…", () => Dispatcher.UIThread.Post(() => _ShowDeviceMenu()));
+        _deviceMenuItem.InputGesture = DeviceShortcut;
+        _BuildDeviceControls();
         more.Flyout = new MenuFlyout
         {
             Items =
             {
                 _manageFavourites,
                 _toggleFavourites,
+                _deviceMenuItem,
                 _MenuItem("Open in system browser", () => _OpenActiveExternally()),
                 _MenuItem("New tab", () => _model.NewTab()),
                 _developerTools,
@@ -170,7 +177,7 @@ internal sealed partial class BrowserShell : UserControl, IDisposable
         };
 
         var navigation = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Children = { _back, _forward, _reload } };
-        var addressActions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { _share, _agentLabel, _placement } };
+        var addressActions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { _deviceButton, _share, _agentLabel, _placement } };
         Grid.SetColumn(addressField, 2);
         Grid.SetColumn(addressActions, 4);
         var addressRow = new Grid
@@ -199,7 +206,8 @@ internal sealed partial class BrowserShell : UserControl, IDisposable
                 _Docked(_codecBar, Dock.Top),
                 _Docked(_downloads, Dock.Top),
                 _Docked(_BuildFindBar(), Dock.Top),
-                _page,
+                _Docked(_deviceStrip, Dock.Top),
+                new Grid { Children = { _deviceBackdrop, _deviceScroll } },
             },
         };
 
@@ -219,7 +227,8 @@ internal sealed partial class BrowserShell : UserControl, IDisposable
 
     private void _OnKeyDown(object? sender, KeyEventArgs e)
     {
-        if ((e.Key == Key.F12 && e.KeyModifiers == KeyModifiers.None && _OpenDeveloperTools()) || _HandleFindKey(e) || _HandleFavouritesKey(e))
+        if ((e.Key == Key.F12 && e.KeyModifiers == KeyModifiers.None && _OpenDeveloperTools()) ||
+            (DeviceShortcut.Matches(e) && _ShowDeviceMenu()) || _HandleFindKey(e) || _HandleFavouritesKey(e))
         {
             e.Handled = true;
             return;
@@ -355,6 +364,7 @@ internal sealed partial class BrowserShell : UserControl, IDisposable
         _developerTools.IsVisible = _agentSide == false;
         _developerTools.IsEnabled = _model.Engine.State == BrowserEngineState.Ready && _model.Active?.View is HostBrowserView;
         _RefreshFavouritesChrome();
+        _RefreshDevice(_agentSide ? null : _model.Active);
         _UpdateViewing();
         if (_agentSide)
         {
@@ -839,6 +849,14 @@ internal sealed partial class BrowserShell : UserControl, IDisposable
         {
             var sound = _IconButton(tab.IsMuted ? MaterialIconKind.VolumeOff : MaterialIconKind.VolumeHigh, tab.IsMuted ? "Unmute this tab" : "Mute this tab", tab.ToggleMute, 13);
             row.Children.Add(_Docked(sound, Dock.Left));
+        }
+
+        if (tab.DeviceMode is { } device)
+        {
+            var icon = _DeviceIcon(device.Preset.Icon, 14);
+            icon.Margin = new Thickness(0, 0, 4, 0);
+            ToolTip.SetTip(icon, device.Preset.Name);
+            row.Children.Add(_Docked(icon, Dock.Left));
         }
 
         var close = _IconButton(MaterialIconKind.Close, "Close tab", () => _model.Close(tab), 12);

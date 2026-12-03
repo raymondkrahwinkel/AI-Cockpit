@@ -483,11 +483,25 @@ internal sealed partial class HostBrowserView : BrowserView
         _Resize(e.NewSize);
     }
 
+    private (int Width, int Height, double Scale)? _deviceViewport;
+
+    internal void SetDeviceViewport(BrowserDeviceMode? mode, Size desktopSize)
+    {
+        (int Width, int Height, double Scale)? viewport = mode is null ? null : (mode.Width, mode.Height, mode.Preset.Scale);
+        if (_deviceViewport == viewport)
+        {
+            return;
+        }
+        _deviceViewport = viewport;
+        _Resize(desktopSize);
+    }
+
     private void _Resize(Size size)
     {
-        int width = Math.Clamp((int)Math.Ceiling(size.Width), 1, 8192);
-        int height = Math.Clamp((int)Math.Ceiling(size.Height), 1, 8192);
-        double scale = TopLevel.GetTopLevel(this)?.RenderScaling ?? 1;
+        var (width, height, scale) = _deviceViewport ??
+            (Math.Clamp((int)Math.Ceiling(size.Width), 1, 8192),
+             Math.Clamp((int)Math.Ceiling(size.Height), 1, 8192),
+             TopLevel.GetTopLevel(this)?.RenderScaling ?? 1);
         if (_size.Width != width || _size.Height != height || _size.Scale != scale)
         {
             _size = new BrowserTabSize(width, height, scale, checked(_size.Revision + 1));
