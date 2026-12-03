@@ -14,7 +14,7 @@ namespace Cockpit.Plugin.Browser.UI;
 
 // The browser as you see it (AC-1711, mockup screens 1-3): profile switch and tabs, address bar, the codec bar
 // and the page. One instance per process; BrowserHome hangs it in the tab or the rail. With no engine it shows why.
-internal sealed class BrowserShell : UserControl, IDisposable
+internal sealed partial class BrowserShell : UserControl, IDisposable
 {
     private static readonly Color AgentPurple = Color.Parse("#A67CD8");
 
@@ -167,6 +167,7 @@ internal sealed class BrowserShell : UserControl, IDisposable
             {
                 _Docked(header, Dock.Top),
                 _Docked(hairline, Dock.Top),
+                _Docked(_BuildFindBar(), Dock.Top),
                 _Docked(_shareBar.Themed(Border.BackgroundProperty, "CockpitStatusBusyChipTintBrush"), Dock.Top),
                 _Docked(_codecBar, Dock.Top),
                 _page,
@@ -189,6 +190,11 @@ internal sealed class BrowserShell : UserControl, IDisposable
 
     private void _OnKeyDown(object? sender, KeyEventArgs e)
     {
+        if (_HandleFindKey(e))
+        {
+            e.Handled = true;
+            return;
+        }
         if (_model.HandleShortcut(e.Key, e.KeyModifiers))
         {
             if (e.Key == Key.L || (e.Key == Key.T && e.KeyModifiers == KeyModifiers.Control))
@@ -273,6 +279,7 @@ internal sealed class BrowserShell : UserControl, IDisposable
         _grants.Changed -= _GrantsChanged;
         _model.Engine.Changed -= _EngineChanged;
         _model.Changed -= _Refresh;
+        _CloseFind(restoreFocus: false);
         _agents.Changed -= _Refresh;
         if (_watched is not null)
         {
@@ -282,6 +289,10 @@ internal sealed class BrowserShell : UserControl, IDisposable
 
     private void _Refresh()
     {
+        if (_findView is not null && (_agentSide || _model.Active is not { } active || active.View != _findView || active.Address != _findAddress))
+        {
+            _CloseFind(restoreFocus: false);
+        }
         _RebuildProfile();
         _agentBar.IsVisible = _agentSide;
         _agentLabel.IsVisible = _agentSide;

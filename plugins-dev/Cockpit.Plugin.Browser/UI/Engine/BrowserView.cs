@@ -18,6 +18,7 @@ internal abstract class BrowserView : Control
     public event Action<string>? PopupRequested;
     public event Action? OperatorInput;
     public event Action<string, string>? SubmitHeld;
+    internal event Action<int, int>? FindResultChanged;
 
     protected void OnAddressChanged(string address) => AddressChanged?.Invoke(address);
     protected void OnTitleChanged(string title) => TitleChanged?.Invoke(title);
@@ -28,6 +29,8 @@ internal abstract class BrowserView : Control
     protected void OnPopupRequested(string url) => PopupRequested?.Invoke(url);
     protected void OnOperatorInput() => OperatorInput?.Invoke();
     protected void OnSubmitHeld(string method, string url) => SubmitHeld?.Invoke(method, url);
+    protected void OnFindResultChanged(int count, int active) => FindResultChanged?.Invoke(count, active);
+    internal virtual void Find(string text, bool forward, bool next) { }
 
     public abstract void Navigate(string url);
     public abstract void GoBack();

@@ -33,6 +33,7 @@ internal sealed partial class HostBrowserView : BrowserView
     private (string? Origin, Guid? Grant) _control;
     private long _controlRevision;
     private long _focusRevision;
+    private long _findRevision;
     private long _heldId;
     private bool _heldOpen;
     private readonly TaskCompletionSource _created = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -66,6 +67,8 @@ internal sealed partial class HostBrowserView : BrowserView
     public override void GoBack() => _Queue("tab.back", true);
     public override void GoForward() => _Queue("tab.forward", true);
     public override void Reload() => _Queue("tab.reload", true);
+    internal override void Find(string text, bool forward, bool next) =>
+        _Queue("tab.find", new BrowserFindRequest(++_findRevision, text, forward, next));
 
     // AC-2148: the host runs calls one at a time, so a page that never answers may hold its queue only this long.
     private static readonly TimeSpan DevToolsDeadline = TimeSpan.FromSeconds(10);
@@ -292,6 +295,10 @@ internal sealed partial class HostBrowserView : BrowserView
                     OnTitleChanged(state.Title);
                     OnLoadingChanged(state.Loading, state.Back, state.Forward);
                     OnAudibleChanged(state.Audible);
+                    if (state.FindResult is { } find && find.Revision == _findRevision)
+                    {
+                        OnFindResultChanged(find.Count, find.Active);
+                    }
                     Failure = state.Failure;
                     if (Failure is not null)
                     {
