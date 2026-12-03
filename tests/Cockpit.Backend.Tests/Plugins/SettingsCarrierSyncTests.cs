@@ -122,10 +122,15 @@ public sealed class SettingsCarrierSyncTests : IDisposable
         var untickedOne = new _Space("one");
         var untickedTwo = new _Space("two");
         var unticked = _Machine("unticked", """
-            { "Terminal": { "FontSize": 12 }, "SettingsSync": { "Categories": { "Appearance": [ "one", "two" ] } } }
+            { "Terminal": { "FontSize": 12 }, "SettingsSync": {
+                "Categories": { "Appearance": [ "one", "two" ] },
+                "PluginValues": { "plugin:browser/favourites": [{ "Address": "https://example.test/guide?tab=2" }] }
+            } }
             """, untickedOne, untickedTwo);
 
         await unticked.Sync.RunOnceAsync();
+        const string favourites = "plugin:browser/favourites";
+        Assert.Null(_Remote(untickedOne)["SettingsSync"]?["PluginValues"]?[favourites]);
         _Write(unticked, """
             { "Terminal": { "FontSize": 13 }, "SettingsSync": { "Categories": { "Appearance": [ "one" ] } } }
             """);
@@ -134,12 +139,11 @@ public sealed class SettingsCarrierSyncTests : IDisposable
         Assert.Equal(13, _Remote(untickedOne)["Terminal"]?["FontSize"]?.GetValue<int>());
         Assert.Equal(12, _Remote(untickedTwo)["Terminal"]?["FontSize"]?.GetValue<int>());
 
-        const string favourites = "plugin:browser/favourites";
-        const string page = "https://example.test/guide";
+        const string page = "https://example.test/guide?tab=2&tab=3#examples";
         _Write(unticked, """
             { "Terminal": { "FontSize": 13 }, "SettingsSync": {
                 "Categories": { "Appearance": [ "one" ], "plugin:browser/favourites": [ "one" ] },
-                "PluginValues": { "plugin:browser/favourites": [{ "Address": "https://example.test/guide" }] }
+                "PluginValues": { "plugin:browser/favourites": [{ "Address": "https://user:test@example.test/guide?tab=2&To%6Ben=fixture&tab=3#examples" }] }
             } }
             """);
         await unticked.Sync.RunOnceAsync();

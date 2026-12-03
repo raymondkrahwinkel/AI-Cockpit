@@ -65,7 +65,7 @@ internal sealed partial class VaultMcpTools
     }
 
     [McpServerTool(Name = "vault_list", ReadOnly = true)]
-    [Description("Lists the secrets the vault offers: per item its reference, name, provider and the grant your session holds for it (none, session or project). Never returns a value; use vault_run with env or stdinReference. After vault_write creates an item, list again to obtain its reference.")]
+    [Description("Lists the secrets the vault offers: per item its reference, name, provider, native ID when available, and the grant your session holds for it (none, session or project). Never returns a value; use vault_run with env or stdinReference. After vault_write creates an item, list again to obtain its reference.")]
     public async Task<string> ListAsync(CancellationToken cancellationToken = default)
     {
         if (await _UnavailableAsync(cancellationToken).ConfigureAwait(false) is { } unavailable)
@@ -81,22 +81,31 @@ internal sealed partial class VaultMcpTools
         var errors = new List<string>();
         foreach (var provider in _hub.Providers)
         {
-            var (listed, error) = await _ItemsAsync(provider, cancellationToken).ConfigureAwait(false);
-            if (listed is null)
+            IReadOnlyList<(VaultItem Item, string? Id)> listed;
+            try
             {
-                errors.Add(error ?? _ProviderError(provider));
+                listed = await provider.ListItemsWithIdsAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                errors.Add(_LogProviderFailure(provider, "list its items", exception) ?? _ProviderError(provider));
                 continue;
             }
 
-            items.AddRange(listed.Select(item => new
+            foreach (var (item, id) in listed)
             {
-                reference = item.Reference,
-                name = item.DisplayName,
-                provider = provider.DisplayName,
-                providerId = provider.Id,
-                grant = projectGrants.Any(key => VaultHub.ReferenceOf(key) == item.Reference) ? Project
-                    : sessionGrants.Any(key => VaultHub.ReferenceOf(key) == item.Reference) ? Session : "none",
-            }));
+                var row = new Dictionary<string, string> { ["reference"] = item.Reference, ["name"] = item.DisplayName };
+                if (id is not null)
+                {
+                    row.Add("id", id);
+                }
+
+                row.Add("provider", provider.DisplayName);
+                row.Add("providerId", provider.Id);
+                row.Add("grant", projectGrants.Any(key => VaultHub.ReferenceOf(key) == item.Reference) ? Project
+                    : sessionGrants.Any(key => VaultHub.ReferenceOf(key) == item.Reference) ? Session : "none");
+                items.Add(row);
+            }
         }
 
         return _Serialize(new { ok = true, items, errors });
@@ -824,9 +833,9 @@ internal sealed partial class VaultMcpTools
             {
                 return (await direct.DescribeReferenceAsync(reference, cancellationToken).ConfigureAwait(false), null);
             }
-            catch (VaultProviderException exception)
+            catch (Exception exception) when (exception is not OperationCanceledException)
             {
-                return (null, _LogProviderFailure(provider, "validate a reference", exception));
+                return (null, _LogProviderFailure(provider, "validate a reference", exception) ?? _ProviderError(provider));
             }
         }
 

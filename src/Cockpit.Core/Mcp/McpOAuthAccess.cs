@@ -9,6 +9,8 @@ public readonly record struct McpOAuthAccess(
     McpSignInStage SignInStage = McpSignInStage.NoBrowserLaunched,
     McpOAuthAttentionReason Reason = McpOAuthAttentionReason.None)
 {
+    public bool UpstreamForbidden { get; init; }
+
     // The server needs nothing from the OAuth machinery.
     public static McpOAuthAccess NotRequired { get; } = new(McpAuthState.NotRequired, null);
 

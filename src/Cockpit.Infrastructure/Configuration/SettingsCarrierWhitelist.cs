@@ -149,6 +149,11 @@ internal sealed class SettingsCarrierFilter
 
     internal static IEnumerable<string> Categories => CategoryRoots.Keys;
 
+    public static SettingsCarrierFilter ForLocalSnapshot(JsonObject config) =>
+        config["SettingsSync"]?["Categories"] is JsonObject categories
+            ? new([.. Categories, .. categories.Where(pair => pair.Value is JsonArray { Count: > 0 }).Select(pair => pair.Key)], new(StringComparer.Ordinal))
+            : All;
+
     public static SettingsCarrierFilter FromConfig(JsonObject config, string carrierId)
     {
         if (config["SettingsSync"]?["Categories"] is not JsonObject categories)
@@ -175,5 +180,5 @@ internal sealed class SettingsCarrierFilter
     public bool AllowsProfile(string? label) => _categories is null || (label is not null && _overrides.TryGetValue(label, out var picked) ? picked : _categories.Contains("Profiles"));
 
     public bool AllowsPlugin(string category) =>
-        category.StartsWith("plugin:", StringComparison.Ordinal) && (_categories is null || _categories.Contains(category));
+        category.StartsWith("plugin:", StringComparison.Ordinal) && _categories?.Contains(category) == true;
 }
