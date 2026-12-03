@@ -46,6 +46,10 @@ public interface IVaultProvider
     /// </summary>
     Task<IReadOnlyList<VaultItem>> ListItemsAsync(CancellationToken cancellationToken);
 
+    /// <summary>Lists items for the vault tool with their optional provider-native IDs.</summary>
+    async Task<IReadOnlyList<(VaultItem Item, string? Id)>> ListItemsWithIdsAsync(CancellationToken cancellationToken) =>
+        (await ListItemsAsync(cancellationToken).ConfigureAwait(false)).Select(item => (item, (string?)null)).ToList();
+
     /// <summary>
     /// The value behind <paramref name="reference"/>. Only the hub calls this.
     /// </summary>

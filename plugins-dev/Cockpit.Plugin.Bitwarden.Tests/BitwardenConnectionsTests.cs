@@ -113,14 +113,21 @@ public sealed class BitwardenConnectionsTests
         var stored = JsonSerializer.Serialize(new BitwardenProvider.ConnectionList([legacy, synvolution]));
         Assert.Equal([legacy, synvolution], BitwardenProvider.ParseConnections(stored, legacyAllowWrites: false));
 
+        const string synMailId = "1b88058a-6c77-431a-b7e8-91554b924407";
         List<(Connection, IReadOnlyList<(string, string)>)> vaults =
         [
             (legacy, [("s1", "DB"), ("s2", "API"), ("s5", "Synvolution/Mail")]),
-            (synvolution, [("s3", "DB"), ("s4", "Mail")]),
+            (synvolution, [("s3", "DB"), (synMailId, "Mail")]),
         ];
         Assert.Equal((legacy, "s1", (string?)null), BitwardenProvider.Locate("bws://Agents/DB", vaults));
         Assert.Equal((synvolution, "s3", (string?)null), BitwardenProvider.Locate("bws://synvolution/DB", vaults));
         Assert.Equal((synvolution, "s3", (string?)null), BitwardenProvider.Locate("bws://p-syn/DB", vaults));
+        Assert.Equal((synvolution, synMailId, (string?)null), BitwardenProvider.Locate($"bws://{synMailId}", vaults));
+        Assert.Equal((synvolution, synMailId, (string?)null), BitwardenProvider.Locate($"bws://synvolution/{synMailId.ToUpperInvariant()}", vaults));
+        var wrongVault = Assert.Throws<BitwardenException>(() => BitwardenProvider.Locate($"bws://Agents/{synMailId}", vaults));
+        Assert.EndsWith("Searched Bitwarden connections: Agents", wrongVault.Reason);
+        var missing = Assert.Throws<BitwardenException>(() => BitwardenProvider.Locate($"bws://{Guid.Empty:D}", vaults));
+        Assert.EndsWith("Searched Bitwarden connections: Agents, Synvolution", missing.Reason);
         Assert.Equal((legacy, "s2", (string?)null), BitwardenProvider.Locate("bws://API", vaults));
         Assert.Contains("ambiguous", Assert.Throws<BitwardenException>(() => BitwardenProvider.Locate("bws://DB", vaults)).Reason);
         Assert.Contains("ambiguous", Assert.Throws<BitwardenException>(() => BitwardenProvider.Locate("bws://Synvolution/Mail", vaults)).Reason);
