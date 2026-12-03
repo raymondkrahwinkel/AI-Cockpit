@@ -60,7 +60,8 @@ internal sealed partial class BrowserShell : UserControl, IDisposable
         Action<string> openExternally,
         TabGrantRegistry? grants = null,
         Func<BrowserTab, Window?, CancellationToken, Task<string>>? shareRequested = null,
-        BrowserTabSession? tabSession = null)
+        BrowserTabSession? tabSession = null,
+        BrowserFavourites? favourites = null, Func<Task>? openSyncOptions = null)
     {
         _model = model;
         _agents = agents;
@@ -69,6 +70,18 @@ internal sealed partial class BrowserShell : UserControl, IDisposable
         _grants = grants ?? new TabGrantRegistry();
         _shareRequested = shareRequested;
         _tabSession = tabSession;
+        _favourites = favourites;
+        _openSyncOptions = openSyncOptions ?? (() => Task.CompletedTask);
+        _star = _IconButton(MaterialIconKind.StarOutline, "Add to favourites (Ctrl+D)", () => _ = _StarAsync());
+        _star.Width = 26;
+        _manageFavourites = _MenuItem("Favourites…", _ShowFavourites);
+        _manageFavourites.InputGesture = new KeyGesture(Key.O, KeyModifiers.Control | KeyModifiers.Shift);
+        _toggleFavourites = _MenuItem("Show favourites bar", () => _favourites?.ToggleBar());
+        _toggleFavourites.InputGesture = new KeyGesture(Key.B, KeyModifiers.Control | KeyModifiers.Shift);
+        if (_favourites is not null)
+        {
+            _favourites.Changed += _FavouritesChanged;
+        }
         _grants.Changed += _GrantsChanged;
         _lastReadTicker.Tick += (_, _) => _RefreshShareBar();
 
@@ -101,11 +114,10 @@ internal sealed partial class BrowserShell : UserControl, IDisposable
         {
             CornerRadius = new CornerRadius(14),
             Height = 28,
-            Child = new DockPanel { Children = { _Docked(_lock, Dock.Left), new Grid { Children = { _address, _addressShown } } } },
+            Child = new DockPanel { Children = { _Docked(_lock, Dock.Left), _Docked(_star, Dock.Right), new Grid { Children = { _address, _addressShown } } } },
         }.Themed(Border.BackgroundProperty, "CockpitInsetBgBrush");
 
         _placement = _IconButton(MaterialIconKind.KeyboardReturn, "Back to tab", () => PlacementRequested?.Invoke());
-        _placement.Margin = new Thickness(6, 0, 0, 0);
 
         var more = _IconButton(MaterialIconKind.DotsHorizontal, "More", () => { });
         _developerTools = _MenuItem("Developer tools", () => _OpenDeveloperTools());
@@ -114,6 +126,8 @@ internal sealed partial class BrowserShell : UserControl, IDisposable
         {
             Items =
             {
+                _manageFavourites,
+                _toggleFavourites,
                 _MenuItem("Open in system browser", () => _OpenActiveExternally()),
                 _MenuItem("New tab", () => _model.NewTab()),
                 _developerTools,
@@ -142,7 +156,6 @@ internal sealed partial class BrowserShell : UserControl, IDisposable
         _share = new Button
         {
             Classes = { "Compact", "Subtle" },
-            Margin = new Thickness(6, 0, 0, 0),
             VerticalAlignment = VerticalAlignment.Center,
             IsVisible = shareRequested is not null,
         };
@@ -156,17 +169,15 @@ internal sealed partial class BrowserShell : UserControl, IDisposable
             _RefreshShareButton();
         };
 
-        var addressRow = new DockPanel
+        var navigation = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Children = { _back, _forward, _reload } };
+        var addressActions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { _share, _agentLabel, _placement } };
+        Grid.SetColumn(addressField, 2);
+        Grid.SetColumn(addressActions, 4);
+        var addressRow = new Grid
         {
-            Margin = new Thickness(8, 4, 8, 6),
-            Children =
-            {
-                _Docked(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2, Margin = new Thickness(0, 0, 6, 0), Children = { _back, _forward, _reload } }, Dock.Left),
-                _Docked(_placement, Dock.Right),
-                _Docked(_agentLabel, Dock.Right),
-                _Docked(_share, Dock.Right),
-                addressField,
-            },
+            Margin = new Thickness(8),
+            ColumnDefinitions = new ColumnDefinitions("Auto,8,*,8,Auto"),
+            Children = { navigation, addressField, addressActions },
         };
 
         _agentLabel.Padding = new Thickness(8, 2);
@@ -175,7 +186,7 @@ internal sealed partial class BrowserShell : UserControl, IDisposable
         _agentLabel.Child = new TextBlock { Text = "◆ agent profile", FontSize = 11, Foreground = new SolidColorBrush(AgentPurple) };
         _codecBar = _BuildCodecBar();
 
-        var header = new StackPanel { Children = { tabRow, _agentBar, addressRow } }.Themed(StackPanel.BackgroundProperty, "CockpitSecondaryBgBrush");
+        var header = new StackPanel { Children = { tabRow, _agentBar, addressRow, _BuildFavouritesBar() } }.Themed(StackPanel.BackgroundProperty, "CockpitSecondaryBgBrush");
         var hairline = new Border { Height = 1 }.Themed(Border.BackgroundProperty, "CockpitHairlineBrush");
 
         Content = new DockPanel
@@ -184,10 +195,10 @@ internal sealed partial class BrowserShell : UserControl, IDisposable
             {
                 _Docked(header, Dock.Top),
                 _Docked(hairline, Dock.Top),
-                _Docked(_BuildFindBar(), Dock.Top),
-                _Docked(_downloads, Dock.Top),
                 _Docked(_shareBar.Themed(Border.BackgroundProperty, "CockpitStatusBusyChipTintBrush"), Dock.Top),
                 _Docked(_codecBar, Dock.Top),
+                _Docked(_downloads, Dock.Top),
+                _Docked(_BuildFindBar(), Dock.Top),
                 _page,
             },
         };
@@ -208,7 +219,7 @@ internal sealed partial class BrowserShell : UserControl, IDisposable
 
     private void _OnKeyDown(object? sender, KeyEventArgs e)
     {
-        if ((e.Key == Key.F12 && e.KeyModifiers == KeyModifiers.None && _OpenDeveloperTools()) || _HandleFindKey(e))
+        if ((e.Key == Key.F12 && e.KeyModifiers == KeyModifiers.None && _OpenDeveloperTools()) || _HandleFindKey(e) || _HandleFavouritesKey(e))
         {
             e.Handled = true;
             return;
@@ -260,6 +271,11 @@ internal sealed partial class BrowserShell : UserControl, IDisposable
         }
         _visibility.Start();
         _RefreshShareButton();
+        if (_favourites is not null)
+        {
+            _ = _favourites.LoadAsync();
+        }
+
         _ = _model.Engine.EnsureStartedAsync();
     }
 
@@ -314,6 +330,11 @@ internal sealed partial class BrowserShell : UserControl, IDisposable
         _model.Changed -= _Refresh;
         _CloseFind(restoreFocus: false);
         _agents.Changed -= _Refresh;
+        if (_favourites is not null)
+        {
+            _favourites.Changed -= _FavouritesChanged;
+        }
+        _WatchFavouriteMenu(_watched, false);
         if (_watched is not null)
         {
             _watched.Changed -= _Refresh;
@@ -333,6 +354,7 @@ internal sealed partial class BrowserShell : UserControl, IDisposable
         _newTab.IsVisible = _agentSide == false;
         _developerTools.IsVisible = _agentSide == false;
         _developerTools.IsEnabled = _model.Engine.State == BrowserEngineState.Ready && _model.Active?.View is HostBrowserView;
+        _RefreshFavouritesChrome();
         _UpdateViewing();
         if (_agentSide)
         {
@@ -345,6 +367,7 @@ internal sealed partial class BrowserShell : UserControl, IDisposable
         {
             if (_watched is not null)
             {
+                _WatchFavouriteMenu(_watched, false);
                 _watched.Changed -= _Refresh;
                 _watched.View.DownloadsChanged -= _RefreshDownloads;
             }
@@ -352,6 +375,7 @@ internal sealed partial class BrowserShell : UserControl, IDisposable
             _watched = _model.Active;
             if (_watched is not null)
             {
+                _WatchFavouriteMenu(_watched, true);
                 _watched.Changed += _Refresh;
                 _watched.View.DownloadsChanged += _RefreshDownloads;
             }
@@ -518,7 +542,7 @@ internal sealed partial class BrowserShell : UserControl, IDisposable
         ToolTip.SetTip(close, "Close this tab in the agent browser");
 
         _agentBar.Background = new SolidColorBrush(AgentPurple, 0.12);
-        _agentBar.Padding = new Thickness(12, 5);
+        _agentBar.Padding = new Thickness(12, 8);
         var dot = new Avalonia.Controls.Shapes.Ellipse { Width = 8, Height = 8, Fill = new SolidColorBrush(AgentPurple), Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center };
         var bar = new DockPanel { Children = { _Docked(dot, Dock.Left) } };
         if (tab.Retained == false)

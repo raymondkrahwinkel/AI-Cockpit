@@ -2602,7 +2602,7 @@
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>
                         <TextBlock Classes="optionsHint"
-                                   Text="Never synced, whatever you choose: API keys and tokens, folders and file paths on this machine, and plugin data. Applies after restart, like the other pages."/>
+                                   Text="Never synced: API keys and tokens, local folders and file paths, and plugin data outside the categories above. Incoming changes apply after restart."/>
 
                         <TextBlock Classes="optionsSectionHeader" Text="2. PER SERVER"/>
                         <ItemsControl ItemsSource="{Binding Cards}">

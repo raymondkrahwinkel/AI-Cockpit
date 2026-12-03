@@ -5,6 +5,7 @@ public sealed record SyncServer(string Id, string Name, string Address, bool Sig
 
 // What the last successful run with one server left there (in memory; empty until the first run of this session).
 public sealed record SyncStanding(DateTimeOffset At, long Bytes);
+public sealed record PluginSyncCategoryRow(string Id, string Title, string Description);
 
 // Null `Categories` is an install that never chose (the sync migration has not run, or no server is connected).
 public sealed record SyncOverview(
@@ -14,7 +15,8 @@ public sealed record SyncOverview(
     bool Reviewed,
     IReadOnlyList<string> SeenServers,
     IReadOnlyDictionary<string, SyncStanding> Standing,
-    IReadOnlyDictionary<string, IReadOnlyList<string>> ProfileOverrides);
+    IReadOnlyDictionary<string, IReadOnlyList<string>> ProfileOverrides,
+    IReadOnlyList<PluginSyncCategoryRow>? PluginCategories = null);
 
 // What Options › Sync reads and writes: which servers each category of settings is kept in step with.
 public interface ISyncOptions

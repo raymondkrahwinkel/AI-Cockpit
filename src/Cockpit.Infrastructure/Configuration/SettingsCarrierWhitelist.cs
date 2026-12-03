@@ -44,6 +44,7 @@ internal static class SettingsCarrierWhitelist
         "Shortcuts.Gestures", "Shortcuts.PluginGestures",
         "Layout.ThemeMode",
         "Rendering.Backend",
+        "SettingsSync.PluginValues.*",
     ];
 
     // Measured on the 2026-09-17 second-machine start: paths bound to one machine, which `Carried` must never reach.
@@ -95,6 +96,10 @@ internal static class SettingsCarrierWhitelist
                 var kept = new JsonObject();
                 foreach (var (key, value) in obj)
                 {
+                    if (path == "SettingsSync.PluginValues" && filter.AllowsPlugin(key) == false)
+                    {
+                        continue;
+                    }
                     var named = path.Length == 0 ? key : $"{path}.{key}";
                     var child = Reaches(named) ? named : $"{path}.*";
                     if (Reaches(child))
@@ -152,7 +157,8 @@ internal sealed class SettingsCarrierFilter
         }
 
         var categoriesForCarrier = categories
-            .Where(pair => CategoryRoots.ContainsKey(pair.Key) && pair.Value is JsonArray ids && ids.Any(id => id?.GetValue<string>() == carrierId))
+            .Where(pair => (CategoryRoots.ContainsKey(pair.Key) || pair.Key.StartsWith("plugin:", StringComparison.Ordinal)) &&
+                pair.Value is JsonArray ids && ids.Any(id => id?.GetValue<string>() == carrierId))
             .Select(pair => pair.Key);
         var overrides = (config["SettingsSync"]?["Profiles"] as JsonObject)?
             .Where(pair => pair.Value is JsonArray)
@@ -161,9 +167,13 @@ internal sealed class SettingsCarrierFilter
     }
 
     public bool Allows(string path) => _categories is null || path.Length == 0 || !CategoryRoots.Values.SelectMany(roots => roots).Any(root => path == root || path.StartsWith(root + ".", StringComparison.Ordinal) || path.StartsWith(root + "[]", StringComparison.Ordinal)) ||
-        _categories.Any(category => CategoryRoots[category].Any(root => path == root || path.StartsWith(root + ".", StringComparison.Ordinal) || path.StartsWith(root + "[]", StringComparison.Ordinal))) ||
+        _categories.Any(category => CategoryRoots.TryGetValue(category, out var roots) &&
+            roots.Any(root => path == root || path.StartsWith(root + ".", StringComparison.Ordinal) || path.StartsWith(root + "[]", StringComparison.Ordinal))) ||
         // A profile this carrier was picked for takes the Profiles section along, even when the category itself does not include it.
         _overrides.ContainsValue(true) && (path == "Profiles" || path.StartsWith("Profiles[]", StringComparison.Ordinal));
 
     public bool AllowsProfile(string? label) => _categories is null || (label is not null && _overrides.TryGetValue(label, out var picked) ? picked : _categories.Contains("Profiles"));
+
+    public bool AllowsPlugin(string category) =>
+        category.StartsWith("plugin:", StringComparison.Ordinal) && (_categories is null || _categories.Contains(category));
 }
