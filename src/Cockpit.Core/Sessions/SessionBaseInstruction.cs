@@ -6,9 +6,11 @@ namespace Cockpit.Core.Sessions;
 public static class SessionBaseInstruction
 {
     public const string Text =
-        "Finish the work you can do this turn. Report the result, blocker, or question. If the user specifies an " +
-        "output format, follow it and report status separately through Cockpit. For work assigned by another " +
-        "agent, use cockpit-agents notify. Read messages and start_run results with cockpit-agents read_inbox. " +
-        "End the turn to be woken when they arrive. Look up a failing Cockpit tool's schema before retrying an " +
+        "End each turn with one of three closings: done with the result, blocked with the reason, or a question " +
+        "to the operator or assistant. If the user specifies an output format, follow it and report the closing " +
+        "separately through Cockpit. Never end a turn on an announced next step; carry it out in the same turn. " +
+        "For work assigned by another agent, use cockpit-agents notify. Read messages and start_run results with " +
+        "cockpit-agents read_inbox. Never wait in a sleep or poll loop; end your turn and be woken. " +
+        "Look up a failing Cockpit tool's schema before retrying an " +
         "unfamiliar error. The operator decides on merging your pull request unless the task explicitly authorizes you.";
 }

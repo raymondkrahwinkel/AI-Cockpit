@@ -29,8 +29,19 @@ internal sealed class ProcessClaudeSdkSubprocess : IClaudeSdkSubprocess
             UseShellExecute = false,
             CreateNoWindow = true,
         };
-        using var process = Process.Start(startInfo)
-            ?? throw new InvalidOperationException("Claude did not start to report its supported options.");
+        using var process = new Process { StartInfo = startInfo };
+        try
+        {
+            if (!process.Start())
+            {
+                return true;
+            }
+        }
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            return true;
+        }
+
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(5));
 

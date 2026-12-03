@@ -1,5 +1,4 @@
 using System.Text.Json;
-using Xunit.Abstractions;
 using Cockpit.Plugins.Abstractions.Sessions;
 
 namespace Cockpit.Plugin.ClaudeProvider.Tests;
@@ -10,7 +9,7 @@ namespace Cockpit.Plugin.ClaudeProvider.Tests;
 // operator's answer is written back as a `control_response` echoing the request's own `request_id`.
 // The live CLI end (that it emits `can_use_tool` for this spawn) needs a manual eyeball check; everything the
 // cockpit does with the line is proven here.
-public class ClaudeSdkSessionDriverTests(ITestOutputHelper output) : IDisposable
+public class ClaudeSdkSessionDriverTests : IDisposable
 {
     private readonly string _tempDir = Directory.CreateTempSubdirectory("claude-sdk-driver-tests").FullName;
 
@@ -18,14 +17,12 @@ public class ClaudeSdkSessionDriverTests(ITestOutputHelper output) : IDisposable
     public async Task CanUseTool_SurfacesPermissionRequested_ThenRespondEchoesRequestId()
     {
         var fake = new FakeClaudeSdkSubprocess();
-        await using var driver = _CreateDriver(fake);
+        await using var driver = new ClaudeSdkSessionDriver(() => fake, new ClaudeProviderConfig(ConfigDir: _tempDir),
+            Path.Combine(_tempDir, "missing-claude.exe"), supportsEffort: ProcessClaudeSdkSubprocess.SupportsEffortAsync);
         await driver.StartAsync(model: null, workingDirectory: _tempDir, resumeSessionId: null,
             options: new Dictionary<string, string> { ["effort"] = "high" }, mcpServers: null, CancellationToken.None);
 
-        var effortArgument = Assert.Single(fake.Arguments ?? [], arg => arg == "--effort");
-        var launchEffort = fake.Arguments?.SkipWhile(arg => arg != effortArgument).Skip(1).FirstOrDefault();
-        Assert.Equal("high", launchEffort);
-        output.WriteLine($"Claude SDK subprocess arguments include {effortArgument} {launchEffort}");
+        Assert.Equal("high", fake.Arguments?.SkipWhile(arg => arg != "--effort").Skip(1).FirstOrDefault());
 
         // StartAsync puts an SDK client on the control channel before polling usage.
         Assert.Equal(

@@ -151,7 +151,7 @@ public sealed class SessionStartComposer(
                     cause = $"the brain answered {result.Outcome}" +(result.Outcome == RoleSourceOutcome.Success ? " without instructions" : string.Empty);
                     if (result.Outcome == RoleSourceOutcome.Success && !string.IsNullOrWhiteSpace(result.Instructions))
                     {
-                        var text = _RolePrompt(request.Profile, project, brain, result.Instructions, role);
+                        var text = result.Instructions[..Math.Min(result.Instructions.Length, 12000)];
                         var instruction = SessionStartDefaults.ResolveBrainInstruction(project, request.Profile, memorySources?.Sources.ToMemorySources())
                             ?? SessionStartDefaults.BrainNote(brain.Value, brain.Source.BrainInstruction?.Invoke(brain.Value) ?? string.Empty);
                         return request with
@@ -186,23 +186,6 @@ public sealed class SessionStartComposer(
             RoleFailure = request.IsRestoring ? null : reason,
             RoleWarning = request.IsRestoring ? reason : null,
         };
-    }
-
-    private static string _RolePrompt(SessionProfile profile, Project? project, SessionRoleResolver.BrainSource brain, string instructions, string role)
-    {
-        var configuredBrain = SessionStartDefaults.ResolveAssistant(project, profile);
-        if (profile.Claude is not null
-            && string.Equals(configuredBrain, brain.Reference, StringComparison.OrdinalIgnoreCase)
-            && string.Equals(brain.Source.Scheme, "depot", StringComparison.OrdinalIgnoreCase)
-            && brain.Source.BrainMcpServerName?.Invoke(brain.Value) is { Length: > 0 } server
-            && brain.Value.LastIndexOf('@') is > 0 and var separator)
-        {
-            return $"Before taking on a task in this role, load its instructions through the {server} MCP server. " +
-                $"Call get_agent with project \"{brain.Value[..separator]}\" and agent \"{role}\". Follow its instructions and task-triggered skills. " +
-                "If the role cannot be loaded, tell the operator before working in that role.";
-        }
-
-        return instructions[..Math.Min(instructions.Length, 12000)];
     }
 
     // AC-544: the standing statusline instruction rides after the profile's own words, never instead of them; AC-490
