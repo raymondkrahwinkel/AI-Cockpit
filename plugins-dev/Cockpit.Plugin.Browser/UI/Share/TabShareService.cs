@@ -103,10 +103,16 @@ internal sealed partial class TabShareService : IDisposable
 
     private async Task<string> _ShareAsync(BrowserTab tab, Window? owner, CancellationToken cancellationToken)
     {
-        var sessions = await _OpenSessionsAsync(cancellationToken);
+        var sessions = await _OpenSessionsAsync(cancellationToken, throwOnFailure: owner is not null);
         if (sessions.Count == 0)
         {
-            _host.ShowToast("No session has the browser tools (cockpit-browser). Start one with them, or give a running one a restart with them.", PluginToastSeverity.Information);
+            const string details = "No session has the browser tools (cockpit-browser). Start one with them, or give a running one a restart with them.";
+            if (owner is not null)
+            {
+                return $"No agents available. {details}";
+            }
+
+            _host.ShowToast(details, PluginToastSeverity.Information);
             return "No agents available";
         }
 
@@ -181,7 +187,7 @@ internal sealed partial class TabShareService : IDisposable
         }
     }
 
-    private async Task<IReadOnlyList<OpenCockpitSession>> _OpenSessionsAsync(CancellationToken cancellationToken)
+    private async Task<IReadOnlyList<OpenCockpitSession>> _OpenSessionsAsync(CancellationToken cancellationToken, bool throwOnFailure = false)
     {
         try
         {
@@ -189,7 +195,7 @@ internal sealed partial class TabShareService : IDisposable
             cancellationToken.ThrowIfCancellationRequested();
             return result.Deserialize<List<OpenCockpitSession>>(Json) ?? [];
         }
-        catch (Exception exception) when (exception is not OperationCanceledException)
+        catch (Exception exception) when (throwOnFailure == false && exception is not OperationCanceledException)
         {
             return [];
         }

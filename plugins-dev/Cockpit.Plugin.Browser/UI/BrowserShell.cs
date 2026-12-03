@@ -50,7 +50,6 @@ internal sealed partial class BrowserShell : UserControl, IDisposable
     private readonly BrowserTabSession? _tabSession;
     private BrowserTab? _watched;
     private Window? _shareWindow;
-    private BrowserTab? _shareTab;
     private string? _shareFeedback;
     private CancellationTokenSource? _sharePending;
     private bool _compact;
@@ -172,7 +171,6 @@ internal sealed partial class BrowserShell : UserControl, IDisposable
             _shareFeedbackTimer.Stop();
             _shareFeedback = null;
             _shareWindow = null;
-            _shareTab = null;
             _RefreshShareButton();
         };
 
@@ -645,7 +643,6 @@ internal sealed partial class BrowserShell : UserControl, IDisposable
         using var pending = new CancellationTokenSource();
         _shareFeedbackTimer.Stop();
         _shareWindow = window;
-        _shareTab = tab;
         _sharePending = pending;
         _shareFeedback = "Choose an agent…";
         _RefreshShareButton();
@@ -671,10 +668,8 @@ internal sealed partial class BrowserShell : UserControl, IDisposable
     private void _RefreshShareButton()
     {
         var sameWindow = _shareWindow is not null && ReferenceEquals(TopLevel.GetTopLevel(this), _shareWindow);
-        var pendingHere = sameWindow && _sharePending is not null;
-        var showFeedback = sameWindow && (pendingHere || ReferenceEquals(_model.Active, _shareTab));
-        var feedback = showFeedback ? _shareFeedback : null;
-        _share.IsEnabled = pendingHere == false &&
+        var feedback = sameWindow ? _shareFeedback : null;
+        _share.IsEnabled = _sharePending is null &&
             _model.Engine.State == BrowserEngineState.Ready && _model.Active is not null;
         ToolTip.SetTip(_share, feedback ?? "Share this tab with an agent…");
         Avalonia.Automation.AutomationProperties.SetName(_share, feedback ?? "Share with agent");
