@@ -48,7 +48,7 @@ internal sealed partial class BrowserHostTab : IAsyncDisposable
 
     // AC-2148: exactly the methods TabShare and its control path use, so a tab grant never becomes general DevTools access.
     private static readonly HashSet<string> DevToolsMethods = ["Page.captureScreenshot", "Accessibility.getFullAXTree",
-        "Runtime.evaluate", "DOM.enable", "DOM.getNodeForLocation", "Page.getFrameTree", "DOM.describeNode"];
+        "Runtime.evaluate", "DOM.enable", "DOM.getNodeForLocation", "Page.getFrameTree", "Page.getLayoutMetrics", "DOM.describeNode"];
 
     internal BrowserHostTab(BrowserIpcConnection connection, string storage, Guid id, string url)
     {
