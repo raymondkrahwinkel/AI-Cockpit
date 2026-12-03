@@ -131,7 +131,9 @@ public sealed class SessionStartComposer(
         // gets one more attempt; "not found" returns without throwing and is refused at once.
         using var total = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         total.CancelAfter(TimeSpan.FromSeconds(20));
-        string? brainReference = null, rolePath = null;
+        string? brainReference = null;
+        // The role's known place in the brain, set before the abortable awaits so a timeout still names it.
+        var rolePath = $"AGENTS/{role}/Index.md";
         var cause = "the brain has no role source";
         for (var attempt = 0; attempt < 2; attempt++)
         {
@@ -146,7 +148,7 @@ public sealed class SessionStartComposer(
                 if (brain?.Source.LoadRoleAsync is { } load)
                 {
                     var result = await load(brain.Value, role, timeout.Token).WaitAsync(timeout.Token).ConfigureAwait(false);
-                    rolePath = result.Path;
+                    rolePath = result.Path ?? rolePath;
                     cause = $"the brain answered {result.Outcome}" +(result.Outcome == RoleSourceOutcome.Success ? " without instructions" : string.Empty);
                     if (result.Outcome == RoleSourceOutcome.Success && !string.IsNullOrWhiteSpace(result.Instructions))
                     {
@@ -173,7 +175,7 @@ public sealed class SessionStartComposer(
             }
         }
 
-        var place = rolePath is null ? string.Empty : $" ({rolePath})";
+        var place = $" ({rolePath})";
         var reason = $"The role '{role}'{place} could not be loaded from its brain{(brainReference is null ? string.Empty : $" '{brainReference}'")}: {cause}. " +
             (request.IsRestoring ? "The session has resumed without its role instructions." : "No session was started.");
         logger?.LogWarning("Role '{Role}'{Place} not loaded from brain '{Brain}': {Cause}. {Effect}", role, place, brainReference ?? "(none)", cause,
