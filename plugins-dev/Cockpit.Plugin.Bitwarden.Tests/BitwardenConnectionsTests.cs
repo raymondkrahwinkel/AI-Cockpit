@@ -25,6 +25,10 @@ public sealed class BitwardenConnectionsTests
         Assert.Equal("write permission denied", denied.Reason);
         Assert.Equal("write permission denied: Received error message from server: [403 Forbidden] for ***", denied.Shown);
 
+        // bws may quote a pasted server address back, valid or not: credentials, query and fragment never reach the operator.
+        var quoted = BitwardenCli.Classify("Error:\n\nCaused by:\n    0: invalid URL 'https://user:pw@bw.example.test/x?key=dummy#frag' and 'user:pw@bw.example.test?k=v'\n");
+        Assert.Equal("token invalid (check the server: US or EU): invalid URL 'https://***@bw.example.test/x and '***@bw.example.test", quoted.Shown);
+
         var synvolution = new Connection("t2", "p-syn", "Agents", "Synvolution");
         var stored = JsonSerializer.Serialize(new BitwardenProvider.ConnectionList([legacy, synvolution]));
         Assert.Equal([legacy, synvolution], BitwardenProvider.ParseConnections(stored, legacyAllowWrites: false));

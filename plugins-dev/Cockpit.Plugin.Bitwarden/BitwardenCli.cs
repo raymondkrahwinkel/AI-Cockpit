@@ -137,6 +137,9 @@ internal sealed partial class BitwardenCli(Func<string, string?> resolveManagedC
             }
 
             line = SecretShapes().Replace(line, "***");
+            // A pasted server address can carry secrets and bws may quote it back, valid or not: drop credentials, query and fragment.
+            line = UrlUserInfo().Replace(line, "***@");
+            line = UrlQueryOrFragment().Replace(line, string.Empty);
             return line.Length > 200 ? line[..200] : line;
         }
 
@@ -149,6 +152,12 @@ internal sealed partial class BitwardenCli(Func<string, string?> resolveManagedC
     // An access token (0.<id>.<secret>[:<key>]) or a bearer value, even when it is not the one the connection holds.
     [GeneratedRegex(@"\b0\.[0-9a-f-]{36}\.\S+|bearer\s+\S+", RegexOptions.IgnoreCase)]
     private static partial Regex SecretShapes();
+
+    [GeneratedRegex(@"[^\s/@""'<>]+@")]
+    private static partial Regex UrlUserInfo();
+
+    [GeneratedRegex(@"[?#]\S*")]
+    private static partial Regex UrlQueryOrFragment();
 
     // Lenient: entries without a usable id or name are skipped; only a response that is not a JSON array is an error.
     internal static List<(string Id, string Name)> ParseProjects(string json) => _Parse(json, "name");
