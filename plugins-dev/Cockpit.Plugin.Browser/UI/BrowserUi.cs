@@ -137,7 +137,7 @@ public sealed class BrowserUi : ICockpitPluginUi, IDisposable, IAsyncDisposable
             {
                 _ = top.Launcher.LaunchUriAsync(new Uri(url));
             }
-        }, share.Grants, tab => _ = share.ShareAsync(tab), _tabSession);
+        }, share.Grants, share.ShareAsync, _tabSession);
         var home = new BrowserHome(shell);
         // An agent put a tab in front of you (AC-1875): the Browser on screen, on the Agents side, at that tab.
         if (_agents is not null)

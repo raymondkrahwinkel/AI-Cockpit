@@ -1,5 +1,6 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Controls.Documents;
 using Avalonia.Input;
 using Avalonia.Layout;
@@ -41,14 +42,25 @@ internal sealed partial class BrowserShell : UserControl, IDisposable
     private readonly Button _share;
     private readonly Border _shareBar = new() { Padding = new Thickness(12, 6), IsVisible = false };
     private readonly DispatcherTimer _lastReadTicker = new() { Interval = TimeSpan.FromSeconds(1) };
+    private readonly DispatcherTimer _shareFeedbackTimer = new() { Interval = TimeSpan.FromSeconds(6) };
     private readonly TabGrantRegistry _grants;
-    private readonly Action<BrowserTab>? _shareRequested;
+    private readonly Func<BrowserTab, Window?, CancellationToken, Task<string>>? _shareRequested;
     private readonly BrowserTabSession? _tabSession;
     private BrowserTab? _watched;
+    private Window? _shareWindow;
+    private BrowserTab? _shareTab;
+    private string? _shareFeedback;
+    private CancellationTokenSource? _sharePending;
     private bool _compact;
     private bool _disposed;
 
-    public BrowserShell(BrowserModel model, AgentTabsModel agents, Action<string> openExternally, TabGrantRegistry? grants = null, Action<BrowserTab>? shareRequested = null, BrowserTabSession? tabSession = null)
+    public BrowserShell(
+        BrowserModel model,
+        AgentTabsModel agents,
+        Action<string> openExternally,
+        TabGrantRegistry? grants = null,
+        Func<BrowserTab, Window?, CancellationToken, Task<string>>? shareRequested = null,
+        BrowserTabSession? tabSession = null)
     {
         _model = model;
         _agents = agents;
@@ -134,13 +146,14 @@ internal sealed partial class BrowserShell : UserControl, IDisposable
             VerticalAlignment = VerticalAlignment.Center,
             IsVisible = shareRequested is not null,
         };
-        ToolTip.SetTip(_share, "Share this tab with an agent…");
-        _share.Click += (_, _) =>
+        _share.Click += (_, _) => _RequestShare();
+        _shareFeedbackTimer.Tick += (_, _) =>
         {
-            if (_model.Active is { } tab)
-            {
-                _shareRequested?.Invoke(tab);
-            }
+            _shareFeedbackTimer.Stop();
+            _shareFeedback = null;
+            _shareWindow = null;
+            _shareTab = null;
+            _RefreshShareButton();
         };
 
         var addressRow = new DockPanel
@@ -246,6 +259,7 @@ internal sealed partial class BrowserShell : UserControl, IDisposable
             return;
         }
         _visibility.Start();
+        _RefreshShareButton();
         _ = _model.Engine.EnsureStartedAsync();
     }
 
@@ -253,6 +267,7 @@ internal sealed partial class BrowserShell : UserControl, IDisposable
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnDetachedFromVisualTree(e);
+        _sharePending?.Cancel();
         _visibility.Stop();
         _UpdateViewing();
     }
@@ -292,6 +307,8 @@ internal sealed partial class BrowserShell : UserControl, IDisposable
         _disposed = true;
         _visibility.Stop();
         _lastReadTicker.Stop();
+        _shareFeedbackTimer.Stop();
+        _sharePending?.Cancel();
         _grants.Changed -= _GrantsChanged;
         _model.Engine.Changed -= _EngineChanged;
         _model.Changed -= _Refresh;
@@ -357,8 +374,7 @@ internal sealed partial class BrowserShell : UserControl, IDisposable
 
         _lock.Kind = tab?.Address.StartsWith("https://", StringComparison.Ordinal) ?? false ? MaterialIconKind.Lock : MaterialIconKind.Web;
         _codecBar.IsVisible = tab?.CodecUnsupported ?? false;
-        _share.IsEnabled = ready && tab is not null;
-        _share.Content = _ShareLabel();
+        _RefreshShareButton();
         _RefreshShareBar();
         _downloads.IsVisible = tab?.View.Downloads.Count > 0;
         _page.Content = ready && tab is not null ? tab.View : EngineStatusView.For(_model.Engine);
@@ -566,15 +582,81 @@ internal sealed partial class BrowserShell : UserControl, IDisposable
         return shown.StartsWith("www.", StringComparison.Ordinal) ? shown["www.".Length..] : shown;
     }
 
-    private Control _ShareLabel()
+    private void _RequestShare()
     {
-        var label = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Children = { new MaterialIcon { Kind = MaterialIconKind.ShareVariantOutline, Width = 14, Height = 14 } } };
-        if (_compact == false)
+        var tab = _model.Active;
+        if (_shareRequested is not { } share)
         {
-            label.Children.Add(new TextBlock { Text = "Share with agent…", VerticalAlignment = VerticalAlignment.Center });
+            return;
         }
 
-        return label;
+        if (TopLevel.GetTopLevel(this) is Window window &&
+            Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime { MainWindow: { } main } &&
+            ReferenceEquals(window, main) == false)
+        {
+            if (_sharePending is null)
+            {
+                _ = _RequestDetachedShareAsync(share, window, tab);
+            }
+        }
+        else if (tab is not null)
+        {
+            _ = share(tab, null, CancellationToken.None);
+        }
+    }
+
+    private async Task _RequestDetachedShareAsync(
+        Func<BrowserTab, Window?, CancellationToken, Task<string>> share, Window window, BrowserTab? tab)
+    {
+        using var pending = new CancellationTokenSource();
+        _shareFeedbackTimer.Stop();
+        _shareWindow = window;
+        _shareTab = tab;
+        _sharePending = pending;
+        _shareFeedback = "Choose an agent…";
+        _RefreshShareButton();
+        try
+        {
+            _shareFeedback = tab is null ? "No tab to share" : await share(tab, window, pending.Token);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            _shareFeedback = "Couldn't share this tab";
+        }
+        finally
+        {
+            _sharePending = null;
+            if (_disposed == false)
+            {
+                _shareFeedbackTimer.Start();
+                _RefreshShareButton();
+            }
+        }
+    }
+
+    private void _RefreshShareButton()
+    {
+        var sameWindow = _shareWindow is not null && ReferenceEquals(TopLevel.GetTopLevel(this), _shareWindow);
+        var pendingHere = sameWindow && _sharePending is not null;
+        var showFeedback = sameWindow && (pendingHere || ReferenceEquals(_model.Active, _shareTab));
+        var feedback = showFeedback ? _shareFeedback : null;
+        _share.IsEnabled = pendingHere == false &&
+            _model.Engine.State == BrowserEngineState.Ready && _model.Active is not null;
+        ToolTip.SetTip(_share, feedback ?? "Share this tab with an agent…");
+        Avalonia.Automation.AutomationProperties.SetName(_share, feedback ?? "Share with agent");
+        var label = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Children = { new MaterialIcon { Kind = MaterialIconKind.ShareVariantOutline, Width = 14, Height = 14 } } };
+        if (_compact == false || feedback is not null)
+        {
+            label.Children.Add(new TextBlock
+            {
+                Text = feedback ?? "Share with agent…",
+                MaxWidth = feedback is null ? double.PositiveInfinity : 180,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Center,
+            });
+        }
+
+        _share.Content = label;
     }
 
     // Mockup screen 7: with whom the tab in view is shared, when it was last read, and Stop sharing. A move to another

@@ -1,6 +1,9 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Layout;
 using Cockpit.App.Controls;
+using Cockpit.App.ViewModels;
 using Cockpit.Core.Abstractions.Layout;
 using Cockpit.Core.Layout;
 using Cockpit.Plugins.Abstractions.Docking;
@@ -17,6 +20,9 @@ internal sealed class DockPanelWindow : Window
 
     // Holds the panel's view inside the chrome, so the view alone can be let go of when the panel moves on.
     private readonly ContentControl _body;
+    private readonly Grid _surface;
+    private Border? _consentOverlay;
+    private ConsentPromptViewModel? _consent;
 
     // The last normal (non-maximized) bounds — what a maximized window saves as "restore to", as MainWindow does.
     private PixelPoint _normalPosition;
@@ -42,7 +48,7 @@ internal sealed class DockPanelWindow : Window
         MinHeight = 300;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         _body = new ContentControl { Content = view };
-        Content = _body;
+        Content = _surface = new Grid { Children = { _body } };
 
         var dockBack = new Button { Content = "⇤ Dock back", Padding = new Thickness(10, 3), FontSize = 12 };
         dockBack.Classes.Add("Subtle");
@@ -90,6 +96,46 @@ internal sealed class DockPanelWindow : Window
     // The panel's view leaves with the panel: a `KeepAlive` view is the same instance the rail takes next.
     internal void ReleaseView() => _body.Content = null;
 
+    internal bool TryShowConsent(ConsentPromptViewModel consent)
+    {
+        if (IsVisible == false || _consent is not null)
+        {
+            return false;
+        }
+
+        _consent = consent;
+        _consentOverlay = new Border
+        {
+            Child = new ConsentBanner
+            {
+                DataContext = consent,
+                MaxWidth = 520,
+                Margin = new Thickness(24),
+                VerticalAlignment = VerticalAlignment.Center,
+            },
+            KeyBindings = { new KeyBinding { Gesture = new KeyGesture(Key.Escape), Command = consent.DenyCommand } },
+        };
+        _consentOverlay.Bind(Border.BackgroundProperty, _consentOverlay.GetResourceObservable("CockpitScrimBrush"));
+        KeyboardNavigation.SetTabNavigation(_consentOverlay, KeyboardNavigationMode.Cycle);
+        _body.IsEnabled = false;
+        _surface.Children.Add(_consentOverlay);
+        return true;
+    }
+
+    internal bool CloseConsent(Guid promptId)
+    {
+        if (_consent?.Id != promptId || _consentOverlay is not { } overlay)
+        {
+            return false;
+        }
+
+        _surface.Children.Remove(overlay);
+        _body.IsEnabled = true;
+        _consentOverlay = null;
+        _consent = null;
+        return true;
+    }
+
     protected override void OnResized(WindowResizedEventArgs e)
     {
         base.OnResized(e);
@@ -102,6 +148,7 @@ internal sealed class DockPanelWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        _consent?.DenyCommand.Execute(null);
         _ = _SaveBoundsAsync();
         base.OnClosed(e);
     }

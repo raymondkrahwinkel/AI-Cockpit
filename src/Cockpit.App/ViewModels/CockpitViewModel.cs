@@ -1572,6 +1572,7 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
     // AC-1714: the one open card with choices that belongs to no session, shown over the whole window.
     [ObservableProperty]
     private ConsentPromptViewModel? _windowConsent;
+    private DockPanelWindow? _floatingConsentOwner;
 
     // Whether there is anything to show, so the notification can be animated open rather than toggled visible.
     public bool HasSimpleConsentAlerts => SimpleConsentAlerts.Count > 0;
@@ -4300,13 +4301,27 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
             // AC-1714: a card with choices that names no session goes over the whole window, one at a time.
             if (prompt.Request.Source.PaneId is null && prompt.Request.Choices is { Count: > 0 })
             {
-                if (WindowConsent is not null || _consentPrompts is not { } windowConsent)
+                if (WindowConsent is not null || _floatingConsentOwner is not null || _consentPrompts is not { } windowConsent)
                 {
                     _consentPrompts?.Respond(prompt.Id, ConsentOutcome.Denied, remember: false);
                     return;
                 }
 
-                WindowConsent = new ConsentPromptViewModel(prompt, windowConsent);
+                var consentCard = new ConsentPromptViewModel(prompt, windowConsent);
+                if (prompt.FloatingOwner is { } owner)
+                {
+                    if (owner.TryShowConsent(consentCard))
+                    {
+                        _floatingConsentOwner = owner;
+                    }
+                    else
+                    {
+                        windowConsent.Respond(prompt.Id, ConsentOutcome.Denied, remember: false);
+                    }
+                    return;
+                }
+
+                WindowConsent = consentCard;
                 return;
             }
 
@@ -4386,6 +4401,11 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
             if (WindowConsent?.Id == promptId)
             {
                 WindowConsent = null;
+            }
+
+            if (_floatingConsentOwner?.CloseConsent(promptId) == true)
+            {
+                _floatingConsentOwner = null;
             }
 
             _RefreshSimpleConsentAlerts();

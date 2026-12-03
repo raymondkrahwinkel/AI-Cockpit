@@ -362,6 +362,13 @@ public interface ICockpitUiHost
     Task<ConsentDecision> RequestConsentAsync(ConsentRequest request, CancellationToken cancellationToken);
 
     /// <summary>
+    /// Asks for consent in the window where the operator initiated the request.
+    /// Floating panels can present the card in their own window.
+    /// </summary>
+    Task<ConsentDecision> RequestConsentAsync(ConsentRequest request, Window owner, CancellationToken cancellationToken) =>
+        RequestConsentAsync(request, cancellationToken);
+
+    /// <summary>
     /// The session profiles the operator has.
     /// </summary>
     Task<IReadOnlyList<PluginProfileInfo>> GetProfilesAsync();

@@ -174,7 +174,7 @@ internal static class BrowserScenes
             }
         }
 
-        var shell = new BrowserShell(model, agents, _ => { }, grants, _ => { });
+        var shell = new BrowserShell(model, agents, _ => { }, grants, (_, _, _) => Task.FromResult(string.Empty));
         if (agentSide)
         {
             shell.ShowAgents();
