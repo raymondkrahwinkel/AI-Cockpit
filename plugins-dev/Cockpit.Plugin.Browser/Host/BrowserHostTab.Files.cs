@@ -24,6 +24,7 @@ internal sealed partial class BrowserHostTab
             download.Dispose();
         }
         _downloads.Clear();
+        _MarkDownloadsCancelled();
     }
 
     private async Task _ChooseFilesAsync(BrowserTabFileDialog request, Action<string[]> complete)
@@ -83,11 +84,13 @@ internal sealed partial class BrowserHostTab
                     callback.Dispose();
                     return true;
                 }
+                uint id = item.Id;
                 _ = owner._ChooseFilesAsync(new BrowserTabFileDialog((int)CefFileDialogMode.Save, string.Empty, Path.GetFileName(suggestedName), []),
                     paths =>
                     {
                         if (paths.Length == 1)
                         {
+                            owner._StartDownloadNotice(id, paths[0]);
                             callback.Continue(paths[0], false);
                         }
                         callback.Dispose();
@@ -104,10 +107,14 @@ internal sealed partial class BrowserHostTab
                 {
                     previous.Dispose();
                 }
-                if (owner._closing || owner._controlOrigin is not null)
+                if (owner._closing || owner._controlOrigin is not null || owner._DownloadWasCancelled(item.Id))
                 {
                     callback.Cancel();
                     callback.Dispose();
+                    if (item.IsInProgress == false)
+                    {
+                        owner._downloadNotices.Remove(item.Id);
+                    }
                 }
                 else if (item.IsInProgress)
                 {
@@ -117,6 +124,7 @@ internal sealed partial class BrowserHostTab
                 {
                     callback.Dispose();
                 }
+                owner._UpdateDownloadNotice(item);
             }
         }
     }

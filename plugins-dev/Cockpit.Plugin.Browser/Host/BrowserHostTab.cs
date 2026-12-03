@@ -137,6 +137,15 @@ internal sealed partial class BrowserHostTab : IAsyncDisposable
             case "tab.find":
                 _Find(host, message.Payload.Deserialize<BrowserFindRequest>() ?? throw new InvalidDataException("Missing browser search."));
                 break;
+            case "tab.cancelDownload":
+                lock (_control)
+                {
+                    if (message.Payload.TryGetUInt32(out uint download))
+                    {
+                        _CancelDownload(download);
+                    }
+                }
+                break;
             case "tab.contextSelection":
                 var selection = message.Payload.Deserialize<BrowserMenuSelection>() ?? throw new InvalidDataException("Missing browser menu selection.");
                 if (_contextMenu?.Menu.Id == selection.Id)

@@ -168,6 +168,7 @@ internal sealed partial class BrowserShell : UserControl, IDisposable
                 _Docked(header, Dock.Top),
                 _Docked(hairline, Dock.Top),
                 _Docked(_BuildFindBar(), Dock.Top),
+                _Docked(_downloads, Dock.Top),
                 _Docked(_shareBar.Themed(Border.BackgroundProperty, "CockpitStatusBusyChipTintBrush"), Dock.Top),
                 _Docked(_codecBar, Dock.Top),
                 _page,
@@ -284,6 +285,7 @@ internal sealed partial class BrowserShell : UserControl, IDisposable
         if (_watched is not null)
         {
             _watched.Changed -= _Refresh;
+            _watched.View.DownloadsChanged -= _RefreshDownloads;
         }
     }
 
@@ -300,6 +302,7 @@ internal sealed partial class BrowserShell : UserControl, IDisposable
         _UpdateViewing();
         if (_agentSide)
         {
+            _RefreshDownloads();
             _RefreshAgents();
             return;
         }
@@ -309,13 +312,16 @@ internal sealed partial class BrowserShell : UserControl, IDisposable
             if (_watched is not null)
             {
                 _watched.Changed -= _Refresh;
+                _watched.View.DownloadsChanged -= _RefreshDownloads;
             }
 
             _watched = _model.Active;
             if (_watched is not null)
             {
                 _watched.Changed += _Refresh;
+                _watched.View.DownloadsChanged += _RefreshDownloads;
             }
+            _RefreshDownloads();
         }
 
         _RebuildTabs();
@@ -337,6 +343,7 @@ internal sealed partial class BrowserShell : UserControl, IDisposable
         _share.IsEnabled = ready && tab is not null;
         _share.Content = _ShareLabel();
         _RefreshShareBar();
+        _downloads.IsVisible = tab?.View.Downloads.Count > 0;
         _page.Content = ready && tab is not null ? tab.View : EngineStatusView.For(_model.Engine);
     }
 
