@@ -576,8 +576,8 @@ public sealed record SessionStartDefaults(
     {
         var places = kept.Select(_ResourceDisplay).ToList();
         var sentence = places.Count == 1
-            ? $"This project keeps standing instructions at {places[0]}. Read them and follow them for the rest of this session."
-            : $"This project keeps standing instructions in {_JoinWithAnd(places)}. Read them and follow them all for the rest of this session.";
+            ? $"Before working on a project task, read and follow the project instructions at {places[0]}."
+            : $"Before working on a project task, read and follow all project instructions in {_JoinWithAnd(places)}.";
 
         var missing = kept
             .Where(row => _IsUnresolved(row.Reference, unresolvedReferences))

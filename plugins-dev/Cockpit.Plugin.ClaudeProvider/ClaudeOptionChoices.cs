@@ -61,9 +61,7 @@ internal static class ClaudeOptionChoices
         ["max"] = "Max",
     };
 
-    // "Effort" maps to a thinking-token budget: the one budget the control protocol can set mid-session
-    // (set_max_thinking_tokens). Higher effort simply runs the session with a larger budget. These per-level counts
-    // are Cockpit's own tuning (ported verbatim from the host's SessionOptionCatalog), not a fixed SDK constant.
+    // Keep the previous token budgets for CLI versions without the native --effort flag.
     public static readonly IReadOnlyDictionary<string, int> EffortThinkingTokens = new Dictionary<string, int>
     {
         ["low"] = 4_000,

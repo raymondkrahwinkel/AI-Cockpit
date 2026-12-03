@@ -30,7 +30,6 @@ internal sealed class ClaudeSdkSessionDriver : IPluginSessionDriver, IPluginMcpT
     // Option key for the per-session model override (also a live control, #45 D4) — the well-known key the host adapter wires its live model switch to.
     public const string ModelOptionKey = WellKnownPluginSessionOptions.Model;
 
-    // Option key for the per-session reasoning effort (a live control, #45 D4) — maps to the CLI's thinking-token budget, the one budget the control protocol can set mid-session (set_max_thinking_tokens).
     public const string EffortOptionKey = "effort";
 
     // A capability name the CLI advertised on its `system/init` line's `capabilities` array (2.1.231+). Gates
@@ -89,6 +88,8 @@ internal sealed class ClaudeSdkSessionDriver : IPluginSessionDriver, IPluginMcpT
     private string? _sessionId;
     private string? _model;
     private string _effort = "medium";
+    private readonly Func<string, CancellationToken, Task<bool>>? _supportsEffort;
+    private bool _usesNativeEffort = true;
     private IReadOnlyList<PluginSessionLaunchOption> _liveOptions = [];
     private IReadOnlyDictionary<string, string>? _profileEnvironment;
 
@@ -113,11 +114,13 @@ internal sealed class ClaudeSdkSessionDriver : IPluginSessionDriver, IPluginMcpT
         ClaudeProviderConfig config,
         string executablePath,
         ClaudeModelIntelligence? intelligence = null,
-        Action<PluginModelObservation>? recordObservation = null)
+        Action<PluginModelObservation>? recordObservation = null,
+        Func<string, CancellationToken, Task<bool>>? supportsEffort = null)
     {
         _subprocessFactory = subprocessFactory;
         _config = config;
         _executablePath = executablePath;
+        _supportsEffort = supportsEffort;
         _usage = new ClaudeSdkUsage(intelligence, recordObservation, ClaudeConfigPaths.ProfileKey(config.ConfigDir, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)));
     }
 
@@ -171,7 +174,12 @@ internal sealed class ClaudeSdkSessionDriver : IPluginSessionDriver, IPluginMcpT
         _lastPermissionMode = permissionMode;
         var effectiveModel = _ResolveOption(options, ModelOptionKey, model);
         _model = effectiveModel;
-        _effort = _ResolveOption(options, EffortOptionKey, _effort) ?? _effort;
+        var effort = _ResolveOption(options, EffortOptionKey, _effort);
+        if (effort is not null && ClaudeOptionChoices.EffortLevels.Contains(effort))
+        {
+            _effort = effort;
+        }
+        _usesNativeEffort = _supportsEffort is null || await _supportsEffort(_executablePath, cancellationToken).ConfigureAwait(false);
 
         var userHome = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         // Canonicalise once (Path.GetFullPath) and spawn with that exact string — the TTY route (TtyLauncher) already
@@ -236,7 +244,8 @@ internal sealed class ClaudeSdkSessionDriver : IPluginSessionDriver, IPluginMcpT
         var arguments = ClaudeSdkArguments.BuildArguments(permissionMode, effectiveModel, resumeSessionId, continueMostRecent: false, appendSystemPromptPath: _systemPromptPath, mcpConfigPath: _mcpConfigPath, strictMcpConfig: unattended, environment: _profileEnvironment,
             pluginSelection: _ResolveOption(options, WellKnownPluginSessionOptions.ProviderPlugins, defaultValue: null),
             // No environment fallback: _BuildEnvironment clears an inherited CLAUDE_CONFIG_DIR for a default-dir profile.
-            stateDirectory: ClaudeConfigPaths.ResolveStateDirectory(_config.ConfigDir, environmentConfigDir: null, userHome));
+            stateDirectory: ClaudeConfigPaths.ResolveStateDirectory(_config.ConfigDir, environmentConfigDir: null, userHome),
+            effort: _usesNativeEffort ? _effort : null);
         var environment = _BuildEnvironment(userHome);
         ClaudePromptCacheLifetime.Apply(options, environment);
 
@@ -282,11 +291,9 @@ internal sealed class ClaudeSdkSessionDriver : IPluginSessionDriver, IPluginMcpT
         _pendingControlResponses[_readOnlyHookRegistrationId] = registration;
         await _WriteLineAsync(ClaudeControlProtocol.BuildInitializeRequest(_readOnlyHookRegistrationId, registerReadOnlyHook: true), cancellationToken).ConfigureAwait(false);
 
-        // Apply the launch effort as the session's initial thinking-token budget; a live effort switch re-sends the
-        // same control request. Left to the CLI's own default when the level is unknown.
-        if (ClaudeOptionChoices.EffortThinkingTokens.TryGetValue(_effort, out var thinkingTokens))
+        if (!_usesNativeEffort)
         {
-            await _SendControlRequestAsync(new { subtype = "set_max_thinking_tokens", max_thinking_tokens = thinkingTokens }, cancellationToken).ConfigureAwait(false);
+            await _SetLegacyEffortAsync(_effort, cancellationToken).ConfigureAwait(false);
         }
 
         _liveOptions = _BuildLiveOptions(effectiveModel, permissionMode);
@@ -448,7 +455,7 @@ internal sealed class ClaudeSdkSessionDriver : IPluginSessionDriver, IPluginMcpT
         {
             ModelOptionKey => _SetModelAndRemember(value, cancellationToken),
             PermissionModeOptionKey => _SendControlRequestAsync(new { subtype = "set_permission_mode", mode = value }, cancellationToken),
-            EffortOptionKey => _SetEffort(value, cancellationToken),
+            EffortOptionKey => _SetEffortAsync(value, cancellationToken),
             _ => Task.CompletedTask,
         };
     }
@@ -459,20 +466,30 @@ internal sealed class ClaudeSdkSessionDriver : IPluginSessionDriver, IPluginMcpT
         return _SendControlRequestAsync(new { subtype = "set_model", model = _model }, cancellationToken);
     }
 
-    private Task _SetEffort(string value, CancellationToken cancellationToken)
+    private async Task _SetEffortAsync(string value, CancellationToken cancellationToken)
     {
-        // An unknown effort level is contract drift (the host only offers the declared ones) — ignore it rather than
-        // send the CLI a budget it did not ask for.
-        if (!ClaudeOptionChoices.EffortThinkingTokens.TryGetValue(value, out var thinkingTokens))
+        if (!ClaudeOptionChoices.EffortLevels.Contains(value))
         {
-            return Task.CompletedTask;
+            return;
         }
 
+        if (_usesNativeEffort)
+        {
+            var response = await _RequestControlAsync(new { subtype = "apply_flag_settings", settings = new { effortLevel = value } }, cancellationToken).ConfigureAwait(false);
+            if (response is null)
+            {
+                throw new InvalidOperationException("Claude did not confirm the effort change. Choose the effort when starting a session.");
+            }
+        }
+        else
+        {
+            await _SetLegacyEffortAsync(value, cancellationToken).ConfigureAwait(false);
+        }
         _effort = value;
-        // Field is snake_case (max_thinking_tokens) verbatim from the Agent SDK's Query.set_max_thinking_tokens — the
-        // CLI silently drops an unknown camelCase field, which would leave the budget unchanged (the effort-not-live bug).
-        return _SendControlRequestAsync(new { subtype = "set_max_thinking_tokens", max_thinking_tokens = thinkingTokens }, cancellationToken);
     }
+
+    private Task _SetLegacyEffortAsync(string value, CancellationToken cancellationToken) =>
+        _SendControlRequestAsync(new { subtype = "set_max_thinking_tokens", max_thinking_tokens = ClaudeOptionChoices.EffortThinkingTokens[value] }, cancellationToken);
 
     private async Task _SendControlRequestAsync(object request, CancellationToken cancellationToken)
     {
@@ -789,7 +806,7 @@ internal sealed class ClaudeSdkSessionDriver : IPluginSessionDriver, IPluginMcpT
 
     // Sends a control_request and waits for the reply the CLI correlates on `request_id`. Null when the CLI
     // answered with an error, the reply did not arrive in time, or the session is going away.
-    private async Task<JsonElement?> _RequestControlAsync(object request)
+    private async Task<JsonElement?> _RequestControlAsync(object request, CancellationToken cancellationToken = default)
     {
         var requestId = Guid.NewGuid().ToString();
         var awaiter = new TaskCompletionSource<JsonElement?>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -797,10 +814,11 @@ internal sealed class ClaudeSdkSessionDriver : IPluginSessionDriver, IPluginMcpT
 
         try
         {
-            await _WriteLineAsync(ClaudeControlProtocol.BuildRequest(requestId, request), _lifetime.Token).ConfigureAwait(false);
-            return await awaiter.Task.WaitAsync(_UsageRequestTimeout, _lifetime.Token).ConfigureAwait(false);
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token, cancellationToken);
+            await _WriteLineAsync(ClaudeControlProtocol.BuildRequest(requestId, request), linked.Token).ConfigureAwait(false);
+            return await awaiter.Task.WaitAsync(_UsageRequestTimeout, linked.Token).ConfigureAwait(false);
         }
-        catch (Exception)
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
         {
             return null;
         }
