@@ -133,6 +133,8 @@ internal sealed class BrowserFavourites(IPluginStorage storage, IPluginSyncCateg
         await _changes.WaitAsync();
         try
         {
+            // Sync may have taken favourites over since the last read; build the write on what is stored now.
+            _loaded = _loaded && sync is null;
             if (await _LoadAsync() == false)
             {
                 return false;

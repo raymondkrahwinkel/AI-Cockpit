@@ -165,7 +165,7 @@ internal sealed partial class AgentOwnedTabs
                         string element = await dom.RequireAsync(action.Selector, action.SelectorType, action.SelectorName).ConfigureAwait(false);
                         JsonElement point = await dom.OnElementAsync(element, """
                             function() {
-                                this.scrollIntoView({block:'center', inline:'center'});
+                                this.scrollIntoView({behavior:'instant', block:'center', inline:'center'});
                                 const r = this.getBoundingClientRect();
                                 const x = r.x+r.width/2;
                                 const y = r.y+r.height/2;
