@@ -63,7 +63,10 @@ internal static partial class DepotMemorySource
             cancellationToken: cancellationToken).ConfigureAwait(false);
         if (result.Outcome != PluginMcpToolCallOutcome.Success || result.Content is null)
         {
-            return new(result.Outcome == PluginMcpToolCallOutcome.Unavailable ? RoleSourceOutcome.NoRoles : RoleSourceOutcome.Unavailable);
+            // Depot's own "[NotFound]" answer is a missing role, not an outage: no retry, refuse at once.
+            var missing = result.Outcome == PluginMcpToolCallOutcome.Unavailable ||
+                result.Error?.StartsWith("[NotFound]", StringComparison.Ordinal) == true;
+            return new(missing ? RoleSourceOutcome.NoRoles : RoleSourceOutcome.Unavailable);
         }
         try
         {

@@ -50,9 +50,9 @@ public sealed class AssistantSessionHost : IAssistantSessionHost, ISingletonServ
     internal Task StandbyPublication { get; private set; } = Task.CompletedTask;
     internal Task LeadershipTransition { get; private set; } = Task.CompletedTask;
     private double _contextCompactionPercent = AssistantSettings.DefaultCompactionPercent;
-    private int _compactionsBeforeRestart = AssistantSettings.DefaultCompactionsBeforeRestart;
 
-    private async Task<string?> _BrainAndRoleAsync(AssistantProfileSlot slot, CancellationToken cancellationToken)
+    private async Task<string?> _BrainAndRoleAsync(
+        AssistantProfileSlot slot, IReadOnlySet<string> enabledMcpServerNames, CancellationToken cancellationToken)
     {
         var brain = SessionStartDefaults.ResolveBrainInstruction(null, slot.Profile, _memorySources?.Sources.ToMemorySources());
         if (string.IsNullOrWhiteSpace(slot.AssistantRole) || string.Equals(slot.AssistantRole.Trim(), "none", StringComparison.OrdinalIgnoreCase) || slot.Profile is not { } profile)
@@ -66,6 +66,7 @@ public sealed class AssistantSessionHost : IAssistantSessionHost, ISingletonServ
                 var request = await _startComposer().ComposeRoleAsync(new SessionLaunchRequest("", profile, null, null, null, null, null, null, null, false)
                 {
                     Role = slot.AssistantRole,
+                    EnabledMcpServerNames = enabledMcpServerNames,
                     IsRestoring = true,
                 }, cancellationToken).ConfigureAwait(true);
                 if (request.RoleInstruction is not null)
@@ -436,9 +437,7 @@ public sealed class AssistantSessionHost : IAssistantSessionHost, ISingletonServ
         }
     }
 
-    // Sends one utterance or typed line to the assistant, starting it first if this is the first time. The single
-    // entry point for both input paths, so speaking and typing reach the same conversation by the same route —
-    // which is what makes the assistant fully usable with no microphone at all.
+    // Voice and channels send their own message, independent of any typed draft.
     public Task SendAsync(string text, CancellationToken cancellationToken = default) =>
         SendAsync(text, [], cancellationToken);
 
@@ -457,18 +456,22 @@ public sealed class AssistantSessionHost : IAssistantSessionHost, ISingletonServ
                 ?? ReadOnlyTurnReceipt.Refused(ReadOnlyTurnAdmission.Unavailable);
         });
 
-    public async Task SendAsync(string text, IReadOnlyList<byte[]> pngImages, CancellationToken cancellationToken = default)
+    public Task SendAsync(string text, IReadOnlyList<byte[]> pngImages, CancellationToken cancellationToken = default) =>
+        _SubmitAsync(new Draft(text.Trim(), pngImages, null), ownsDraft: false, returnQueuedDraft: null, cancellationToken);
+
+    public Task<PromptSubmission> SubmitAsync(Draft draft, Action returnQueuedDraft, CancellationToken cancellationToken = default) =>
+        _SubmitAsync(draft, ownsDraft: true, returnQueuedDraft, cancellationToken);
+
+    private async Task<PromptSubmission> _SubmitAsync(Draft draft, bool ownsDraft, Action? returnQueuedDraft, CancellationToken cancellationToken)
     {
         if (_swarmRelay is not null && await _swarmRelay.IsEnabledAsync(cancellationToken))
         {
-            await _swarmRelay.SendAsync(text, pngImages, cancellationToken);
-            return;
+            await _swarmRelay.SendAsync(draft.Text, draft.Images, cancellationToken);
+            return PromptSubmission.Sent;
         }
-        // An image with no words is a message too (AC-630) — a pasted or captured attachment waiting on the
-        // composer is reason enough to send, and refusing here left it hanging with no way out.
-        if (string.IsNullOrWhiteSpace(text) && pngImages.Count == 0 && Session is not { HasPendingAttachments: true })
+        if (string.IsNullOrWhiteSpace(draft.Text) && draft.Images.Count == 0)
         {
-            return;
+            return PromptSubmission.Failed;
         }
 
         // Reported before the start, not after: bringing the instance up the first time takes long enough that the
@@ -477,25 +480,10 @@ public sealed class AssistantSessionHost : IAssistantSessionHost, ISingletonServ
 
         if (await EnsureStartedAsync(cancellationToken).ConfigureAwait(true) is not { } session)
         {
-            return;
+            return PromptSubmission.Failed;
         }
 
-        // One notice, not one per attachment: AddPastedImage answers a provider that cannot see images with a
-        // transcript row of its own (AC-1049), which a channel relays straight back to whoever sent the image.
-        foreach (var image in session.CanPasteImages ? pngImages : pngImages.Take(1))
-        {
-            session.AddPastedImage(image);
-        }
-
-        if (string.IsNullOrWhiteSpace(text))
-        {
-            // Attachment only: InjectAndSubmit returns on empty text, so the composer's own send path takes it —
-            // which is the one that picks the pending attachments up.
-            session.SubmitComposer();
-            return;
-        }
-
-        session.InjectAndSubmit(text.Trim());
+        return await session.SubmitAsync(draft, ownsDraft, returnQueuedDraft).ConfigureAwait(true);
     }
 
     // Re-reads the settings and stands the assistant down if the feature was switched off — including mid-sentence,
@@ -504,7 +492,6 @@ public sealed class AssistantSessionHost : IAssistantSessionHost, ISingletonServ
     {
         var settings = await _settings.LoadAsync(cancellationToken).ConfigureAwait(true);
         _contextCompactionPercent = _ContextCompactionPercent(settings);
-        _compactionsBeforeRestart = AssistantSettings.NormalizeCompactionsBeforeRestart(settings.CompactionsBeforeRestart);
 
         // AC-1013: Re-applies everything the start path applies from these settings, so a save reaches the running
         // assistant. Reuses the start path's own call rather than hand-picking fields — hand-picking is what
@@ -577,7 +564,6 @@ public sealed class AssistantSessionHost : IAssistantSessionHost, ISingletonServ
     {
         var settings = await _settings.LoadAsync(cancellationToken).ConfigureAwait(true);
         _contextCompactionPercent = _ContextCompactionPercent(settings);
-        _compactionsBeforeRestart = AssistantSettings.NormalizeCompactionsBeforeRestart(settings.CompactionsBeforeRestart);
         if (!settings.IsEnabled)
         {
             // Criterion 1: with the feature off the hotkey does nothing — and says why, rather than being a key
@@ -646,6 +632,7 @@ public sealed class AssistantSessionHost : IAssistantSessionHost, ISingletonServ
             permissionMode: SessionPermissionModes.Default,
             forgetConversation: startFresh).ConfigureAwait(true);
 
+        var (mcpSelection, enabledMcpServerNames) = await _McpSelectionAsync(profile, slot.AssistantRole, cancellationToken).ConfigureAwait(true);
         // AC-1013: the session's own defaults are only the floor — the profile's own permission mode/model/effort ride
         // the launch options below (the driver prefers those). See _LaunchOptions for what bypassPermissions means here.
         await session.StartAsync(new AssistantLaunch(
@@ -653,7 +640,7 @@ public sealed class AssistantSessionHost : IAssistantSessionHost, ISingletonServ
             workingDirectory,
             resume,
             // The one place in the codebase that names the broad read server (AC-544). See _McpSelectionAsync.
-            await _McpSelectionAsync(profile, cancellationToken).ConfigureAwait(true),
+            mcpSelection,
             _LaunchOptions(
                 profile,
                 slot.ReplacesStandingInstruction,
@@ -668,7 +655,7 @@ public sealed class AssistantSessionHost : IAssistantSessionHost, ISingletonServ
                 consentCardAsks: !settings.ConsentBypassAll,
                 orgRules: await _memory.ReadOrgRulesAsync(cancellationToken).ConfigureAwait(true),
                 // AC-1994: the slot's brain, resolved the way every other start resolves one; the assistant has no project.
-                brainInstruction: await _BrainAndRoleAsync(slot, cancellationToken).ConfigureAwait(true)),
+                brainInstruction: await _BrainAndRoleAsync(slot, enabledMcpServerNames, cancellationToken).ConfigureAwait(true)),
             settings.ReadingLevel)).ConfigureAwait(true);
 
         // Dropped, never assigned to `Session`: that change rebuilt the Simple stand's chat view, whose attach started the assistant again — a loop per layout pass when the start cannot succeed.
@@ -710,11 +697,7 @@ public sealed class AssistantSessionHost : IAssistantSessionHost, ISingletonServ
         _RunExclusive(() =>
         {
             _askedTheProviderToCompact = _askedForTheNote = false;
-            // AC-2418: a resume carries the conversation and its compactions on; every other start begins a new one.
-            if (resume.Mode != SessionResumeMode.BySessionId)
-            {
-                _compactions = 0;
-            }
+            _compactionFailed = false;
         });
         Session = session;
         if (standby is not null)
@@ -747,8 +730,6 @@ public sealed class AssistantSessionHost : IAssistantSessionHost, ISingletonServ
         }
     }
 
-    // AC-1379: the session says which change it is — busy, waiting on the operator, or the fill moved. Its flag is what
-    // the old property-name filter carried beyond "reconsider": whether this change brings a newly read fill.
     private void _OnSessionStateChanged(object? sender, bool fillWasJustRead)
     {
         if (sender is not IAssistantSession session)
@@ -756,25 +737,21 @@ public sealed class AssistantSessionHost : IAssistantSessionHost, ISingletonServ
             return;
         }
 
-        // The session refreshes the provider's limits after it has published IsBusy false, so the busy transition
-        // arrives with the previous turn's figure still standing. Why that matters: _ShouldRelieveTheFullContext.
         var reading = SessionReading.Of(session);
+        var canCompact = session.SupportsContextCompaction;
         if (!reading.IsBusy && _takeover is not null)
         {
             StandbyPublication = _takeover.PublishAsync();
         }
-        // Before the relief, so a compaction that did not help is on record ahead of its restart.
         _CompleteCompactionMeasurement(session, sessionEnds: false);
 
         var relieve = _RunExclusive(() =>
         {
             _SyncActivityWithSession(reading);
-            return _ShouldRelieveTheFullContext(session, reading, fillWasJustRead);
+            return _ShouldRelieveTheFullContext(session, reading, canCompact);
         });
 
-        // Not awaited: this runs off a state change with nowhere to put a failure, and both branches report their
-        // own — _StartOrReplaceAsync leaves the chip unavailable with the reason on it, and a compaction that could
-        // not be asked for falls through to that restart rather than being lost.
+        // The state change cannot await the note and compaction turns.
         if (relieve)
         {
             _ = _RelieveTheFullContextAsync(session);
@@ -879,33 +856,25 @@ public sealed class AssistantSessionHost : IAssistantSessionHost, ISingletonServ
 
     // Relieves a context that is nearly full (AC-596) — but only while nothing is running and nothing is waiting on
     // the operator: that permission row belongs to a session that would no longer exist to receive the answer.
-    // AC-664: a provider that can summarise its own conversation is asked to, and the restart is what is left.
-    private bool _ShouldRelieveTheFullContext(IAssistantSession session, SessionReading reading, bool fillWasJustRead)
+    private bool _ShouldRelieveTheFullContext(IAssistantSession session, SessionReading reading, bool canCompact)
     {
         if (!ReferenceEquals(session, Session))
         {
             return false;
         }
 
-        // Once a compaction has been asked for, only a fresh reading may decide anything: its turn ends with the
-        // pre-compaction fill still standing, and judged there the hand-over would throw away the very conversation
-        // the compaction had just saved.
-        if (_askedTheProviderToCompact)
-        {
-            // AC-2418: the compaction turn's own reading can arrive while still busy, so it stays good until idle.
-            _compactionWasRead |= fillWasJustRead && reading.Turns > _turnsBeforeCompaction;
-            if (!fillWasJustRead && !_compactionWasRead)
-            {
-                return false;
-            }
-        }
-
-        // A fill that came back under the line re-arms the ask: this is the only place that can tell a compaction
-        // that worked from one that did not, and the next crossing is a new episode rather than a repeat of this one.
+        // A fill below the line re-arms the ask for the next crossing.
         if (reading.ContextUsedPercent < _contextCompactionPercent)
         {
             _askedTheProviderToCompact = false;
+            _compactionFailed = false;
             _askedForTheNote = false;
+            return false;
+        }
+
+        if ((_askedTheProviderToCompact && !_compactionFailed)
+            || ((!canCompact || _compactionFailed) && reading.ContextUsedPercent is not >= FullContextPercent))
+        {
             return false;
         }
 
@@ -1005,15 +974,11 @@ public sealed class AssistantSessionHost : IAssistantSessionHost, ISingletonServ
         }
     }
 
-    // Whether the provider has already been asked to compact this fill. Without it, every property change above the
-    // line would send another `/compact` at a provider that answered the first one with "nothing to compact" — and
-    // the ask is what makes the fill move, so the condition that triggered it is still true when the reply lands.
-    private bool _askedTheProviderToCompact;
+    private const double FullContextPercent = 100;
 
-    // AC-2418: this conversation's compactions, and what tells whether the last one's turn has been read.
-    private int _compactions;
-    private int? _turnsBeforeCompaction;
-    private bool _compactionWasRead;
+    // Keep one compaction request per crossing, including when its result stays above the line.
+    private bool _askedTheProviderToCompact;
+    private bool _compactionFailed;
 
     private async Task _RelieveTheFullContextAsync(IAssistantSession session)
     {
@@ -1044,20 +1009,17 @@ public sealed class AssistantSessionHost : IAssistantSessionHost, ISingletonServ
         var canCompact = session.SupportsContextCompaction;
         var before = session.UsageTotals;
         // AC-1382: checked and set in one section. No reason to start over means: compact.
-        var (startOverBecause, compactions) = _RunExclusive(() =>
+        var startOverBecause = _RunExclusive(() =>
         {
             var because = !canCompact ? AssistantContextEvent.NoCompactionSupport
-                : _askedTheProviderToCompact ? AssistantContextEvent.CompactionIneffective
-                : _compactionsBeforeRestart > 0 && _compactions >= _compactionsBeforeRestart ? AssistantContextEvent.CompactionLimit
+                : _compactionFailed ? AssistantContextEvent.CompactFailed
                 : null;
             if (because is null)
             {
                 _askedTheProviderToCompact = true;
-                _turnsBeforeCompaction = before?.Turns;
-                _compactionWasRead = false;
             }
 
-            return (because, _compactions);
+            return because;
         });
 
         var atTrigger = new AssistantContextEvent(
@@ -1078,31 +1040,40 @@ public sealed class AssistantSessionHost : IAssistantSessionHost, ISingletonServ
                     // here — the provider reports it as a system line the transcript does not render — so the
                     // assistant's memory of the early part would quietly thin out with nothing to say that it had.
                     session.AddDivider(atTrigger.Describe());
-                    _RunExclusive(() =>
-                    {
-                        _compactions += ReferenceEquals(session, Session) ? 1 : 0;
-                        _compaction = new CompactionMeasurement(session, atTrigger, before);
-                    });
+                    _RunExclusive(() => _compaction = new CompactionMeasurement(session, atTrigger, before));
                     return;
                 }
             }
             catch (Exception exception)
             {
-                // Nobody awaits this: a compaction that threw falls through to the restart below rather than being lost.
                 _logger.LogWarning(exception, "Asking the provider to compact the assistant's context failed.");
             }
+            _RunExclusive(() =>
+            {
+                if (ReferenceEquals(session, Session) && _askedTheProviderToCompact)
+                {
+                    _compactionFailed = true;
+                }
+            });
+        }
+
+        var after = SessionReading.Of(session);
+        if (after.ContextUsedPercent is not >= FullContextPercent || !_RunExclusive(() => _MayResetNow(session, after)))
+        {
+            return;
         }
 
         var restart = atTrigger with
         {
             Kind = AssistantContextEvent.Restart,
             Reason = startOverBecause ?? AssistantContextEvent.CompactFailed,
+            FillPercent = after.ContextUsedPercent,
         };
         _logger.LogInformation(
             "The assistant's context is {Fill:0}% full; restarting it on a fresh conversation ({Reason}).",
             session.ContextUsedPercent, restart.Reason);
         await _StartOrReplaceAsync(
-            replaceALiveInstance: true, startFresh: true, CancellationToken.None, startFreshBecause: restart.Describe(compactions)).ConfigureAwait(true);
+            replaceALiveInstance: true, startFresh: true, CancellationToken.None, startFreshBecause: restart.Describe()).ConfigureAwait(true);
 
         // After the restart, so the log cannot delay it; a held line replaces nothing and writes nothing.
         if (_contextEvents is not null && !ReferenceEquals(session, Session))
@@ -1280,14 +1251,12 @@ public sealed class AssistantSessionHost : IAssistantSessionHost, ISingletonServ
     }
 
     // The assistant uses the ordinary default set plus its own tools.
-    private async Task<IReadOnlySet<string>> _McpSelectionAsync(
-        Cockpit.Core.Profiles.SessionProfile profile, CancellationToken cancellationToken)
+    private async Task<(IReadOnlySet<string> Selection, IReadOnlySet<string> Enabled)> _McpSelectionAsync(
+        Cockpit.Core.Profiles.SessionProfile profile, string? role, CancellationToken cancellationToken)
     {
-        // The catalog is only needed for the no-saved-selection case, and a catalog that cannot be read is not a
-        // reason to fail the launch — but it is a reason to say so, because the assistant then comes up with fewer
-        // tools than the operator configured and nothing else would report that.
+        // A saved name can outlive its server. The role may refer to a tool only when the catalog still enables it.
         IReadOnlyList<McpServerConfig> catalog = [];
-        if (profile.EnabledMcpServerNames is null)
+        if (profile.EnabledMcpServerNames is null || !string.IsNullOrWhiteSpace(role) && !string.Equals(role.Trim(), "none", StringComparison.OrdinalIgnoreCase))
         {
             try
             {
@@ -1295,11 +1264,14 @@ public sealed class AssistantSessionHost : IAssistantSessionHost, ISingletonServ
             }
             catch (Exception exception)
             {
-                _logger.LogWarning(exception, "The MCP catalog could not be read for the assistant's launch; it starts with its own read tools only.");
+                _logger.LogWarning(exception, "The MCP catalog could not be read for the assistant's launch; using the saved selection or the assistant's own tools.");
             }
         }
 
-        return McpSelection(profile, catalog);
+        var selection = McpSelection(profile, profile.EnabledMcpServerNames is null ? catalog : []);
+        var enabled = catalog.Where(server => server.Enabled && selection.Contains(server.Name))
+            .Select(server => server.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return (selection, enabled);
     }
 
     // The selection itself, as a pure function of the profile and the catalog — so the rule that matters can be
@@ -1418,11 +1390,10 @@ public sealed class AssistantSessionHost : IAssistantSessionHost, ISingletonServ
     // AC-1382: what a section decides on, read off the session before it is entered. The headless session's getters
     // take its own lock, which it holds while it raises rows into this host; read under `_gate`, that deadlocks.
     private readonly record struct SessionReading(
-        bool IsBusy, bool IsWaitingOnOperator, double? ContextUsedPercent, bool CanTakeAPrompt, int? Turns)
+        bool IsBusy, bool IsWaitingOnOperator, double? ContextUsedPercent, bool CanTakeAPrompt)
     {
         public static SessionReading Of(IAssistantSession session) =>
-            new(session.IsBusy, session.IsWaitingOnOperator, session.ContextUsedPercent, session.CanTakeAPrompt,
-                session.UsageTotals?.Turns);
+            new(session.IsBusy, session.IsWaitingOnOperator, session.ContextUsedPercent, session.CanTakeAPrompt);
     }
 
     // AC-1382: the F1 pattern (`SessionLauncher.RunExclusiveAsync`), private since nothing outside decides here. The

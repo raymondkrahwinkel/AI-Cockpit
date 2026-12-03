@@ -183,35 +183,38 @@
                 <StackPanel Spacing="4">
                     <Grid ColumnDefinitions="*,Auto">
                         <StackPanel Grid.Column="0" Spacing="2">
-                            <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto,Auto" VerticalAlignment="Center">
+                            <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto,Auto,Auto" VerticalAlignment="Center">
                                 <Ellipse Width="8" Height="8" Margin="0,0,6,0"
                                          Fill="{Binding SessionStatusBrushKey, Converter={x:Static conv:StatusBrushConverter.Instance}}"/>
-                                <TextBlock Grid.Column="1" Text="{Binding Title}" FontWeight="SemiBold"
+                                <materialIcons:MaterialIcon Grid.Column="1" Kind="Crown" Width="12" Height="12" Margin="0,0,4,0"
+                                           Foreground="{DynamicResource CockpitAccentBrush}"
+                                           IsVisible="{Binding IsWorkspaceManager}"/>
+                                <TextBlock Grid.Column="2" Text="{Binding Title}" FontWeight="SemiBold"
                                            TextTrimming="CharacterEllipsis"
                                            IsVisible="{Binding !IsRenaming}"/>
-                                <TextBox Grid.Column="1" Text="{Binding EditTitle}" IsVisible="{Binding IsRenaming}"
+                                <TextBox Grid.Column="2" Text="{Binding EditTitle}" IsVisible="{Binding IsRenaming}"
                                          Classes="Compact" MinWidth="110" FontWeight="SemiBold"
                                          KeyDown="OnRenameBoxKeyDown" LostFocus="OnRenameBoxLostFocus"
                                          AttachedToVisualTree="OnRenameBoxAttached"/>
-                                <materialIcons:MaterialIcon Grid.Column="2" Margin="6,0,0,0" Kind="AlertOutline" Width="13" Height="13"
+                                <materialIcons:MaterialIcon Grid.Column="3" Margin="6,0,0,0" Kind="AlertOutline" Width="13" Height="13"
                                            Foreground="{DynamicResource CockpitStatusWaitingBrush}"
                                            IsVisible="{Binding SessionStatus, Converter={x:Static conv:IsNeedsAttentionConverter.Instance}}"
                                            ToolTip.Tip="Needs attention"/>
                                 <!-- A consent request is waiting on this session (#AC-47): the same
                                      "Ask me first" hand the cockpit.approve step uses, in the accent
                                      colour, so the sidebar shows it even when the pane is off screen. -->
-                                <materialIcons:MaterialIcon Grid.Column="3" Margin="6,0,0,0" Kind="HandBackLeftOutline" Width="13" Height="13"
+                                <materialIcons:MaterialIcon Grid.Column="4" Margin="6,0,0,0" Kind="HandBackLeftOutline" Width="13" Height="13"
                                            Foreground="{DynamicResource CockpitAccentBrush}"
                                            IsVisible="{Binding PendingConsent, Converter={x:Static ObjectConverters.IsNotNull}}"
                                            ToolTip.Tip="Waiting for your consent"/>
                                 <!-- AC-1311: a marker, not a fourth status class — sits next to
                                      whichever class the dot above already shows, for a session
                                      with a backgrounded shell still running under it. -->
-                                <materialIcons:MaterialIcon Grid.Column="4" Margin="6,0,0,0" Kind="ProgressClock" Width="12" Height="12"
+                                <materialIcons:MaterialIcon Grid.Column="5" Margin="6,0,0,0" Kind="ProgressClock" Width="12" Height="12"
                                            Foreground="{DynamicResource CockpitTextFaintBrush}"
                                            IsVisible="{Binding HasOutstandingBackgroundShells}"
                                            ToolTip.Tip="Something of this session is still running in the background"/>
-                                <Border Grid.Column="5" Classes="tag" Margin="6,0,0,0" VerticalAlignment="Center"
+                                <Border Grid.Column="6" Classes="tag" Margin="6,0,0,0" VerticalAlignment="Center"
                                         CornerRadius="{StaticResource CockpitPillRadius}"
                                         IsVisible="{Binding MachineBadge, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
                                     <StackPanel Orientation="Horizontal" Spacing="4">
@@ -938,8 +941,13 @@
                                                     Padding="2,3" CornerRadius="{StaticResource CockpitControlRadius}"
                                                     Background="Transparent" Cursor="Hand"
                                                     PointerPressed="OnSessionWorkspaceNodePressed"
-                                                    ToolTip.Tip="Switch to this workspace tab">
-                                                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="4">
+                                                    ToolTip.Tip="{Binding ManagerToolTip}">
+                                                <Border.ContextMenu>
+                                                    <ContextMenu Opened="OnWorkspaceManagerMenuOpened">
+                                                        <MenuItem Header="Manager"/>
+                                                    </ContextMenu>
+                                                </Border.ContextMenu>
+                                                <Grid ColumnDefinitions="Auto,*,Auto,*" ColumnSpacing="4">
                                                     <Button Grid.Column="0" Classes="Subtle" Padding="2,0"
                                                             Foreground="{DynamicResource CockpitTextFaintBrush}"
                                                             Command="{Binding $parent[UserControl].((vm:CockpitViewModel)DataContext).Workspaces.ToggleSidebarCollapsedCommand}"
@@ -959,6 +967,19 @@
                                                     <TextBlock Grid.Column="2" Text="{Binding CountLabel}" FontSize="11"
                                                                VerticalAlignment="Center" Margin="0,0,4,0"
                                                                Foreground="{DynamicResource CockpitTextFaintBrush}"/>
+                                                    <Grid Grid.Column="3" ColumnDefinitions="Auto,*" ColumnSpacing="3" HorizontalAlignment="Right">
+                                                        <materialIcons:MaterialIcon Kind="Crown" Width="12" Height="12"
+                                                                                    Foreground="{DynamicResource CockpitAccentBrush}"
+                                                                                    IsVisible="{Binding HasManager}"/>
+                                                        <TextBlock Grid.Column="1" Text="{Binding ManagerName}" FontSize="11"
+                                                                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                                                                   Foreground="{DynamicResource CockpitTextSecondaryBrush}"
+                                                                   IsVisible="{Binding HasManager}"/>
+                                                        <TextBlock Grid.Column="1" Text="{Binding ManagerName}" FontSize="11"
+                                                                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                                                                   Foreground="{DynamicResource CockpitTextFaintBrush}"
+                                                                   IsVisible="{Binding !HasManager}"/>
+                                                    </Grid>
                                                 </Grid>
                                             </Border>
 
@@ -1334,9 +1355,10 @@
                                          the shortcut for those who know it, but it is not discoverable on its
                                          own (Raymond). Same menu shape as the session rows' own. -->
                                     <Border.ContextMenu>
-                                        <ContextMenu>
+                                        <ContextMenu Opened="OnWorkspaceManagerMenuOpened">
                                             <MenuItem Header="Keep open" Click="OnKeepWorkspaceOpenRequested" IsVisible="{Binding CanKeepOpen}"/>
                                             <MenuItem Header="Rename…" Click="OnRenameWorkspaceRequested" IsVisible="{Binding CanRename}"/>
+                                            <MenuItem Header="Manager"/>
                                             <MenuItem Header="Pop out" Click="OnPopOutWorkspaceRequested" IsVisible="{Binding CanPopOut}"/>
                                             <MenuItem Header="Copy path" Click="OnCopyWorkspacePathRequested" IsVisible="{Binding CanCopyPath}"/>
                                             <Separator IsVisible="{Binding HasCloseItems}"/>

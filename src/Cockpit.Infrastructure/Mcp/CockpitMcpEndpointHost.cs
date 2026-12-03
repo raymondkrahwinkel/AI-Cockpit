@@ -284,7 +284,7 @@ internal sealed class CockpitMcpEndpointHost
                 }
 
                 await _AuditNodeCallAsync(nodeOnly, context.Params.Name, result).ConfigureAwait(false);
-                return McpInboxPiggyback.Attach(result, _services.GetService<IAgentTurnInboxDelivery>(), _logger);
+                return await McpInboxPiggyback.AttachAsync(result, _services.GetService<IAgentTurnInboxDelivery>(), _logger);
             }));
 
             var nodeSettings = _nodeSettings ??= await _nodeEndpointSettings.LoadAsync(cancellationToken).ConfigureAwait(false);

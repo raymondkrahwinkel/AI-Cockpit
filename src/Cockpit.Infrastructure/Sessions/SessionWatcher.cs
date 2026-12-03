@@ -4,7 +4,7 @@ using Cockpit.Core.Abstractions;
 using Cockpit.Core.Abstractions.Agents;
 using Cockpit.Core.Abstractions.Assistant;
 using Cockpit.Core.Abstractions.Sessions;
-using Cockpit.Core.Assistant;
+using Cockpit.Infrastructure.Agents;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -28,7 +28,8 @@ public sealed record WatchedPane(
     // same fact `list_sessions` carries as `hasOutstandingWork`. Without it, "it stopped working" reads as
     // finished for a pane that is really just quiet while a backgrounded shell runs under it.
     bool HasOutstandingWork = false,
-    string Statusline = "");
+    string Statusline = "",
+    string? WorkspaceId = null);
 
 // The six things a watch can be armed for, spelled the way the assistant passes them.
 public static class SessionWatchEvents
@@ -106,6 +107,8 @@ public sealed class SessionWatcher : ISessionWatcher, ISingletonService, IDispos
         public Regex? Pattern { get; init; }
 
         public string Title { get; set; } = string.Empty;
+
+        public string? WorkspaceId { get; set; }
 
         public int Rows { get; set; }
 
@@ -235,6 +238,7 @@ public sealed class SessionWatcher : ISessionWatcher, ISingletonService, IDispos
             StuckAfter = afterMinutes is { } minutes ? TimeSpan.FromMinutes(minutes) : DefaultStuckAfter,
             Pattern = compiled,
             Title = pane.Title,
+            WorkspaceId = pane.WorkspaceId,
             Rows = pane.TranscriptRows,
             LastGrowth = Clock(),
             Status = pane.Status,
@@ -323,7 +327,7 @@ public sealed class SessionWatcher : ISessionWatcher, ISingletonService, IDispos
             _watches.TryRemove(paneId, out _);
             if (watch.Events.Contains(SessionWatchEvents.Gone) && !watch.Reported)
             {
-                _Report(paneId, watch.Title, SessionWatchEvents.Gone,
+                _Report(paneId, watch.WorkspaceId, watch.Title, SessionWatchEvents.Gone,
                     "the pane is no longer there, and it never reported finishing or asking for anything. The watch "
                         + "has been dropped.",
                     []);
@@ -333,6 +337,7 @@ public sealed class SessionWatcher : ISessionWatcher, ISingletonService, IDispos
         }
 
         watch.Title = pane.Title;
+        watch.WorkspaceId = pane.WorkspaceId;
 
         if (watch.Events.Contains(SessionWatchEvents.BusyToIdle)
             && watch.Status is SessionStatus.Busy or SessionStatus.WorkingBackground
@@ -344,7 +349,7 @@ public sealed class SessionWatcher : ISessionWatcher, ISingletonService, IDispos
             var outstanding = pane.HasOutstandingWork
                 ? " Something of its own is still running under it — this is not finished."
                 : string.Empty;
-            _Report(paneId, pane.Title, SessionWatchEvents.BusyToIdle,
+            _Report(paneId, pane.WorkspaceId, pane.Title, SessionWatchEvents.BusyToIdle,
                 $"it stopped working.{outstanding} The lines below say whether that is finished or a question "
                     + "waiting for an answer — read them before you report either.",
                 pane.LastRows);
@@ -353,7 +358,7 @@ public sealed class SessionWatcher : ISessionWatcher, ISingletonService, IDispos
         if (watch.Events.Contains(SessionWatchEvents.NeedsAttention) && pane.NeedsAttention && !watch.NeedsAttention)
         {
             watch.Reported = true;
-            _Report(paneId, pane.Title, SessionWatchEvents.NeedsAttention,
+            _Report(paneId, pane.WorkspaceId, pane.Title, SessionWatchEvents.NeedsAttention,
                 "it is stopped on something nobody has answered. It cannot call any tool while it waits, so it "
                     + "cannot tell you this itself.",
                 pane.LastRows);
@@ -376,7 +381,7 @@ public sealed class SessionWatcher : ISessionWatcher, ISingletonService, IDispos
             && Clock() - watch.LastGrowth >= watch.StuckAfter)
         {
             watch.ReportedStuck = true;
-            _Report(paneId, pane.Title, SessionWatchEvents.Stuck,
+            _Report(paneId, pane.WorkspaceId, pane.Title, SessionWatchEvents.Stuck,
                 $"it has written nothing for {watch.StuckAfter.TotalMinutes:0} minutes. Counted in transcript rows, "
                     + "so this holds even if its status says otherwise.",
                 pane.LastRows);
@@ -425,7 +430,7 @@ public sealed class SessionWatcher : ISessionWatcher, ISingletonService, IDispos
         }
 
         var statusline = string.IsNullOrWhiteSpace(pane.Statusline) ? "none" : _Short(pane.Statusline);
-        _Report(paneId, pane.Title, SessionWatchEvents.Waiting,
+        _Report(paneId, pane.WorkspaceId, pane.Title, SessionWatchEvents.Waiting,
             $"it has been idle for {idle.TotalMinutes:0} minutes without closing its turn as done. Statusline: "
                 + $"{statusline}. Check whether what it waits on is still running.",
             pane.LastRows);
@@ -463,7 +468,7 @@ public sealed class SessionWatcher : ISessionWatcher, ISingletonService, IDispos
                 continue;
             }
 
-            _Report(paneId, pane.Title, SessionWatchEvents.Pattern, "a line matched what you asked to hear about.", [row]);
+            _Report(paneId, pane.WorkspaceId, pane.Title, SessionWatchEvents.Pattern, "a line matched what you asked to hear about.", [row]);
             if (++matches >= MaxMatchesPerTick)
             {
                 return;
@@ -471,7 +476,7 @@ public sealed class SessionWatcher : ISessionWatcher, ISingletonService, IDispos
         }
     }
 
-    private void _Report(string paneId, string title, string @event, string what, IReadOnlyList<string> rows)
+    private void _Report(string paneId, string? workspaceId, string title, string @event, string what, IReadOnlyList<string> rows)
     {
         _logger.LogInformation("Watched session {Title} ({PaneId}): {Event}.", title, paneId, @event);
 
@@ -479,12 +484,11 @@ public sealed class SessionWatcher : ISessionWatcher, ISingletonService, IDispos
             ? string.Empty
             : "\n" + string.Join("\n", rows.Select(row => "> " + _Short(row)));
 
-        _inbox.Deliver(
+        AgentMessageInbox.DeliverHostReport(_inbox,
             SenderPaneId,
-            AssistantIdentity.PaneId,
             "session",
             $"Watched session '{title}' ({paneId}) — {@event}: {what}{lines}\nNothing has been started about it.",
-            subjectPaneId: paneId);
+            workspaceId, paneId);
     }
 
     private static string _Short(string row)
@@ -519,6 +523,8 @@ public sealed class SessionWatcher : ISessionWatcher, ISingletonService, IDispos
             return null;
         }
 
+        var workspaceId = handle.PlacedWorkspaceId;
+        var title = handle.Title;
         // AC-1374's snapshot, not the two properties read apart: this tick now runs on a threadpool thread, and
         // a consent answered between two separate reads must not be seen as half of one state and half of another.
         // Run alongside the other two independent reads rather than one after another.
@@ -537,14 +543,15 @@ public sealed class SessionWatcher : ISessionWatcher, ISingletonService, IDispos
 
         if (!handle.HasReadableTranscript)
         {
-            return new WatchedPane(handle.Title, wakeState.SessionStatus, needsAttention, false, 0, [], [], outstandingWorkTask.Result, handle.Statusline);
+            return new WatchedPane(title, wakeState.SessionStatus, needsAttention, false, 0, [], [], outstandingWorkTask.Result, handle.Statusline,
+                workspaceId);
         }
 
         var slice = await handle.ReadTranscriptAsync(MaxNewRows).ConfigureAwait(false);
-        var rows = slice.Entries.Select(entry => entry.Text).ToList();
+        var rows = handle.PlacedWorkspaceId == workspaceId ? slice.Entries.Select(entry => entry.Text).ToList() : [];
 
         return new WatchedPane(
-            handle.Title,
+            title,
             wakeState.SessionStatus,
             needsAttention,
             true,
@@ -555,7 +562,8 @@ public sealed class SessionWatcher : ISessionWatcher, ISingletonService, IDispos
             [.. rows.Skip(Math.Max(0, rows.Count - Math.Max(0, slice.TotalEntries - since)))],
             [.. rows.TakeLast(TailRows)],
             outstandingWorkTask.Result,
-            handle.Statusline);
+            handle.Statusline,
+            workspaceId);
     };
 
     public void Dispose()

@@ -109,6 +109,13 @@ public class McpToolProviderConfinementTests
         Assert.False(elevated.AlwaysMounted);
         Assert.Contains("cockpit-elevated", effectiveSelection!);
         Assert.Contains("outside the session boundary", startRunReply);
+        var allowed = Path.GetFullPath(Path.Combine(worktreeRoot, "..", "allowed"));
+        confinedSession.ActiveProfile.Returns(new Cockpit.Core.Profiles.SessionProfile("off", new Cockpit.Core.Profiles.PluginProviderConfig("local", "{}")) { GuardrailMode = Cockpit.Core.Profiles.GuardrailMode.Off, GuardrailAllowedPaths = [allowed] });
+        confinedSession.WorktreeBranch.Returns((string?)null);
+        Assert.True(SessionStatusTools.TryResolveRunWorkingDirectory(sessions, "pane-1", allowed, out _, out _, out _));
+        Assert.True(SessionStatusTools.TryResolveRunWorkingDirectory(sessions, "pane-1", Cockpit.Core.Sessions.SessionScratch.PathFor("pane-1"), out _, out _, out _));
+        var unisolatedReply = await statusTools.StartRunAsync(outside, "dotnet", session: "pane-1", kind: "light");
+        Assert.Contains("outside the session boundary", unisolatedReply);
         _ = runner.DidNotReceive().RunAsync(
             Arg.Any<string>(),
             Arg.Any<string>(),

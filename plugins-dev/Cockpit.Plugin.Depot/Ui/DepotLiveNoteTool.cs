@@ -15,6 +15,7 @@ internal sealed class DepotLiveNoteTool(ICockpitUiHost host, DepotNotesModel not
 
     private ICompanionToolContext? _context;
     private int _seen;
+    private int _updatePending;
 
     public CompanionToolRegistration Registration => new(Id, "Live note", context => new DepotLiveNoteView(host, notes, connections, context))
     {
@@ -28,15 +29,39 @@ internal sealed class DepotLiveNoteTool(ICockpitUiHost host, DepotNotesModel not
     // The stored note while it is still live, else the first live one.
     internal static (string ConnectionId, DepotLiveNote Note)? Followed(DepotNotesModel notes, string? stored)
     {
-        var all = notes.Snapshot().SelectMany(page => page.Notes.Select(note => (page.ConnectionId, note))).ToList();
-        return all.Count == 0 ? null : all.FirstOrDefault(item => KeyOf(item.ConnectionId, item.note) == stored) is { note: not null } match ? match : all[0];
+        (string ConnectionId, DepotLiveNote Note)? first = null;
+        foreach (var page in notes.Snapshot())
+        {
+            foreach (var note in page.Notes)
+            {
+                first ??= (page.ConnectionId, note);
+                if (stored is null || KeyOf(page.ConnectionId, note) == stored)
+                {
+                    return (page.ConnectionId, note);
+                }
+            }
+        }
+
+        return first;
     }
 
     private void _Attach(ICompanionToolContext context)
     {
         _context = context;
-        notes.Changed += _ => Dispatcher.UIThread.Post(_Update);
+        notes.Changed += _ => _QueueUpdate();
         _Update();
+    }
+
+    private void _QueueUpdate()
+    {
+        if (Interlocked.Exchange(ref _updatePending, 1) == 0)
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                Interlocked.Exchange(ref _updatePending, 0);
+                _Update();
+            });
+        }
     }
 
     private void _Update()

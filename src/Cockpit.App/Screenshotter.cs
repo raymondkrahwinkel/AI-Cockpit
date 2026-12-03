@@ -5117,6 +5117,9 @@ internal static partial class Screenshotter
 
         public Task SendAsync(string text, CancellationToken cancellationToken = default) => Task.CompletedTask;
 
+        public Task<PromptSubmission> SubmitAsync(Draft draft, Action returnQueuedDraft, CancellationToken cancellationToken = default) =>
+            Task.FromResult(PromptSubmission.Sent);
+
         // Same reason as ApplySettingsAsync below: a scene is staged and rendered, and speaking is not something a
         // still frame can show either way.
         public void SetSpeakReplies(bool speak) { }

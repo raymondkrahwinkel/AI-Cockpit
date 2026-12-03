@@ -16,10 +16,19 @@ namespace Cockpit.Plugin.Bitwarden.UI;
 internal sealed class BitwardenConnectPage : UserControl
 {
     private const string InstallPage = "https://bitwarden.com/help/secrets-manager-cli/";
+    private const string EuServer = "EU";
+    private const string CustomServer = "Custom address";
 
     private readonly IPluginUiChannel _channel;
     private readonly ChannelVaultContext _context;
     private readonly TextBox _token = new() { PasswordChar = '•', PlaceholderText = "0.…", HorizontalAlignment = HorizontalAlignment.Stretch };
+    private readonly ComboBox _server = new()
+    {
+        ItemsSource = new[] { "US", EuServer, CustomServer },
+        SelectedIndex = 0,
+        HorizontalAlignment = HorizontalAlignment.Stretch,
+    };
+    private readonly TextBox _serverAddress = new() { PlaceholderText = "https://bitwarden.example.com", IsVisible = false };
     private readonly Button _test = new() { Content = "Test connection", VerticalAlignment = VerticalAlignment.Top };
     private readonly TextBox _label = new() { PlaceholderText = "Label (optional, defaults to the project name)", HorizontalAlignment = HorizontalAlignment.Stretch };
     private readonly StackPanel _connections = new() { Spacing = 8 };
@@ -28,6 +37,8 @@ internal sealed class BitwardenConnectPage : UserControl
     private readonly ContentControl _cliPanel = new();
     private readonly Func<Control>? _createManagedCli;
     private string? _testedToken;
+    private string? _testedServer;
+    private int _generation;
 
     // createManagedCli builds the host's Install / Update / Remove panel for bws; a scene leaves it out.
     public BitwardenConnectPage(IPluginUiChannel channel, Func<Control>? createManagedCli)
@@ -42,13 +53,13 @@ internal sealed class BitwardenConnectPage : UserControl
         Grid.SetColumn(_test, 1);
         tokenRow.Children.Add(_test);
         _test.Click += async (_, _) => await TestAsync();
-        _token.TextChanged += (_, _) =>
+        _token.TextChanged += (_, _) => _DropStaleResult();
+        _server.SelectionChanged += (_, _) =>
         {
-            if (_token.Text != _testedToken)
-            {
-                _result.Children.Clear();
-            }
+            _serverAddress.IsVisible = _server.SelectedItem is CustomServer;
+            _DropStaleResult(serverChoiceChanged: true);
         };
+        _serverAddress.TextChanged += (_, _) => _DropStaleResult();
         _context.AvailabilityChanged += (_, _) => Dispatcher.UIThread.Post(_ApplyAvailability);
 
         // No ScrollViewer: the host dialog already wraps every settings view in one.
@@ -65,6 +76,9 @@ internal sealed class BitwardenConnectPage : UserControl
                 _connections,
                 _Text("Agents name a secret as bws://<label>/<name>. A bare name works only while it is unique across connections; otherwise it is refused as ambiguous. Creating or updating items is off by default per connection, needs the account's create/update permissions, and never deletes anything. The bws CLI receives a written value (the whole JSON bundle for multi-field items) in its process arguments, visible to local process inspection; Cockpit never returns it to agents.", 11),
                 _Heading("ADD A CONNECTION"),
+                new Label { Content = "Server", Target = _server },
+                _server,
+                _serverAddress,
                 tokenRow,
                 _Text("An access token of a machine account, created in Bitwarden Secrets Manager under Machine accounts › Access tokens. Stored encrypted with your other credentials (Options › Security); agents and the vault MCP can never read it. Needs the Secrets Manager CLI (bws), which Cockpit can install.", 11),
                 _cliPanel,
@@ -76,6 +90,24 @@ internal sealed class BitwardenConnectPage : UserControl
     }
 
     internal TextBox Token => _token;
+
+    private string? _SelectedServer => _server.SelectedItem switch
+    {
+        EuServer => "eu",
+        CustomServer => _serverAddress.Text?.Trim() ?? string.Empty,
+        _ => null,
+    };
+
+    // A result and its Add buttons belong to the token and server that were tested; changing either drops them, and bumps the
+    // generation so an answer still on its way is discarded too.
+    private void _DropStaleResult(bool serverChoiceChanged = false)
+    {
+        if (serverChoiceChanged || _token.Text != _testedToken || _SelectedServer != _testedServer)
+        {
+            _generation++;
+            _result.Children.Clear();
+        }
+    }
 
     private async Task _RefreshAsync()
     {
@@ -167,18 +199,31 @@ internal sealed class BitwardenConnectPage : UserControl
         _token.IsEnabled = open;
         _test.IsEnabled = open;
         _label.IsEnabled = open;
+        _server.IsEnabled = open;
+        _serverAddress.IsEnabled = open;
         _connections.IsEnabled = open;
         _result.IsEnabled = open;
     }
 
     internal async Task TestAsync()
     {
-        _test.IsEnabled = false;
         _result.Children.Clear();
+        var token = _token.Text ?? string.Empty;
+        var server = _SelectedServer;
         _testedToken = _token.Text;
-        var reply = await _CallAsync<TestReply>(BitwardenChannel.Test, new TokenRequest(_token.Text ?? string.Empty));
+        _testedServer = server;
+        var generation = ++_generation;
+        if (_server.SelectedItem is CustomServer
+            && (!Uri.TryCreate(server, UriKind.Absolute, out var address) || address.Scheme != Uri.UriSchemeHttps))
+        {
+            _result.Children.Add(_Notice("Enter a valid HTTPS server address.", isError: true));
+            return;
+        }
+
+        _test.IsEnabled = false;
+        var reply = await _CallAsync<TestReply>(BitwardenChannel.Test, new TokenRequest(token, server));
         _ApplyAvailability();
-        if (reply is null)
+        if (reply is null || generation != _generation)
         {
             return;
         }
@@ -202,7 +247,7 @@ internal sealed class BitwardenConnectPage : UserControl
         {
             var add = new Button { Content = $"Add {project.Name}" };
             add.Classes.Add("Accent");
-            add.Click += async (_, _) => await _AddAsync(project, add);
+            add.Click += async (_, _) => await _AddAsync(project, add, token, server);
             _result.Children.Add(new WrapPanel
             {
                 ItemSpacing = 8,
@@ -212,10 +257,10 @@ internal sealed class BitwardenConnectPage : UserControl
         }
     }
 
-    private async Task _AddAsync(ProjectInfo project, Button add)
+    private async Task _AddAsync(ProjectInfo project, Button add, string token, string? server)
     {
         add.IsEnabled = false;
-        var status = await _CallAsync<StatusReply>(BitwardenChannel.Add, new AddRequest(_token.Text ?? string.Empty, project.Id, _label.Text));
+        var status = await _CallAsync<StatusReply>(BitwardenChannel.Add, new AddRequest(token, project.Id, _label.Text, server));
         if (status is null)
         {
             add.IsEnabled = true;

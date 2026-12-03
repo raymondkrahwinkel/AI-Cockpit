@@ -9,7 +9,7 @@ namespace Cockpit.Infrastructure.Agents;
 // AC-656: gives a pane a turn as soon as mail is waiting in its own inbox, rather than leaving it for that
 // pane's next turn or tool call (AC-394/AC-527), or requiring opt-in like AC-395's urgent notify does.
 // Every live pane is checked every tick, no `watch_session` arming step needed, same shape as CiWatcher/SessionWatcher.
-public sealed class InboxWakeScheduler : ISingletonService, IDisposable
+internal sealed class InboxWakeScheduler : ISingletonService, IDisposable
 {
     // Short enough that "you have mail" beats waiting for a passive next-turn or tool-call pickup, cheap enough to
     // afford at that rate: a tick reads collections the caller already holds and calls the gateway only for a pane
@@ -20,6 +20,7 @@ public sealed class InboxWakeScheduler : ISingletonService, IDisposable
     private readonly IWorkspaceAgentGateway _gateway;
     private readonly ILogger<InboxWakeScheduler> _logger;
     private readonly TimeProvider _time;
+    private readonly WorkspaceAgentChannel? _channel;
 
     // The oldest waiting message id last attempted per pane — without this a slow, fire-and-forget wake send
     // could be re-attempted before the first landed. Concurrent: `Start()`'s immediate look and the timer's own
@@ -29,18 +30,19 @@ public sealed class InboxWakeScheduler : ISingletonService, IDisposable
     private ITimer? _timer;
     private bool _disposed;
 
-    public InboxWakeScheduler(IAgentMessageInbox inbox, IWorkspaceAgentGateway gateway, ILogger<InboxWakeScheduler>? logger = null)
-        : this(inbox, gateway, logger, TimeProvider.System)
+    public InboxWakeScheduler(IAgentMessageInbox inbox, IWorkspaceAgentGateway gateway, ILogger<InboxWakeScheduler>? logger = null, WorkspaceAgentChannel? channel = null)
+        : this(inbox, gateway, logger, TimeProvider.System, channel)
     {
     }
 
     // Test seam: a controllable clock, so a tick is provable without waiting thirty seconds for it.
-    internal InboxWakeScheduler(IAgentMessageInbox inbox, IWorkspaceAgentGateway gateway, ILogger<InboxWakeScheduler>? logger, TimeProvider time)
+    internal InboxWakeScheduler(IAgentMessageInbox inbox, IWorkspaceAgentGateway gateway, ILogger<InboxWakeScheduler>? logger, TimeProvider time, WorkspaceAgentChannel? channel = null)
     {
         _inbox = inbox;
         _gateway = gateway;
         _logger = logger ?? NullLogger<InboxWakeScheduler>.Instance;
         _time = time;
+        _channel = channel;
     }
 
     // Every pane worth checking on this tick. Replaced by the tests, which have no cockpit.
@@ -95,7 +97,9 @@ public sealed class InboxWakeScheduler : ISingletonService, IDisposable
 
     private async Task _LookAsync(string paneId)
     {
-        if (_inbox.PeekOldest(paneId) is not { } message)
+        var message = _channel is null ? _inbox.PeekOldest(paneId)
+            : await _channel.RunAsync(() => _inbox.PeekOldest(paneId, mail => _channel.CanRead(mail, paneId))).ConfigureAwait(true);
+        if (message is null)
         {
             _attempted.TryRemove(paneId, out _);
             return;
@@ -109,7 +113,7 @@ public sealed class InboxWakeScheduler : ISingletonService, IDisposable
         AgentWakeOutcome outcome;
         try
         {
-            outcome = await _gateway.TryWakeForWaitingMailAsync(message.FromPaneId, paneId, message.Kind).ConfigureAwait(true);
+            outcome = await _gateway.TryWakeForWaitingMailAsync(message.FromPaneId, paneId, message.Kind, message.WorkspaceId is null ? null : message).ConfigureAwait(true);
         }
         catch (Exception exception)
         {

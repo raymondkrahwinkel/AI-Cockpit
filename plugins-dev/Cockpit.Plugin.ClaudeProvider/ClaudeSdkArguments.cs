@@ -46,7 +46,8 @@ internal static class ClaudeSdkArguments
         bool strictMcpConfig = false,
         IReadOnlyDictionary<string, string>? environment = null,
         string? pluginSelection = null,
-        string stateDirectory = "")
+        string stateDirectory = "",
+        string? effort = null)
     {
         var effectiveMode = string.IsNullOrWhiteSpace(permissionMode) ? "default" : permissionMode;
 
@@ -113,6 +114,12 @@ internal static class ClaudeSdkArguments
         {
             arguments.Add("--model");
             arguments.Add(model);
+        }
+
+        if (!string.IsNullOrWhiteSpace(effort))
+        {
+            arguments.Add("--effort");
+            arguments.Add(effort);
         }
 
         // A system prompt appended for this one session (AC-180): the host folds an embedded run's hidden brief (the

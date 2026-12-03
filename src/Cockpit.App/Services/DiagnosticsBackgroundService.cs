@@ -58,6 +58,7 @@ public sealed class DiagnosticsBackgroundService : ISingletonService, IDisposabl
 
     private readonly ILogger<DiagnosticsBackgroundService> _logger;
     private readonly Stopwatch _clock = Stopwatch.StartNew();
+    private readonly UiHitchProbe.LatenessSampler _uiLateness = new();
 
     // AC-1114: null unless this process runs from an AppImage whose mount answered at startup. Set once in
     // Start, before the loop that reads it exists.
@@ -197,6 +198,13 @@ public sealed class DiagnosticsBackgroundService : ISingletonService, IDisposabl
         _StartAppImageMountWatch();
 
         _thread = new Thread(_Run) { IsBackground = true, Name = "cockpit-diagnostics" };
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!_stopping)
+            {
+                _uiLateness.Start();
+            }
+        });
         _thread.Start();
     }
 
@@ -217,7 +225,14 @@ public sealed class DiagnosticsBackgroundService : ISingletonService, IDisposabl
         }
     }
 
-    public void Dispose() => _stopping = true;
+    public void Dispose()
+    {
+        _stopping = true;
+        if (_thread is not null)
+        {
+            _uiLateness.Stop();
+        }
+    }
 
     private void _Run()
     {
@@ -383,9 +398,17 @@ public sealed class DiagnosticsBackgroundService : ISingletonService, IDisposabl
                     }
                 }
 
-                if (_snapshotsEnabled && now >= nextSnapshotAt)
+                if (now >= nextSnapshotAt)
                 {
-                    WriteSnapshot(snapshotCpu, renderClockWarned);
+                    if (_snapshotsEnabled)
+                    {
+                        WriteSnapshot(snapshotCpu, renderClockWarned);
+                    }
+                    else
+                    {
+                        _uiLateness.Drain();
+                    }
+
                     nextSnapshotAt = now + SnapshotInterval;
                 }
 #if DEBUG
@@ -579,11 +602,13 @@ public sealed class DiagnosticsBackgroundService : ISingletonService, IDisposabl
         var (openSessions, layoutStand) = _sessionContext?.Invoke() ?? (0, "n/a");
 
         var gcInfo = GC.GetGCMemoryInfo();
+        var lateness = _uiLateness.Drain();
 
         _logger.LogInformation(
             "diag rss={Rss} peak={Peak} virt={Virt} priv={Priv} heap={Heap} managed={Managed} gen={Gen} alloc={Alloc} " +
             "gc={Gen0}/{Gen1}/{Gen2} gcpause={GcPause:0.0}% handles={Handles} threads={Threads} tp={Pending}/{ThreadPoolCount} " +
-            "cpu={Cpu} rclock={RenderClock} uptime={Uptime} wall={Wall} sessions={Sessions} layout={Layout}",
+            "cpu={Cpu} rclock={RenderClock} uptime={Uptime} wall={Wall} sessions={Sessions} layout={Layout} " +
+            "uiLatenessMs={UiP50}/{UiP95}/{UiP99} uiLatenessAbove33ms={UiAbove33} uiLatenessSamples={UiSamples}",
             _Compact(memory.ResidentBytes),
             _Compact(memory.PeakResidentBytes),
             _Compact(memory.VirtualBytes),
@@ -605,8 +630,20 @@ public sealed class DiagnosticsBackgroundService : ISingletonService, IDisposabl
             _UptimeText(_clock.Elapsed),
             _WallText(),
             openSessions,
-            layoutStand);
+            layoutStand,
+            _LatenessText(lateness.P50),
+            _LatenessText(lateness.P95),
+            _LatenessText(lateness.P99),
+            lateness.Above33,
+            lateness.Samples);
     }
+
+    private static string _LatenessText(int? ms) => ms switch
+    {
+        null => "n/a",
+        1000 => ">999",
+        _ => ms.Value.ToString(CultureInfo.InvariantCulture),
+    };
 
     // AC-882: the field that makes a future macOS reproduction decisive instead of inferred — how long the last
     // forced commit took to be processed, or that one is outstanding past the stall threshold.

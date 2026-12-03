@@ -12,7 +12,7 @@ internal static class McpInboxPiggyback
 {
     // Returns `result` with waiting mail attached, or the same object untouched when there's none. Runs after
     // the tool deliberately — reading first would let a `read_inbox` call race this and report an empty inbox.
-    public static CallToolResult Attach(CallToolResult result, IAgentTurnInboxDelivery? delivery, ILogger logger)
+    public static async Task<CallToolResult> AttachAsync(CallToolResult result, IAgentTurnInboxDelivery? delivery, ILogger logger)
     {
         // No verified pane means no inbox to read: the shared app-lifetime key path, or the in-process tool loop.
         // There is nobody to hand mail to, and nothing to guess from instead.
@@ -29,7 +29,7 @@ internal static class McpInboxPiggyback
         AgentInboxTurnNotice? notice = null;
         try
         {
-            notice = delivery.TakeForTurn(paneId);
+            notice = await delivery.TakeForTurnAsync(paneId).ConfigureAwait(false);
             if (notice is null)
             {
                 return result;

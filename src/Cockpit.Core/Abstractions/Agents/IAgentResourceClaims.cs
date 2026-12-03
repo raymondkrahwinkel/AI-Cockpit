@@ -2,7 +2,10 @@ namespace Cockpit.Core.Abstractions.Agents;
 
 // AC-1013: One agent session's standing claim on a piece of work (AC-393). OwnerPaneId is stamped from the
 // transport-verified caller, never the claimer's own declaration.
-public sealed record AgentResourceClaim(string Resource, string OwnerPaneId, DateTimeOffset ClaimedAtUtc);
+public sealed record AgentResourceClaim(string Resource, string OwnerPaneId, DateTimeOffset ClaimedAtUtc)
+{
+    public string? WorkspaceId { get; init; }
+}
 
 // What became of one `IAgentResourceClaims.Claim` call.
 public enum AgentClaimOutcome

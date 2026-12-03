@@ -12,6 +12,9 @@ internal sealed class WorkspaceEntry
 
     public string Type { get; set; } = nameof(WorkspaceType.Sessions);
 
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ManagerPaneId { get; set; }
+
     public DashboardLayoutEntry? Layout { get; set; }
 
     // Absent when this workspace follows Options — which is the default, so most workspaces carry neither.
@@ -40,6 +43,7 @@ internal sealed class WorkspaceEntry
         Id = workspace.Id,
         Name = workspace.Name,
         Type = workspace.Type.Id,
+        ManagerPaneId = workspace.ManagerPaneId,
         // Each type writes only the settings it reads: a setting in the file that nothing acts on is one an
         // operator editing by hand would reasonably expect to do something.
         Layout = workspace.Type == WorkspaceType.Dashboard ? DashboardLayoutEntry.FromDomain(workspace.Layout) : null,
@@ -62,6 +66,7 @@ internal sealed class WorkspaceEntry
         var type = WorkspaceType.FromId(Type);
         return new Workspace(Id, Name, type)
         {
+            ManagerPaneId = ManagerPaneId,
             Layout = Layout?.ToDomain() ?? DashboardLayout.Default,
             // Absent stays absent: null is "follow Options", which is what a workspace written before these
             // existed means, and what every workspace means until someone overrides it.

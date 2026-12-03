@@ -67,7 +67,7 @@ public sealed class SwarmStandbyCopyTests
         Assert.Contains(AssistantStandingInstruction.CurrentStateHeading, instruction);
         laptop.Session.Received(1).AddDivider(Arg.Is<string>(text => text.Contains("up to ")));
         Assert.True(await laptop.Relay.ReceiveAsync(pair.B.Identity.MemberId, accepted, CancellationToken.None));
-        laptop.Session.DidNotReceive().InjectAndSubmit(Arg.Any<string>());
+        await laptop.Session.DidNotReceive().SubmitAsync(Arg.Any<Draft>(), Arg.Any<bool>(), Arg.Any<Action?>());
         Assert.True(await laptop.Relay.ReceiveAsync(pair.B.Identity.MemberId, mail, CancellationToken.None));
         var unread = Assert.Single(laptop.Inbox.Drain(AssistantIdentity.PaneId, 10).Messages);
         Assert.Contains("Review is waiting", unread.Body);

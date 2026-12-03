@@ -1,7 +1,7 @@
 using Cockpit.Core.Abstractions;
 using Cockpit.Core.Abstractions.Agents;
 using Cockpit.Core.Abstractions.Sessions;
-using Cockpit.Core.Assistant;
+using Cockpit.Infrastructure.Agents;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -168,15 +168,16 @@ public sealed class StallNudger : ISingletonService, IDisposable
                 return;
             }
 
-            _logger.LogInformation("Session {Pane} stalled again after its nudge; reported to the assistant.", handle.PaneId);
-            _inbox.Deliver(
+            var workspaceId = handle.PlacedWorkspaceId;
+            var tail = await _TailAsync(handle).ConfigureAwait(false);
+            _logger.LogInformation("Session {Pane} stalled again after its nudge.", handle.PaneId);
+            AgentMessageInbox.DeliverHostReport(_inbox,
                 SenderPaneId,
-                AssistantIdentity.PaneId,
                 "session",
                 $"Watched session '{handle.Title}' ({handle.PaneId}) — stalled: it ended a turn without a closing twice, "
-                    + $"the second time after a nudge to carry on.{await _TailAsync(handle).ConfigureAwait(false)}\n"
+                    + $"the second time after a nudge to carry on.{(handle.PlacedWorkspaceId == workspaceId ? tail : string.Empty)}\n"
                     + "Nothing more has been started about it.",
-                subjectPaneId: handle.PaneId);
+                workspaceId, handle.PaneId);
         }
         catch (Exception exception)
         {

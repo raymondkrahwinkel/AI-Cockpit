@@ -9,6 +9,7 @@ using Cockpit.Core.Sessions.Permissions;
 using Cockpit.Infrastructure.HeavyRuns;
 using System.Text.Json.Nodes;
 using Cockpit.Plugins.Abstractions.Channels;
+using Cockpit.Shared;
 
 namespace Cockpit.Infrastructure.Sessions;
 
@@ -31,7 +32,6 @@ public sealed class SessionHostHandle : IHostedSession, IAssistantSession
     private string _workspaceId;
     private string _statusline = string.Empty;
     private string? _worktreeBranch;
-    private readonly List<ImageAttachment> _pendingImages = [];
     private IReadOnlyList<ImageAttachment> _turnImages = [];
     private string _failureReason = "Not started.";
     private bool _wasWaitingOnOperator;
@@ -521,17 +521,6 @@ public sealed class SessionHostHandle : IHostedSession, IAssistantSession
 
     public bool CanPasteImages => _host.Runtime?.Capabilities is { SupportsVision: true };
 
-    public bool HasPendingAttachments
-    {
-        get
-        {
-            lock (_gate)
-            {
-                return _pendingImages.Count > 0;
-            }
-        }
-    }
-
     public event EventHandler<bool>? StateChanged;
 
     public event Action<TranscriptRowUpsert>? RowUpserted
@@ -661,16 +650,6 @@ public sealed class SessionHostHandle : IHostedSession, IAssistantSession
         }
     }
 
-    public void AddPastedImage(byte[] pngBytes)
-    {
-        lock (_gate)
-        {
-            _pendingImages.Add(ImageAttachment.FromBytes(pngBytes, "image/png"));
-        }
-    }
-
-    public void SubmitComposer() => InjectAndSubmit(string.Empty);
-
     public ReadOnlyTurnReceipt TryStartReadOnlyTurn(string text, CancellationToken cancellationToken = default)
     {
         ReadOnlyTurnReceipt receipt;
@@ -683,16 +662,33 @@ public sealed class SessionHostHandle : IHostedSession, IAssistantSession
         return receipt;
     }
 
-    // Queued behind a turn in flight or a hold, like the desktop's send; otherwise sent now and awaited on disposal.
-    public void InjectAndSubmit(string text)
+    public async Task<PromptSubmission> SubmitAsync(Draft draft, bool ownsDraft, Action? returnQueuedDraft = null)
     {
+        if (string.IsNullOrWhiteSpace(draft.Text) && draft.Images.Count == 0
+            || draft.Images.Count > ImageInputLimits.MaxCount
+            || draft.Images.Sum(image => (long)image.Length) > ImageInputLimits.MaxBytes)
+        {
+            return PromptSubmission.Failed;
+        }
+
+        QueuedPrompt prompt = draft.ToPrompt();
+        prompt.ReturnDraft = ownsDraft ? returnQueuedDraft : null;
+        Task<PromptSubmission> sending;
         lock (_gate)
         {
-            _Submit(new QueuedPrompt(text, [.. _pendingImages]));
-            _pendingImages.Clear();
+            if (_host.TurnsHeldBecause is not null)
+            {
+                _host.Queue.Add(prompt);
+                sending = Task.FromResult(PromptSubmission.Queued);
+            }
+            else
+            {
+                sending = _host.SubmitTrackedAsync(prompt, _host.Runtime?.Capabilities is { SupportsMidTurnInput: true });
+            }
         }
 
         _RaisePendingStateChange();
+        return await sending.ConfigureAwait(false);
     }
 
     public Task<bool> AnswerQuestionAsync(string rowId, string? inputJson, IReadOnlyList<IReadOnlyList<string>> answers)
@@ -916,6 +912,7 @@ public sealed class SessionHostHandle : IHostedSession, IAssistantSession
         {
             _turnImages = [];
         }
+        prompt.ReturnDraft?.Invoke();
     }
 
     // Raised inside the fold or a recorded row, so under the same lock; a row keeps the place it first took.

@@ -12,22 +12,23 @@ namespace Cockpit.Infrastructure.Agents;
 internal sealed class WorkspaceAgentGateway(
     ISessionRegistry sessions,
     ILogger<WorkspaceAgentGateway> logger,
-    IWorkspaceAgentCoordinator? coordinator = null)
+    IWorkspaceAgentCoordinator? coordinator = null,
+    WorkspaceAgentChannel? channel = null)
     : IWorkspaceAgentGateway, ISingletonService
 {
     public Task<WorkspaceAgentSnapshot?> GetWorkspaceSnapshotAsync(string paneId) =>
-        Task.FromResult(_GetWorkspaceSnapshot(paneId));
+        channel is null ? Task.FromResult(_GetWorkspaceSnapshot(paneId)) : channel.RunAsync(() => _GetWorkspaceSnapshot(paneId));
 
-    public Task<AgentWakeOutcome> TryWakeAsync(string callerPaneId, string targetPaneId, string kind) =>
-        _TryWakeAsync(callerPaneId, targetPaneId, kind, checkDesk: true, AgentWakeTrigger.UrgentNotify);
+    public Task<AgentWakeOutcome> TryWakeAsync(string callerPaneId, string targetPaneId, string kind, AgentMessage? message = null) =>
+        _TryWakeAsync(callerPaneId, targetPaneId, kind, checkDesk: true, AgentWakeTrigger.UrgentNotify, message);
 
     // AC-656: the host giving a pane its own already-delivered mail promptly, not a peer asking to interrupt it —
     // so there is no caller desk to re-check here the way TryWakeAsync re-checks its sender's. The boundary already
     // ran once, at the moment that mail was accepted into this pane's inbox.
-    public Task<AgentWakeOutcome> TryWakeForWaitingMailAsync(string fromPaneId, string targetPaneId, string kind) =>
-        _TryWakeAsync(fromPaneId, targetPaneId, kind, checkDesk: false, AgentWakeTrigger.WaitingMail);
+    public Task<AgentWakeOutcome> TryWakeForWaitingMailAsync(string fromPaneId, string targetPaneId, string kind, AgentMessage? message = null) =>
+        _TryWakeAsync(fromPaneId, targetPaneId, kind, checkDesk: false, AgentWakeTrigger.WaitingMail, message);
 
-    private async Task<AgentWakeOutcome> _TryWakeAsync(string fromPaneId, string targetPaneId, string kind, bool checkDesk, AgentWakeTrigger trigger)
+    private async Task<AgentWakeOutcome> _TryWakeAsync(string fromPaneId, string targetPaneId, string kind, bool checkDesk, AgentWakeTrigger trigger, AgentMessage? message)
     {
         // AC-632/AC-656: the assistant sits on no desk of its own but is a real session underneath — the registry's
         // own `Assistant` handle is where every other reach into it goes too.
@@ -44,8 +45,7 @@ internal sealed class WorkspaceAgentGateway(
         // or its sender's session can end in between. Skipped for a host-triggered wake: there is no live sender to
         // re-check, and the assistant's own address never resolves to one anyway (AC-632).
         if (checkDesk
-            && (_GetWorkspaceSnapshot(fromPaneId) is not { } desk
-                || !desk.Panes.Any(pane => string.Equals(pane.PaneId, targetPaneId, StringComparison.Ordinal))))
+            && !await _CanWakeAsync(fromPaneId, targetPaneId).ConfigureAwait(false))
         {
             return AgentWakeOutcome.NotOnDesk;
         }
@@ -103,7 +103,23 @@ internal sealed class WorkspaceAgentGateway(
         // Deliberately not awaited: an SDK pane's send does not complete until its whole turn does, and the caller
         // here is an agent waiting on its own notify call — awaiting would hold that open for another agent's answer.
         // Woken claims only that a turn was started; how it goes is the recipient's own runtime to report.
-        _ = _SendWakeAsync(target, state.TypesIntoATerminal ? notice.RenderLine() : notice.Render());
+        var prompt = state.TypesIntoATerminal ? notice.RenderLine() : notice.Render();
+        if (channel is not null && (checkDesk || message?.WorkspaceId is not null))
+        {
+            return await channel.RunAsync(() =>
+            {
+                if ((checkDesk && channel.SendWorkspace(fromPaneId, targetPaneId) is null)
+                    || (message is not null && !channel.CanRead(message, targetPaneId)))
+                {
+                    return AgentWakeOutcome.NotOnDesk;
+                }
+
+                _ = _SendWakeAsync(target, prompt);
+                return AgentWakeOutcome.Woken;
+            }).ConfigureAwait(false);
+        }
+
+        _ = _SendWakeAsync(target, prompt);
 
         return AgentWakeOutcome.Woken;
     }
@@ -131,6 +147,12 @@ internal sealed class WorkspaceAgentGateway(
         }
     }
 
+    private async Task<bool> _CanWakeAsync(string fromPaneId, string targetPaneId) =>
+        channel is not null
+            ? await channel.RunAsync(() => channel.SendWorkspace(fromPaneId, targetPaneId) is not null).ConfigureAwait(false)
+            : await GetWorkspaceSnapshotAsync(fromPaneId).ConfigureAwait(false) is { } desk
+                && desk.Panes.Any(pane => pane.PaneId == targetPaneId);
+
     private WorkspaceAgentSnapshot? _GetWorkspaceSnapshot(string paneId)
     {
         // A plain terminal pane is stamped with COCKPIT_PANE_ID/COCKPIT_MCP_KEY just like an agent session but has
@@ -157,7 +179,8 @@ internal sealed class WorkspaceAgentGateway(
 
         // AC-632: the assistant, addressed on every desk it manages rather than placed on one, so a session it
         // started can notify it back. Only while one is running — an address with nobody behind it is lost mail.
-        if (sessions.Assistant is { } assistant)
+        var manager = channel?.Manager(workspaceId) ?? AssistantIdentity.PaneId;
+        if ((manager == AssistantIdentity.PaneId || manager == paneId) && sessions.Assistant is { } assistant)
         {
             panes.Add(new WorkspaceAgentPane(
                 assistant.PaneId,
@@ -167,6 +190,6 @@ internal sealed class WorkspaceAgentGateway(
                 assistant.DeliversInboxAtTurnStart));
         }
 
-        return new WorkspaceAgentSnapshot(workspaceId, panes);
+        return new WorkspaceAgentSnapshot(workspaceId, panes) { EffectiveManagerPaneId = manager };
     }
 }

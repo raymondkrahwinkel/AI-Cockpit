@@ -97,6 +97,9 @@ public interface IAssistantSessionHost : INotifyPropertyChanged
     Task SendAsync(string text, IReadOnlyList<byte[]> pngImages, CancellationToken cancellationToken = default) =>
         SendAsync(text, cancellationToken);
 
+    /// <summary>Sends the assistant composer's captured draft and returns its submission outcome.</summary>
+    Task<PromptSubmission> SubmitAsync(Draft draft, Action returnQueuedDraft, CancellationToken cancellationToken = default);
+
     /// <summary>
     /// AC-740: the Assistant Profile's own default working directory, once known — read synchronously so the
     /// @-mention picker can fall back to it before any <see cref="Session"/> exists. Null until the profile has

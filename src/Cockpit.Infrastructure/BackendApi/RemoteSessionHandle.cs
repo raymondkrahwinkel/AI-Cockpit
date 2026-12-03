@@ -407,6 +407,8 @@ public sealed class RemoteSessionHandle : ISessionHandle, ISessionControl, ISess
         }
         catch (Exception exception)
         {
+            // The caller restores the draft from the Failed result.
+            prompt.ReturnDraft = null;
             TurnFailedToStart?.Invoke(prompt, exception);
             return PromptSubmission.Failed;
         }

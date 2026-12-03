@@ -18,9 +18,9 @@ internal static class BitwardenChannel
     public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 }
 
-internal sealed record TokenRequest(string Token);
+internal sealed record TokenRequest(string Token, string? Server = null);
 
-internal sealed record AddRequest(string Token, string ProjectId, string? Label);
+internal sealed record AddRequest(string Token, string ProjectId, string? Label, string? Server = null);
 
 internal sealed record LabelRequest(string Label);
 

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Choose US, EU, or a custom HTTPS address when adding a Bitwarden connection (Bitwarden 0.4.1).
+
+- Sending in the assistant or session chat clears the text and image chips together. A failed send restores the draft once, and injected messages leave the operator's draft in place. The first message from Simple Home carries its images even if the session is still starting.
+
+- Codex sessions no longer pick their own ChatGPT Depot app, which failed with "Connection failed"; Depot now comes only through the Cockpit gateway (Codex provider 0.17.3).
+
+- AC-2455: Choose a manager from the sessions on a local workspace using the tab or sidebar menu. The sidebar shows who manages it, and the assistant takes over when the chosen session closes or moves away.
+
+- Keep the assistant's conversation after context compaction and let it start when its old scratch directory is locked.
+
 - AC-2147: bring the Browser host integration up to date with main, including the agent redirect boundary fix (Browser 0.12.20).
 
 - AC-2158: wait for the development Browser host and its children before replacing or removing it, roll back incomplete subprocess packages, and remove stopped plugins immediately while keeping browser profiles and caches.
@@ -458,6 +468,10 @@ All notable changes to Wispslate Cockpit are recorded here, newest first. The fo
 - The assistant can see the active tool and elapsed state for each SDK session it lists.
 
 ### Fixed
+
+- Bitwarden connections can select US, EU, or a self-hosted server. US connections keep working when the local configuration folder is unavailable, and connection failures show the reason reported by the Bitwarden CLI (Bitwarden plugin 0.4.0).
+
+- AC-2478: The diagnostics log measures UI-thread delays. Session process protection and notification sound settings load off the window's thread, and the Live note badge batches pending refreshes.
 
 - Sessions that start directly in a project folder keep their no-isolation warning visible until an operator closes it.
 - The local gate now uses the available Windows or Unix Python launcher for its guards.

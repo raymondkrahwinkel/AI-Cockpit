@@ -2,9 +2,9 @@ using System.Diagnostics;
 using Cockpit.Core.Abstractions;
 using Cockpit.Core.Abstractions.Agents;
 using Cockpit.Core.Abstractions.Notifications;
-using Cockpit.Core.Assistant;
 using Cockpit.Core.Ci;
 using Cockpit.Core.Notifications;
+using Cockpit.Infrastructure.Agents;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -12,7 +12,7 @@ namespace Cockpit.Infrastructure.Ci;
 
 // A checkout to look at: which session is on it, and where. Two sessions on one directory are one thing to check —
 // the checks belong to the branch, not to whoever is looking at it.
-public sealed record WatchedCheckout(string PaneId, string Title, string Directory);
+public sealed record WatchedCheckout(string PaneId, string Title, string Directory, string? WorkspaceId = null);
 
 // AC-634: asks gh every few minutes whether the branch a session is on has gone red, and says so when it has. No
 // model in the loop — gh answers and `RedChecks` decides — so a tick that finds nothing costs a process and nothing
@@ -235,7 +235,7 @@ public sealed class CiWatcher : ISingletonService, IDisposable
             new AttentionNotification(checkout.Title, "CI is green and the pull request is ready to merge"),
             cancellationToken).ConfigureAwait(false);
 
-        _Deliver(recipients, $"CI is green on '{checkout.Title}' ({checkout.Directory}) and the pull request is mergeable with nothing "
+        _Deliver(recipients, subject => $"CI is green on '{subject.Title}' ({subject.Directory}) and the pull request is mergeable with nothing "
             + "blocking review. It is still unmerged. Nothing has been started about it.");
     }
 
@@ -249,18 +249,24 @@ public sealed class CiWatcher : ISingletonService, IDisposable
             new AttentionNotification(checkout.Title, $"CI failed: {named}"),
             cancellationToken).ConfigureAwait(false);
 
-        _Deliver(recipients, $"CI failed on '{checkout.Title}' ({checkout.Directory}): {named}. "
+        _Deliver(recipients, subject => $"CI failed on '{subject.Title}' ({subject.Directory}): {named}. "
             + $"{string.Join(" ", red.Select(check => check.Link).Where(link => link.Length > 0))} "
             + "Nothing has been started about it.");
     }
 
-    private void _Deliver(IReadOnlyList<WatchedCheckout> recipients, string message)
+    private void _Deliver(IReadOnlyList<WatchedCheckout> recipients, Func<WatchedCheckout, string> message)
     {
-        var body = _Bound(message);
-        _inbox.Deliver(SenderPaneId, AssistantIdentity.PaneId, "ci", body);
-        foreach (var paneId in recipients.Select(checkout => checkout.PaneId).Distinct(StringComparer.Ordinal))
+        foreach (var workspace in recipients.GroupBy(checkout => checkout.WorkspaceId))
         {
-            _inbox.Deliver(SenderPaneId, paneId, "ci", body);
+            var body = _Bound(message(workspace.First()));
+            AgentMessageInbox.DeliverHostReport(_inbox, SenderPaneId, "ci", body, workspace.Key);
+            if (workspace.Key is null || _inbox is AgentMessageInbox store && store.UsesAssistant(workspace.Key))
+            {
+                foreach (var paneId in workspace.Select(checkout => checkout.PaneId).Distinct(StringComparer.Ordinal))
+                {
+                    _inbox.Deliver(SenderPaneId, paneId, "ci", body, workspaceId: workspace.Key);
+                }
+            }
         }
     }
 

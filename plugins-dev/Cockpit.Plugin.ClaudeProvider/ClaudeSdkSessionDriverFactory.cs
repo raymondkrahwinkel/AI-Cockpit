@@ -18,6 +18,7 @@ internal sealed class ClaudeSdkSessionDriverFactory(
         // preferred next, then a bare "claude" is looked up on PATH (and, on Windows, matched against the .cmd npm
         // shim, which Process does not do itself).
         var executablePath = ClaudeExecutableLocator.Resolve(config.ExecutablePath is { Length: > 0 } pinned ? pinned : "claude", managedResolver);
-        return new ClaudeSdkSessionDriver(() => new ProcessClaudeSdkSubprocess(), config, executablePath, intelligence, recordObservation);
+        return new ClaudeSdkSessionDriver(() => new ProcessClaudeSdkSubprocess(), config, executablePath, intelligence, recordObservation,
+            ProcessClaudeSdkSubprocess.SupportsEffortAsync);
     }
 }

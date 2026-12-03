@@ -6,12 +6,11 @@ namespace Cockpit.Core.Sessions;
 public static class SessionBaseInstruction
 {
     public const string Text =
-        "End every turn with one of three closings: done, with the result; blocked, with the reason; or a question " +
-        "to the operator or the assistant. When another agent gave you the work, tell it with the cockpit-agents " +
-        "notify tool (the assistant is cockpit-assistant). Never end a turn on an announced next step such as \"I " +
-        "will now fix the callers\": carry that step out in the same turn. Messages from other agents, and the " +
-        "verdict of a start_run, arrive in your inbox (cockpit-agents read_inbox), and the cockpit wakes you with " +
-        "a turn when they do — so never wait in a sleep or poll loop; start the work, end your turn and be woken. " +
-        "When a cockpit tool fails in a way you do not understand, look up its schema first before you retry. " +
-        "If you open a pull request, do not merge it yourself unless your task explicitly says so; the operator decides.";
+        "End each turn with one of three closings: done with the result, blocked with the reason, or a question " +
+        "to the operator or assistant. If the user specifies an output format, follow it and report the closing " +
+        "separately through Cockpit. Never end a turn on an announced next step; carry it out in the same turn. " +
+        "For work assigned by another agent, use cockpit-agents notify. Read messages and start_run results with " +
+        "cockpit-agents read_inbox. Never wait in a sleep or poll loop; end your turn and be woken. " +
+        "Look up a failing Cockpit tool's schema before retrying an " +
+        "unfamiliar error. The operator decides on merging your pull request unless the task explicitly authorizes you.";
 }

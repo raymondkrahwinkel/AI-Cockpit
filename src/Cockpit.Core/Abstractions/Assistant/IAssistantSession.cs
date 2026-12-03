@@ -79,11 +79,6 @@ public interface IAssistantSession : IAsyncDisposable
     bool CanPasteImages { get; }
 
     /// <summary>
-    /// Whether attachments wait to ride on the next message.
-    /// </summary>
-    bool HasPendingAttachments { get; }
-
-    /// <summary>
     /// Busy, waiting on the operator or the context fill moved; true when a new fill figure was just read.
     /// </summary>
     event EventHandler<bool>? StateChanged;
@@ -111,20 +106,8 @@ public interface IAssistantSession : IAsyncDisposable
     /// </summary>
     Task StartAsync(AssistantLaunch launch);
 
-    /// <summary>
-    /// Attaches one PNG to the next message.
-    /// </summary>
-    void AddPastedImage(byte[] pngBytes);
-
-    /// <summary>
-    /// Sends what the composer holds, attachments included.
-    /// </summary>
-    void SubmitComposer();
-
-    /// <summary>
-    /// Sends <paramref name="text"/> as the operator's message.
-    /// </summary>
-    void InjectAndSubmit(string text);
+    /// <summary>Sends the supplied message without reading the session composer.</summary>
+    Task<PromptSubmission> SubmitAsync(Draft draft, bool ownsDraft, Action? returnQueuedDraft = null);
 
     /// <summary>
     /// Sends a prompt of the host's own: a turn with its row, past the composer and its attachments (AC-2417).

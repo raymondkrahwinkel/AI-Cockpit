@@ -187,7 +187,7 @@ public class PluginSessionDriverAdapterTests : SessionMcpTestFixture
 
         // No per-session selection — every eligible server, but a local-model-only server and the reserved
         // permission-server key (Codex prompts for approvals itself) must never fan out to the agent.
-        await adapter.StartAsync(profile: new SessionProfile("Assistant", new PluginProviderConfig("test", "{}")));
+        await adapter.StartAsync(profile: new SessionProfile("Assistant", new PluginProviderConfig("cli-agent-provider.codex", "{}")));
 
         var mounted = Assert.Single(inner.LastMcpServers ?? []);
         Assert.Equal("cockpit", mounted.Name);

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
@@ -9,6 +10,8 @@ namespace Cockpit.Core.Sessions;
 
 public static class SessionScratch
 {
+    private static readonly ConcurrentDictionary<(string Basis, string PaneId), string> AlternatePaths = new();
+
     public const string BaseVariable = "COCKPIT_SCRATCH_ROOT";
     public static IReadOnlyList<string> EnvironmentKeys { get; } = ["COCKPIT_SCRATCH", "TEMP", "TMP", "TMPDIR"];
     public const string MarkerName = ".cockpit-owner";
@@ -17,7 +20,11 @@ public static class SessionScratch
     public static string FallbackBase => Path.Combine(Path.GetTempPath(), "ck");
     public static string LegacyRoot => Path.Combine(Path.GetTempPath(), "cockpit", _Fingerprint());
 
-    public static string PathFor(string paneId) => Path.Combine(_ResolveBase(null), _Name(paneId));
+    public static string PathFor(string paneId)
+    {
+        var basis = _ResolveBase(null);
+        return AlternatePaths.GetValueOrDefault((basis, paneId)) ?? Path.Combine(basis, _Name(paneId));
+    }
 
     // AC-2250: the session's Windows job is named at launch, so a guard can find it before the process exists.
     public static string JobNameOf(string scratchPath) => "cockpit-session-" + Path.GetFileName(Path.TrimEndingDirectorySeparator(scratchPath));
@@ -25,8 +32,10 @@ public static class SessionScratch
     public static string Create(string paneId, Action<string>? log = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(paneId);
-        var path = Path.Combine(_ResolveBase(log), _Name(paneId));
-        var marker = Path.Combine(path, MarkerName);
+        var basis = _ResolveBase(log);
+        var key = (basis, paneId);
+        var path = AlternatePaths.GetValueOrDefault(key) ?? Path.Combine(basis, _Name(paneId));
+        var useAlternate = false;
         if (Directory.Exists(path))
         {
             if (OwnerOf(path) == paneId)
@@ -41,8 +50,21 @@ public static class SessionScratch
 
             // AC-1942: a directory nobody owns would block this pane id forever; set it aside, contents intact.
             var orphan = $"{path}-orphan-{DateTime.Now:yyyyMMddHHmmss}";
-            Directory.Move(path, orphan);
-            log?.Invoke($"Scratch directory '{path}' had no valid owner marker; moved to '{orphan}'.");
+            try
+            {
+                Directory.Move(path, orphan);
+            }
+            catch (IOException exception)
+            {
+                var previous = path;
+                path = Path.Combine(basis, Guid.NewGuid().ToString("N"));
+                useAlternate = true;
+                log?.Invoke($"Could not set aside scratch directory '{previous}'; using '{path}': {exception.Message}");
+            }
+            if (!useAlternate)
+            {
+                log?.Invoke($"Scratch directory '{path}' had no valid owner marker; moved to '{orphan}'.");
+            }
         }
 
         if (OperatingSystem.IsWindows())
@@ -62,8 +84,14 @@ public static class SessionScratch
             _ShareWithAgentGroup(path);
         }
 
-        using var stream = new FileStream(marker, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-        stream.Write(Encoding.UTF8.GetBytes(_Fingerprint() + "\n" + paneId));
+        using (var stream = new FileStream(Path.Combine(path, MarkerName), FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        {
+            stream.Write(Encoding.UTF8.GetBytes(_Fingerprint() + "\n" + paneId));
+        }
+        if (useAlternate)
+        {
+            AlternatePaths[key] = path;
+        }
         return path;
     }
 
@@ -161,6 +189,10 @@ public static class SessionScratch
         _DeleteContents(path);
         File.Delete(Path.Combine(path, MarkerName));
         Directory.Delete(path);
+        if (Path.GetDirectoryName(path) is { } basis)
+        {
+            AlternatePaths.TryRemove(KeyValuePair.Create((basis, paneId), path));
+        }
     }
 
     public static bool IsInside(string path, string root) =>

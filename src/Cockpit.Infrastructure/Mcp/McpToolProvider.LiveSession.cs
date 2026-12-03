@@ -54,7 +54,7 @@ internal sealed partial class McpToolProvider
         public string? PaneToken { get; }
         public McpToolNames ToolNames => _toolNames;
 
-        public void WatchMounts(string? confineRoot)
+        public void WatchMounts(string? confineRoot, string? workingDirectory)
         {
             if (_paneId is null || _provider._mounts is null)
             {
@@ -63,7 +63,7 @@ internal sealed partial class McpToolProvider
             _provider._mounts.Changed += _MountChanged;
             IsLive = true;
             CockpitConfigFileAccess.Written += _ConfigWritten;
-            _mountWorker = _WatchMountsAsync(confineRoot);
+            _mountWorker = _WatchMountsAsync(confineRoot, workingDirectory);
         }
 
         private void _MountChanged(string paneId)
@@ -82,7 +82,7 @@ internal sealed partial class McpToolProvider
             }
         }
 
-        private async Task _WatchMountsAsync(string? confineRoot)
+        private async Task _WatchMountsAsync(string? confineRoot, string? workingDirectory)
         {
             var ct = _mountLifetime.Token;
             try
@@ -98,8 +98,9 @@ internal sealed partial class McpToolProvider
                             continue;
                         }
                         var registry = await _provider._catalog.GetServersForSessionAsync(_projectId, new ExactMcpServerSelection(set.ServerNames), ct);
-                        var servers = _EffectiveServers(McpServerRegistryFilter.ApplySessionSelection(registry, new ExactMcpServerSelection(set.ServerNames)))
-                            .Where(server => server.Enabled && set.AllowsServer(server) && (server.AlwaysMounted || set.ServerNames.Contains(server.Name))).ToList();
+                        var servers = _provider._WithBrainQuery(_EffectiveServers(McpServerRegistryFilter.ApplySessionSelection(registry, new ExactMcpServerSelection(set.ServerNames)))
+                            .Where(server => server.Enabled && set.AllowsServer(server) && (server.AlwaysMounted || set.ServerNames.Contains(server.Name))
+                                && McpServerRegistryFilter.CanMountInDirectory(server.Name, workingDirectory)), _paneId);
                         await UpdateServersAsync(confineRoot is null ? servers : _ConfinedServers(servers, confineRoot));
                     }
                     catch (Exception) when (!ct.IsCancellationRequested)

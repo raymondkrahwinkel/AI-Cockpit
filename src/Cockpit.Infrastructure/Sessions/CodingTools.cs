@@ -43,7 +43,7 @@ internal sealed class CodingTools(ISessionRegistry sessions, IShellCommandRunner
             return error;
         }
 
-        return WithWarning(warning, _Read(path, filePath, offset, limit));
+        return _ReportFileFailure(filePath, warning, () => _Read(path, filePath, offset, limit));
     }
 
     private static string _Read(string path, string filePath, int? offset, int? limit)
@@ -106,7 +106,7 @@ internal sealed class CodingTools(ISessionRegistry sessions, IShellCommandRunner
             return error;
         }
 
-        return WithWarning(warning, await _GlobAsync(directory, pattern).ConfigureAwait(false));
+        return await _ReportFileFailureAsync(directory, warning, () => _GlobAsync(directory, pattern)).ConfigureAwait(false);
     }
 
     private async Task<string> _GlobAsync(string directory, string pattern)
@@ -135,7 +135,7 @@ internal sealed class CodingTools(ISessionRegistry sessions, IShellCommandRunner
             return error;
         }
 
-        return WithWarning(warning, await _GrepAsync(directory, pattern, include).ConfigureAwait(false));
+        return await _ReportFileFailureAsync(directory, warning, () => _GrepAsync(directory, pattern, include)).ConfigureAwait(false);
     }
 
     private async Task<string> _GrepAsync(string directory, string pattern, string? include)
@@ -204,7 +204,7 @@ internal sealed class CodingTools(ISessionRegistry sessions, IShellCommandRunner
             return error;
         }
 
-        return WithWarning(warning, _Edit(path, filePath, oldString, newString, replaceAll));
+        return _ReportFileFailure(filePath, warning, () => _Edit(path, filePath, oldString, newString, replaceAll));
     }
 
     private static string _Edit(string path, string filePath, string oldString, string newString, bool replaceAll)
@@ -259,7 +259,31 @@ internal sealed class CodingTools(ISessionRegistry sessions, IShellCommandRunner
             return error;
         }
 
-        return WithWarning(warning, _Write(path, filePath, content));
+        return _ReportFileFailure(filePath, warning, () => _Write(path, filePath, content));
+    }
+
+    private static string _ReportFileFailure(string path, string warning, Func<string> access)
+    {
+        try
+        {
+            return WithWarning(warning, access());
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return $"Error: could not access '{path}': {exception.Message}";
+        }
+    }
+
+    private static async Task<string> _ReportFileFailureAsync(string path, string warning, Func<Task<string>> access)
+    {
+        try
+        {
+            return WithWarning(warning, await access().ConfigureAwait(false));
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return $"Error: could not search '{path}': {exception.Message}";
+        }
     }
 
     private static string _Write(string path, string filePath, string content)
@@ -273,13 +297,16 @@ internal sealed class CodingTools(ISessionRegistry sessions, IShellCommandRunner
     internal static bool TryResolve(string? root, string relative, out string path, out string error)
     {
         path = string.Empty;
-        if (root is null)
+        if (string.IsNullOrWhiteSpace(root))
         {
-            error = "Error: this tool works only in a cockpit session with a working directory.";
+            error = "Error: this session has no working directory. Start it with a project or a working directory.";
             return false;
         }
 
-        var full = Path.GetFullPath(Path.Combine(root, relative));
+        if (!_TryFullPath(root, relative, out var full, out error))
+        {
+            return false;
+        }
         if (!PathBoundary.Evaluate(full, [root]).IsInside)
         {
             error = $"Error: {relative} is outside your working directory ({root}).";
@@ -287,8 +314,23 @@ internal sealed class CodingTools(ISessionRegistry sessions, IShellCommandRunner
         }
 
         path = full;
-        error = string.Empty;
         return true;
+    }
+
+    private static bool _TryFullPath(string root, string relative, out string path, out string error)
+    {
+        try
+        {
+            path = Path.GetFullPath(relative, Path.GetFullPath(root));
+            error = string.Empty;
+            return true;
+        }
+        catch (Exception exception) when (exception is ArgumentException or IOException or NotSupportedException)
+        {
+            path = string.Empty;
+            error = $"Error: invalid path '{relative}': {exception.Message}";
+            return false;
+        }
     }
 
     private static StringComparison _PathComparison => OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
@@ -297,7 +339,7 @@ internal sealed class CodingTools(ISessionRegistry sessions, IShellCommandRunner
         TryResolveFor(sessions.Find(McpRequestContext.CurrentPaneId ?? string.Empty), relative, orgPolicy?.Current, out path, out error, out warning,
             violation => guardNotifications?.Report(McpRequestContext.CurrentPaneId ?? string.Empty, violation), tool);
 
-    internal static bool TryResolveFor(ISessionHandle? session, string relative, ProvisionPolicy? policy, out string path, out string error, out string warning, Action<GuardViolation>? report = null, string tool = "access")
+    internal static bool TryResolveFor(ISessionHandle? session, string relative, ProvisionPolicy? policy, out string path, out string error, out string warning, Action<GuardViolation>? report = null, string tool = "access", bool requireSessionBoundary = false)
     {
         warning = string.Empty;
         var root = session?.WorkingDirectory;
@@ -308,25 +350,33 @@ internal sealed class CodingTools(ISessionRegistry sessions, IShellCommandRunner
 
         var environment = SessionGuardrailEnvironment.Build(session?.ActiveProfile, root,
             SessionScratch.PathFor(session?.PaneId ?? McpRequestContext.CurrentPaneId ?? string.Empty), null, policy, _ => { });
-        if (environment["COCKPIT_GUARD_MODE"] == GuardrailMode.Off.ToString())
+        var mode = environment["COCKPIT_GUARD_MODE"];
+        var guardOff = mode == GuardrailMode.Off.ToString();
+        if (guardOff && !requireSessionBoundary)
         {
             return TryResolve(root, relative, out path, out error);
         }
 
-        path = Path.GetFullPath(Path.Combine(root, relative));
-        error = string.Empty;
+        if (!_TryFullPath(root, relative, out path, out error))
+        {
+            return false;
+        }
         if (PathBoundary.Evaluate(path, environment["COCKPIT_GUARD_ROOTS"].Split(Path.PathSeparator)).IsInside)
         {
             return true;
         }
-        report?.Invoke(new(environment["COCKPIT_GUARD_MODE"], tool, path, environment["COCKPIT_GUARD_MODE"] == GuardrailMode.Strict.ToString(), "path"));
-        if (environment["COCKPIT_GUARD_MODE"] == GuardrailMode.Warn.ToString())
+        var deny = requireSessionBoundary || mode == GuardrailMode.Strict.ToString();
+        if (!guardOff)
+        {
+            report?.Invoke(new(mode, tool, path, deny, "path"));
+        }
+        if (!deny)
         {
             warning = $"guardrail: {path} is outside the session boundary";
             return true;
         }
 
-        error = $"Error: {relative} is outside the session boundary (worktree, session scratch and allowed paths).";
+        error = $"Error: {relative} is outside the session boundary (working directory, session scratch and allowed paths).";
         return false;
     }
 

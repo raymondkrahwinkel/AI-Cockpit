@@ -3547,6 +3547,19 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
         // A Projects or plugin workspace cannot host a session at all, so it is never a node here — its tab is
         // the only way to it, which is half of why the tab strip stays.
         var candidates = Workspaces.Settings.Workspaces.Where(workspace => workspace.Type == WorkspaceType.Sessions).ToList();
+        var managers = candidates.ToLookup(workspace => workspace.Id, workspace => _GetWorkspaceManager(workspace));
+        if (!IsRemoteWindow && !IsRestoringSessions && !_workspaceManagerCleanupQueued
+            && candidates.Any(workspace => workspace.ManagerPaneId is not null && managers[workspace.Id].FirstOrDefault() is null))
+        {
+            _workspaceManagerCleanupQueued = true;
+            Dispatcher.UIThread.Post(_ClearDepartedWorkspaceManagers);
+        }
+
+        foreach (var entry in placed)
+        {
+            entry.Session.IsWorkspaceManager = ReferenceEquals(entry.Session, managers[entry.WorkspaceId!].FirstOrDefault());
+        }
+
         var wanted = candidates
             .Select(workspace => (Workspace: workspace, Sessions: placed.Where(entry => entry.WorkspaceId == workspace.Id).Select(entry => entry.Session).ToList()))
             .Where(node => node.Sessions.Count > 0 || node.Workspace.Id == activeId)
@@ -3560,6 +3573,7 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
                 var group = _sessionWorkspaceGroups.FirstOrDefault(existing => existing.Id == node.Workspace.Id)
                     ?? new SessionWorkspaceGroupViewModel(node.Workspace.Id);
                 group.Name = node.Workspace.Name;
+                group.AssignedManagerName = managers[node.Workspace.Id].FirstOrDefault()?.Title;
                 group.IsActive = node.Workspace.Id == activeId;
                 group.IsExpanded = !Workspaces.IsSidebarCollapsed(node.Workspace.Id);
                 _ReconcileInto(group.Sessions, node.Sessions);
@@ -3569,6 +3583,56 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
 
         _ReconcileInto(_sessionWorkspaceGroups, groups);
     }
+
+    private bool _workspaceManagerCleanupQueued;
+
+    partial void OnIsRestoringSessionsChanged(bool value)
+    {
+        if (!value)
+        {
+            _SyncVisibleSessions();
+        }
+    }
+
+    private void _ClearDepartedWorkspaceManagers()
+    {
+        _workspaceManagerCleanupQueued = false;
+        if (IsRestoringSessions || _disposed)
+        {
+            return;
+        }
+
+        foreach (var workspace in Workspaces.Settings.Workspaces)
+        {
+            if (workspace.ManagerPaneId is not null && _GetWorkspaceManager(workspace) is null)
+            {
+                _ = Workspaces.SetManagerAsync(workspace.Id, null);
+            }
+        }
+    }
+
+    internal IEnumerable<SessionPanelViewModel> WorkspaceManagerCandidates(string workspaceId)
+    {
+        var fallback = SessionWorkspacePlacement.FirstSessionsWorkspaceId(Workspaces.Settings);
+        return Sessions.Where(session => !session.IsClosing && session is not TtyViewModel { IsTerminal: true }
+            && session.RestoreOffer?.Availability != SessionRestoreAvailability.Gone
+            && SessionWorkspacePlacement.Resolve(session, fallback) == workspaceId);
+    }
+
+    // A null result means the assistant manages this workspace.
+    internal SessionPanelViewModel? GetWorkspaceManager(string workspaceId) =>
+        _GetWorkspaceManager(Workspaces.Settings.Workspaces.FirstOrDefault(workspace => workspace.Id == workspaceId));
+
+    private SessionPanelViewModel? _GetWorkspaceManager(Workspace? workspace) =>
+        workspace is { Type: var type, ManagerPaneId: { } paneId } && type == WorkspaceType.Sessions
+            ? WorkspaceManagerCandidates(workspace.Id).FirstOrDefault(session => session.PaneId == paneId)
+            : null;
+
+    internal Task SetWorkspaceManagerAsync(string workspaceId, string? paneId) =>
+        IsRemoteWindow || !Workspaces.Settings.Workspaces.Any(workspace => workspace.Id == workspaceId && workspace.Type == WorkspaceType.Sessions)
+            || (paneId is not null && !WorkspaceManagerCandidates(workspaceId).Any(session => session.PaneId == paneId && !session.HasRestoreOffer))
+                ? Task.CompletedTask
+                : Workspaces.SetManagerAsync(workspaceId, paneId);
 
     // Called from both constructors, right after `Workspaces` is built — the design-time/test graph needs this exactly
     // as much as the real one, and wiring it in only one of them is how the two quietly drift apart.
@@ -9299,6 +9363,11 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
             return;
         }
 
+        if (session.IsWorkspaceManager && e.PropertyName is nameof(SessionPanelViewModel.Title) or nameof(SessionPanelViewModel.RestoreOffer))
+        {
+            _SyncVisibleSessions();
+        }
+
         // AC-1305: this is the one place every pane's `PendingConsent` lands, whoever set it — the routing below,
         // the close side, or the assistant host denying a card on teardown. Above the assistant's return, because
         // the assistant asks for consent like any other session.
@@ -10031,6 +10100,8 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
         public Task<IAssistantSession?> EnsureStartedAsync(System.Threading.CancellationToken cancellationToken = default) => Task.FromResult(Session);
         public Task<IAssistantSession?> RestartAsync(System.Threading.CancellationToken cancellationToken = default) => Task.FromResult(Session);
         public Task SendAsync(string text, System.Threading.CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task<PromptSubmission> SubmitAsync(Draft draft, Action returnQueuedDraft, CancellationToken cancellationToken = default) =>
+            Task.FromResult(PromptSubmission.Sent);
         public void SetSpeakReplies(bool speak) { }
         public Task ApplySettingsAsync(System.Threading.CancellationToken cancellationToken = default) => Task.CompletedTask;
         public void ReportHoldListening(bool listening) { }

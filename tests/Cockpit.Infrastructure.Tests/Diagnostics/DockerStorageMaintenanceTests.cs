@@ -220,7 +220,7 @@ public sealed class DockerStorageMaintenanceTests
         public readonly TaskCompletionSource PauseSent = new(TaskCreationOptions.RunContinuationsAsynchronously);
         // Snapshot under lock; PauseSent fires only once all 5 pause messages are delivered.
         public (string PaneId, string Kind, string Body)[] Deliveries { get { lock (_deliveries) { return [.. _deliveries]; } } }
-        public AgentMessageDelivery Deliver(string fromPaneId, string toPaneId, string kind, string body, string? senderProfile = null, string? senderProjectId = null, bool profileWide = false, string? subjectPaneId = null)
+        public AgentMessageDelivery Deliver(string fromPaneId, string toPaneId, string kind, string body, string? senderProfile = null, string? senderProjectId = null, bool profileWide = false, string? subjectPaneId = null, string? workspaceId = null)
         {
             lock (_deliveries)
             {
@@ -230,9 +230,9 @@ public sealed class DockerStorageMaintenanceTests
             return new AgentMessageDelivery(AgentMessageDeliveryOutcome.Delivered, null);
         }
         public AgentInboxBatch? ReadFor(string paneId, string? afterMessageId, Func<Cockpit.Core.Mcp.ActiveController?, bool> isReader, Func<AgentMessage, bool> mayRead, int limit) => throw new NotSupportedException();
-        public AgentInboxBatch Drain(string paneId, int limit) => _unused.Drain(paneId, limit);
-        public AgentMessage? PeekOldest(string paneId) => null;
-        public AgentInboxBatch TakeForDelivery(string paneId, int limit) => _unused.TakeForDelivery(paneId, limit);
+        public AgentInboxBatch Drain(string paneId, int limit, Func<AgentMessage, bool>? mayRead = null) => _unused.Drain(paneId, limit);
+        public AgentMessage? PeekOldest(string paneId, Func<AgentMessage, bool>? mayRead = null) => null;
+        public AgentInboxBatch TakeForDelivery(string paneId, int limit, Func<AgentMessage, bool>? mayRead = null) => _unused.TakeForDelivery(paneId, limit);
         public void ConfirmDelivered(string paneId, IReadOnlyList<string> messageIds) { }
         public void ReturnUndelivered(string paneId, IReadOnlyList<string> messageIds) { }
         public bool Retract(string toPaneId, string messageId) => false;

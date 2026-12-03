@@ -83,6 +83,7 @@ internal sealed partial class McpToolProvider(
         var set = paneId is null ? null : _mounts?.Set(paneId);
         var enabledServers = _WithBrainQuery(_EffectiveServers(sessionRegistry).Where(server => server.Enabled
             && (set?.AllowsServer(server) ?? true)
+            && McpServerRegistryFilter.CanMountInDirectory(server.Name, workingDirectory)
             && (enabledServerNames is null || effectiveSelection?.Contains(server.Name) == true || server.AlwaysMounted)), paneId);
 
         // AC-1962: confine Cockpit's file tools without changing the operator's MCP selection.
@@ -111,7 +112,7 @@ internal sealed partial class McpToolProvider(
             var connecting = Task.WhenAll(enabledServers.Select(server => session.AddServerAsync(server, cancellationToken)));
             try { await connecting.WaitAsync(TimeSpan.FromSeconds(3), cancellationToken); }
             catch (TimeoutException) { }
-            session.WatchMounts(confineFileToolsToDirectory);
+            session.WatchMounts(confineFileToolsToDirectory, workingDirectory);
             return session;
         }
         catch
@@ -147,7 +148,9 @@ internal sealed partial class McpToolProvider(
         var set = _mounts?.Set(paneId);
         if (set is null) { return []; }
         var registry = await _catalog.GetServersForSessionAsync(set.Context?.Project?.Id, set.PreserveSelection ? new ExactMcpServerSelection(set.ServerNames) : set.ServerNames, ct);
-        var selected = _WithBrainQuery(registry.Where(server => server.Enabled && set.ServerNames.Contains(server.Name) && set.AllowsServer(server)), paneId);
+        var workingDirectory = set.Context is { HasWorkingDirectory: true } context ? context.WorkingDirectory : null;
+        var selected = _WithBrainQuery(registry.Where(server => server.Enabled && set.ServerNames.Contains(server.Name) && set.AllowsServer(server)
+            && McpServerRegistryFilter.CanMountInDirectory(server.Name, workingDirectory)), paneId);
         return set.Context?.ConfineRoot is { } root ? _ConfinedServers(selected, root) : selected;
     }
 

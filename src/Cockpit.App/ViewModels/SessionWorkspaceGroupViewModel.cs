@@ -26,6 +26,18 @@ public sealed partial class SessionWorkspaceGroupViewModel : ObservableObject
     // The sessions on this workspace, in the sidebar's own order.
     public ObservableCollection<SessionPanelViewModel> Sessions { get; } = [];
 
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ManagerName), nameof(HasManager), nameof(ManagerToolTip))]
+    private string? _assignedManagerName;
+
+    public string ManagerName => AssignedManagerName ?? "Assistent";
+
+    public bool HasManager => AssignedManagerName is not null;
+
+    public string ManagerToolTip => HasManager
+        ? $"Manager van deze workspace: {ManagerName}. Meldingen en berichten van sessies hier gaan naar deze manager."
+        : "Geen manager aangewezen: de assistent is de manager.";
+
     // AC-487: the operator's word for this is a workspace tab, so the node carries the tab's own name.
     [ObservableProperty]
     private string _name = string.Empty;

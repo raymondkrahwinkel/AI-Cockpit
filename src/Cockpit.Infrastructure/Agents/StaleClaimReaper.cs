@@ -1,6 +1,5 @@
 using Cockpit.Core.Abstractions;
 using Cockpit.Core.Abstractions.Agents;
-using Cockpit.Core.Assistant;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -93,7 +92,10 @@ public sealed class StaleClaimReaper : ISingletonService, IDisposable
                 // Forgotten per pane, not per claim: `Forget` drops everything that pane holds in one call, so
                 // calling it once per resource would report each of the later ones as if it had still been standing.
                 _claims.Forget(group.Key);
-                _Report(group.Key, [.. group.Select(claim => claim.Resource)]);
+                foreach (var workspace in group.GroupBy(claim => claim.WorkspaceId))
+                {
+                    _Report(group.Key, workspace.Key, [.. workspace.Select(claim => claim.Resource)]);
+                }
             }
         }
         finally
@@ -102,19 +104,16 @@ public sealed class StaleClaimReaper : ISingletonService, IDisposable
         }
     }
 
-    private void _Report(string deadPaneId, IReadOnlyList<string> resources)
+    private void _Report(string deadPaneId, string? workspaceId, IReadOnlyList<string> resources)
     {
         var named = string.Join(", ", resources);
         _logger.LogInformation("Forgot {Count} claim(s) of pane {PaneId}, which is no longer live: {Resources}.", resources.Count, deadPaneId, named);
 
-        // The assistant, not the operator: it is usually the one that told the agent to claim this in the first
-        // place, and the one placed to notice if the same pattern keeps happening.
-        _inbox.Deliver(
+        AgentMessageInbox.DeliverHostReport(_inbox,
             SenderPaneId,
-            AssistantIdentity.PaneId,
             "claims",
             $"Pane '{deadPaneId}' is gone without releasing what it had claimed, so the cockpit has forgotten it: "
-                + $"{named}. Nothing else has been started about it.");
+                + $"{named}. Nothing else has been started about it.", workspaceId);
     }
 
     private void _OnTick()

@@ -716,6 +716,7 @@ internal sealed class DelegationService : IDelegationService, ILiveSessionSource
                 ? (await _projectStore.LoadAsync()).Projects.FirstOrDefault(p => p.Id == projectId)
                 : null;
             var brainInstruction = SessionStartDefaults.ResolveBrainInstruction(project, entry.Profile, _memorySources?.Sources.ToMemorySources());
+            var enabledMcpServerNames = await _ToolsForAsync(entry.Profile, entry.McpServers, entry.ProjectId);
             if (!string.IsNullOrWhiteSpace(entry.Role) && !string.Equals(entry.Role.Trim(), "none", StringComparison.OrdinalIgnoreCase))
             {
                 var composer = _startComposer?.Invoke() ?? throw new DelegationRejectedException("Role loading is unavailable; no task session was started.");
@@ -723,6 +724,7 @@ internal sealed class DelegationService : IDelegationService, ILiveSessionSource
                     string.Empty, entry.Profile, null, entry.WorkingDirectory, entry.Label, null, null, null, entry.ProjectId, false)
                 {
                     Role = entry.Role,
+                    EnabledMcpServerNames = enabledMcpServerNames,
                 }, CancellationToken.None).ConfigureAwait(false);
                 if (composed.RoleFailure is { } failure)
                 {
@@ -749,7 +751,7 @@ internal sealed class DelegationService : IDelegationService, ILiveSessionSource
                 entry.Profile,
                 effectiveCeiling,
                 model: null,
-                enabledMcpServerNames: await _ToolsForAsync(entry.Profile, entry.McpServers, entry.ProjectId),
+                enabledMcpServerNames: enabledMcpServerNames,
                 workingDirectory: entry.WorkingDirectory,
                 // AC-128/AC-89: give the delegated session its own verified MCP identity, keyed on the task id, so
                 // the driver mints it a per-session token instead of the shared app key. Without this a sub-agent's
