@@ -131,7 +131,7 @@ public sealed class SessionStartComposer(
         // gets one more attempt; "not found" returns without throwing and is refused at once.
         using var total = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         total.CancelAfter(TimeSpan.FromSeconds(20));
-        string? brainReference = null;
+        string? brainReference = null, rolePath = null;
         var cause = "the brain has no role source";
         for (var attempt = 0; attempt < 2; attempt++)
         {
@@ -146,7 +146,8 @@ public sealed class SessionStartComposer(
                 if (brain?.Source.LoadRoleAsync is { } load)
                 {
                     var result = await load(brain.Value, role, timeout.Token).WaitAsync(timeout.Token).ConfigureAwait(false);
-                    cause = $"the brain answered {result.Outcome}" + (result.Outcome == RoleSourceOutcome.Success ? " without instructions" : string.Empty);
+                    rolePath = result.Path;
+                    cause = $"the brain answered {result.Outcome}" +(result.Outcome == RoleSourceOutcome.Success ? " without instructions" : string.Empty);
                     if (result.Outcome == RoleSourceOutcome.Success && !string.IsNullOrWhiteSpace(result.Instructions))
                     {
                         var text = result.Instructions[..Math.Min(result.Instructions.Length, 12000)];
@@ -172,9 +173,10 @@ public sealed class SessionStartComposer(
             }
         }
 
-        var reason = $"The role '{role}' could not be loaded from its brain{(brainReference is null ? string.Empty : $" '{brainReference}'")}: {cause}. " +
+        var place = rolePath is null ? string.Empty : $" ({rolePath})";
+        var reason = $"The role '{role}'{place} could not be loaded from its brain{(brainReference is null ? string.Empty : $" '{brainReference}'")}: {cause}. " +
             (request.IsRestoring ? "The session has resumed without its role instructions." : "No session was started.");
-        logger?.LogWarning("Role '{Role}' not loaded from brain '{Brain}': {Cause}. {Effect}", role, brainReference ?? "(none)", cause,
+        logger?.LogWarning("Role '{Role}'{Place} not loaded from brain '{Brain}': {Cause}. {Effect}", role, place, brainReference ?? "(none)", cause,
             request.IsRestoring ? "Resumed without role." : "Start refused.");
         return request with
         {
