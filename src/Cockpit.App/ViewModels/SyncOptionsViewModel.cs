@@ -107,7 +107,8 @@ public sealed partial class SyncOptionsViewModel(ISyncOptions? source = null, Ti
         _profileRows.Clear();
 
         Rows.Clear();
-        foreach (var (id, title, description) in Catalogue)
+        var pluginRows = (overview.PluginCategories ?? []).Select(row => (row.Id, row.Title, row.Description));
+        foreach (var (id, title, description) in Catalogue.Concat(pluginRows))
         {
             var ticked = overview.Categories?.GetValueOrDefault(id) ?? [];
             var row = new SyncCategoryRowViewModel(id, title, description, [.. overview.Servers.Select(server => new SyncServerTickViewModel(server, ticked.Contains(server.Id), !overview.SeenServers.Contains(server.Id)))]);
@@ -120,7 +121,7 @@ public sealed partial class SyncOptionsViewModel(ISyncOptions? source = null, Ti
         _savedFingerprint = _Fingerprint();
         BannerServers = overview.Categories is null || overview.Reviewed
             ? string.Empty
-            : string.Join(" + ", overview.Servers.Where(server => Rows.All(row => row.Servers.First(tick => tick.Server.Id == server.Id).IsTicked)).Select(server => server.Name));
+            : string.Join(" + ", overview.Servers.Where(server => Rows.Take(Catalogue.Length).All(row => row.Servers.First(tick => tick.Server.Id == server.Id).IsTicked)).Select(server => server.Name));
         _Refresh();
     }
 

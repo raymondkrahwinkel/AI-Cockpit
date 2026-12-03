@@ -25,6 +25,7 @@ public sealed class BrowserUi : ICockpitPluginUi, IDisposable, IAsyncDisposable
     private BrowserTabSession? _tabSession;
     private TabShareService? _share;
     private BrowserEngine? _engine;
+    private BrowserFavourites? _favourites;
     private Action? _unsubscribe;
     private bool _disposed;
 
@@ -35,6 +36,9 @@ public sealed class BrowserUi : ICockpitPluginUi, IDisposable, IAsyncDisposable
 
     public void InitializeUi(ICockpitUiHost host)
     {
+        _favourites = new BrowserFavourites(host.Storage, host.AddSyncCategory("favourites", "Browser favourites",
+            "Starred pages and their order on the favourites bar. From the Browser plugin."),
+            message => host.ShowToast(message, Cockpit.Plugins.Abstractions.Notifications.PluginToastSeverity.Warning));
         _engine = BrowserEngine.Create();
         _engine.ValidatePackage();
         _engine.IsHardwareAccelerationEnabled = new BrowserSettings(host.Storage).IsHardwareAccelerationEnabled;
@@ -137,7 +141,7 @@ public sealed class BrowserUi : ICockpitPluginUi, IDisposable, IAsyncDisposable
             {
                 _ = top.Launcher.LaunchUriAsync(new Uri(url));
             }
-        }, share.Grants, share.ShareAsync, _tabSession);
+        }, share.Grants, share.ShareAsync, _tabSession, _favourites, host.OpenSyncOptionsAsync);
         var home = new BrowserHome(shell);
         // An agent put a tab in front of you (AC-1875): the Browser on screen, on the Agents side, at that tab.
         if (_agents is not null)

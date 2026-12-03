@@ -134,6 +134,18 @@ public sealed class SettingsCarrierSyncTests : IDisposable
         Assert.Equal(13, _Remote(untickedOne)["Terminal"]?["FontSize"]?.GetValue<int>());
         Assert.Equal(12, _Remote(untickedTwo)["Terminal"]?["FontSize"]?.GetValue<int>());
 
+        const string favourites = "plugin:browser/favourites";
+        const string page = "https://example.test/guide";
+        _Write(unticked, """
+            { "Terminal": { "FontSize": 13 }, "SettingsSync": {
+                "Categories": { "Appearance": [ "one" ], "plugin:browser/favourites": [ "one" ] },
+                "PluginValues": { "plugin:browser/favourites": [{ "Address": "https://example.test/guide" }] }
+            } }
+            """);
+        await unticked.Sync.RunOnceAsync();
+        Assert.Equal(page, _Remote(untickedOne)["SettingsSync"]?["PluginValues"]?[favourites]?[0]?["Address"]?.GetValue<string>());
+        Assert.Null(_Remote(untickedTwo)["SettingsSync"]?["PluginValues"]?[favourites]);
+
         await _AssertLegacySingleCarrierStateMigratesWithoutWritingOrConflictsAsync();
     }
 

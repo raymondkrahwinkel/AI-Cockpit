@@ -70,6 +70,20 @@ internal sealed partial class CockpitUiHost(
 
     public IPluginStorage Storage => host.Storage;
 
+    public Cockpit.Plugins.Abstractions.Settings.IPluginSyncCategory? AddSyncCategory(string key, string title, string description)
+    {
+        if (RemoteServer is not null || _Service<PluginSyncCategories>() is not { } categories)
+        {
+            return null;
+        }
+
+        var registration = categories.Add(pluginId, key, title, description);
+        _runtime.Add(registration.Remove);
+        return registration.Category;
+    }
+
+    public Task OpenSyncOptionsAsync() => _Service<CockpitViewModel>()?.OpenSyncOptionsAsync() ?? Task.CompletedTask;
+
     public string? RemoteServer => host is RemoteUiBackend backend ? backend.Target.RemoteServer : null;
 
     public void AddSettings(Func<Control> createView) =>

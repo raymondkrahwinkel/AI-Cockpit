@@ -7684,6 +7684,8 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
     [RelayCommand]
     private Task OptionsAsync() => _ShowOptionsAsync();
 
+    internal Task OpenSyncOptionsAsync() => _ShowOptionsAsync("sync");
+
     [RelayCommand]
     private Task OpenSwarmOptionsAsync() => _ShowOptionsAsync("swarm");
 

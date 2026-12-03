@@ -5,7 +5,8 @@ using Cockpit.Infrastructure.Configuration;
 namespace Cockpit.Infrastructure.Plugins;
 
 // AC-1846: reads and writes `SettingsSync.Categories` for Options › Sync, next to the servers the carriers say are connected.
-internal sealed class SyncOptionsService(SettingsCarriers carriers, SettingsCarrierSync sync, CockpitConfigFileAccess configFile) : ISyncOptions
+internal sealed class SyncOptionsService(SettingsCarriers carriers, SettingsCarrierSync sync, CockpitConfigFileAccess configFile,
+    PluginSyncCategories pluginCategories) : ISyncOptions
 {
     public async Task<SyncOverview> ReadAsync(CancellationToken cancellationToken = default)
     {
@@ -29,14 +30,23 @@ internal sealed class SyncOptionsService(SettingsCarriers carriers, SettingsCarr
             .Select(id => new SyncServer(id, id, string.Empty, SignedIn: false)));
 
         var seen = (node?["Seen"] as JsonArray)?.Select(id => id?.GetValue<string>()).OfType<string>().ToArray() ?? [];
-        return new SyncOverview(servers, categories, file?.Profiles.Count ?? 0, node?["Reviewed"]?.GetValue<bool>() ?? false, seen, sync.Standing, overrides);
+        return new SyncOverview(servers, categories, file?.Profiles.Count ?? 0, node?["Reviewed"]?.GetValue<bool>() ?? false,
+            seen, sync.Standing, overrides, pluginCategories.Rows);
     }
 
     public Task SaveAsync(IReadOnlyDictionary<string, IReadOnlyList<string>> categories, IReadOnlyDictionary<string, IReadOnlyList<string>> profileOverrides, IReadOnlyList<string> seenServers, CancellationToken cancellationToken = default) =>
         configFile.UpdateAsync(file =>
         {
             var node = file.SettingsSync ??= new JsonObject();
-            node["Categories"] = new JsonObject(categories.Select(pair => KeyValuePair.Create<string, JsonNode?>(pair.Key, new JsonArray([.. pair.Value.Select(id => (JsonNode?)JsonValue.Create(id))]))));
+            var configured = node["Categories"] as JsonObject ?? new JsonObject();
+            foreach (var (category, servers) in categories)
+            {
+                configured[category] = new JsonArray([.. servers.Select(id => (JsonNode?)JsonValue.Create(id))]);
+            }
+            if (configured.Parent is null)
+            {
+                node["Categories"] = configured;
+            }
             // No override at all is no key: a profile without a choice follows its category.
             if (profileOverrides.Count == 0)
             {

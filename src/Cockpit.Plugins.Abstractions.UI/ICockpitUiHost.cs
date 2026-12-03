@@ -20,6 +20,9 @@ namespace Cockpit.Plugins.Abstractions.UI;
 // backend part through Channel only, so what works in-process keeps working when the backend is remote.
 public interface ICockpitUiHost
 {
+    Settings.IPluginSyncCategory? AddSyncCategory(string key, string title, string description) => null;
+    Task OpenSyncOptionsAsync() => Task.CompletedTask;
+
     /// <summary>Names the fixed server context of this window, or null for a local window.</summary>
     string? RemoteServer => null;
 

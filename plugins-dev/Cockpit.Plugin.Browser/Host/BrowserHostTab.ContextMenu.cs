@@ -140,7 +140,7 @@ internal sealed partial class BrowserHostTab
                 items[index] = new BrowserMenuItem(model.GetCommandIdAt(position), model.GetLabelAt(position), model.IsEnabledAt(position));
             }
             var menu = new BrowserTabContextMenu(++owner._contextMenuId, Interlocked.Read(ref owner._controlRevision),
-                parameters.X, parameters.Y, items);
+                parameters.X, parameters.Y, items, parameters.LinkUrl is { Length: > 0 and <= 32768 } url ? url : null);
             owner._contextMenu = (menu, callback);
             _ = owner._SendContextMenuAsync(menu);
             return true;

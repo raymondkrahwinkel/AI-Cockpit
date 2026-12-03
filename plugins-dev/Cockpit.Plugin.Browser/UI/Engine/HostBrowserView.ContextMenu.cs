@@ -11,6 +11,7 @@ namespace Cockpit.Plugin.Browser.UI.Engine;
 internal sealed partial class HostBrowserView
 {
     private ContextMenu? _contextMenu;
+    internal Action<string?>? FavouriteRequested { get; set; }
 
     private bool _CanUseContextMenu(long revision) =>
         _closing == false && _faulted == false && _topLevel is not null && _control.Origin is null && revision == _controlRevision;
@@ -38,6 +39,26 @@ internal sealed partial class HostBrowserView
                 {
                     selected = true;
                     _Queue("tab.contextSelection", new BrowserMenuSelection(request.Id, option.Id));
+                }
+            };
+            menu.Items.Add(item);
+        }
+        if (FavouriteRequested is not null)
+        {
+            if (request.LinkUrl is { } link && BrowserFavourites.WebAddress(link))
+            {
+                AddFavourite("Add link to favourites", link);
+            }
+            AddFavourite("Add page to favourites", null);
+        }
+        void AddFavourite(string label, string? url, bool enabled = true)
+        {
+            var item = new MenuItem { Header = label, IsEnabled = enabled };
+            item.Click += (_, _) =>
+            {
+                if (_CanUseContextMenu(request.ControlRevision))
+                {
+                    FavouriteRequested?.Invoke(url);
                 }
             };
             menu.Items.Add(item);
