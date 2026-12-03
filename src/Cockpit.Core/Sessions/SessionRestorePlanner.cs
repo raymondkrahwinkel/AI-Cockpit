@@ -1,5 +1,6 @@
 using Cockpit.Core.Abstractions;
 using Cockpit.Core.Abstractions.Profiles;
+using Cockpit.Core.WorkingPaths;
 using Cockpit.Core.Workspaces;
 
 namespace Cockpit.Core.Sessions;
@@ -77,7 +78,8 @@ public sealed class SessionRestorePlanner(ISessionProfileStore profiles) : ISing
         // directory. Only where a resume would otherwise be offered, so Unsupported keeps stating its own fact.
         if (state.ConversationState == SessionConversationIdState.Known
             && state.WorkingDirectory is { Length: > 0 } workingDirectory
-            && !Directory.Exists(workingDirectory))
+            && !Directory.Exists(workingDirectory)
+            && !string.Equals(workingDirectory, SessionScratch.PathFor(pane.Id), DirectoryPath.Comparison))
         {
             return new SessionRestorePlan(
                 pane,

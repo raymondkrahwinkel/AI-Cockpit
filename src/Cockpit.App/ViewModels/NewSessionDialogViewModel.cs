@@ -855,26 +855,11 @@ public partial class NewSessionDialogViewModel : ViewModelBase
             return;
         }
 
-        // A project's choice beats the profile's (Raymond, 2026-07-24): where a project says which servers it works
-        // with, that is the answer, and the profile's saved selection is what a session started without one gets.
-        if (SelectedProject is { } project)
-        {
-            // Resolved off the configs the checklist was built from, not off the rows: a server the project's own
-            // memory reference brought in ticks itself (AC-736), and only the config carries that.
-            var ticked = _offeredServers
-                .Where(server => project.McpOverlay.IsSelectedByDefault(server))
-                .Select(server => server.Name)
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-            _ApplyMcpSelection(server => ticked.Contains(server.Name));
-            return;
-        }
-
-        var restriction = SelectedProfile?.EnabledMcpServerNames is { } names
-            ? new HashSet<string>(names, StringComparer.OrdinalIgnoreCase)
-            : null;
-
-        _ApplyMcpSelection(server => restriction?.Contains(server.Name) ?? true);
+        var ticked = _offeredServers
+            .Where(server => McpServerRegistryFilter.IsSelectedByDefault(server, SelectedProject?.McpOverlay, SelectedProfile))
+            .Select(server => server.Name)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        _ApplyMcpSelection(server => ticked.Contains(server.Name));
     }
 
     // Ticks the checklist by `isSelected`, guarded so the re-ticking is not mistaken for the

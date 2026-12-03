@@ -1,3 +1,6 @@
+using Cockpit.Core.Profiles;
+using Cockpit.Core.Projects;
+
 namespace Cockpit.Core.Mcp;
 
 // #44: applies the per-session MCP-server selection on top of the registry's own Enabled/Scope filtering. All three
@@ -5,6 +8,49 @@ namespace Cockpit.Core.Mcp;
 // this first, so the per-session set is a pure narrowing, never a way to reach a server the registry itself disabled.
 public static class McpServerRegistryFilter
 {
+    public const string ShellEndpointName = "cockpit-shell";
+
+    public static bool UsesMinimalDefaults(SessionProfile? profile) =>
+        profile?.Provider is SessionProvider.LmStudio or SessionProvider.Ollama or SessionProvider.Plugin;
+
+    public static bool IsSelectedByDefault(McpServerConfig server, ProjectMcpOverlay? project, SessionProfile? profile)
+    {
+        if (project?.EnabledServerNames is not null || project is not null && !UsesMinimalDefaults(profile))
+        {
+            return project.IsSelectedByDefault(server);
+        }
+
+        if (project is not null && (server.ProjectLinked || project.AdditionalServers.Any(added =>
+            string.Equals(added.Name, server.Name, StringComparison.OrdinalIgnoreCase))))
+        {
+            return project.IsSelectedByDefault(server);
+        }
+
+        if (profile?.EnabledMcpServerNames is { Count: > 0 } names)
+        {
+            return names.Contains(server.Name, StringComparer.OrdinalIgnoreCase);
+        }
+
+        return !UsesMinimalDefaults(profile) || ToolPrefixRules.StaysNative(server.Name);
+    }
+
+    public static IReadOnlySet<string>? EffectiveProviderSelection(IReadOnlySet<string>? sessionSelection, SessionProfile? profile) =>
+        EffectiveSessionSelection(sessionSelection, profile?.EnabledMcpServerNames)
+        ?? (UsesMinimalDefaults(profile) ? new ExactMcpServerSelection(
+            [ToolPrefixRules.CodingEndpointName, ToolPrefixRules.CodingShellEndpointName]) : null);
+
+    public static IReadOnlySet<string>? ForProviderLaunch(IReadOnlySet<string>? sessionSelection, SessionProfile? profile)
+    {
+        var selection = EffectiveProviderSelection(sessionSelection, profile);
+        return UsesMinimalDefaults(profile) && selection is not null and not ExactMcpServerSelection
+            ? new ExactMcpServerSelection(selection)
+            : selection;
+    }
+
+    public static bool CanMountInDirectory(string serverName, string? workingDirectory) =>
+        !string.IsNullOrWhiteSpace(workingDirectory)
+        || (!ToolPrefixRules.StaysNative(serverName) && !string.Equals(serverName, ShellEndpointName, StringComparison.OrdinalIgnoreCase));
+
     // AC-204: drops enabled registry servers not named in `enabledServerNames`. `null` means no restriction;
     // `Internal` endpoints never fan out unnamed, and `AlwaysMounted` ones always pass through as cockpit
     // plumbing rather than an operator choice.

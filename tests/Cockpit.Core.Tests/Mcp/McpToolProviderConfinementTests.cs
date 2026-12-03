@@ -109,6 +109,10 @@ public class McpToolProviderConfinementTests
         Assert.False(elevated.AlwaysMounted);
         Assert.Contains("cockpit-elevated", effectiveSelection!);
         Assert.Contains("outside the session boundary", startRunReply);
+        confinedSession.ActiveProfile.Returns(new Cockpit.Core.Profiles.SessionProfile("off", new Cockpit.Core.Profiles.PluginProviderConfig("local", "{}")) { GuardrailMode = Cockpit.Core.Profiles.GuardrailMode.Off });
+        confinedSession.WorktreeBranch.Returns((string?)null);
+        var unisolatedReply = await statusTools.StartRunAsync(outside, "dotnet", session: "pane-1", kind: "light");
+        Assert.Contains("outside your working directory", unisolatedReply);
         _ = runner.DidNotReceive().RunAsync(
             Arg.Any<string>(),
             Arg.Any<string>(),

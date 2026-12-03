@@ -163,7 +163,8 @@ internal sealed class OpenAiCompatSessionDriver : ISessionDriver, ITransientServ
             // #44/AC-130: a programmatic launch (a plugin/workflow shortcut, a restored session) carries no dialog-built
             // selection, so fall back to the profile's saved one rather than reaching every enabled server — the same
             // fix the plugin-driver adapter applies, so the local-model tool loop honours the checklist too.
-            var selection = _WithCoding(McpServerRegistryFilter.EffectiveSessionSelection(enabledMcpServerNames, profile?.EnabledMcpServerNames));
+            var selection = McpServerRegistryFilter.ForProviderLaunch(
+                _WithCoding(McpServerRegistryFilter.EffectiveProviderSelection(enabledMcpServerNames, profile)), profile);
             if (_gateway?.UrlFor(paneId ?? "launch") is not null)
             {
                 paneId ??= Guid.NewGuid().ToString("N");

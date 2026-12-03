@@ -45,7 +45,7 @@ public sealed class SessionStartComposer(
             defaults.WorkingDirectory,
             defaults.IsolateInWorktree,
             defaults.SystemPrompt,
-            await _TickedServerNamesAsync(project, cancellationToken).ConfigureAwait(false));
+            await _TickedServerNamesAsync(project, profile, cancellationToken).ConfigureAwait(false));
     }
 
     // A spawn's request as the dialog would have filled it (AC-719, AC-773): the project named or found from the folder,
@@ -120,6 +120,9 @@ public sealed class SessionStartComposer(
     public async Task<string?> BrainAsync(SessionLaunchRequest request) =>
         request.ResolvedPluginBrain ?? SessionStartDefaults.ResolveAssistant(
             await _FindLaunchProjectAsync(request.ProjectId, null).ConfigureAwait(false), request.Profile);
+
+    internal string? BrainServer(string? brain) =>
+        SessionStartDefaults.ResolveBrainMcpServer(brain, memorySources?.Sources.ToMemorySources());
 
     internal async Task<SessionLaunchRequest> ComposeRoleAsync(SessionLaunchRequest request, CancellationToken cancellationToken)
     {
@@ -343,11 +346,11 @@ public sealed class SessionStartComposer(
 
     // Always an explicit set, empty included: null reads downstream as "no selection" and puts the profile back in
     // charge (Raymond, 2026-07-24). Matched with the comparer the rest of the feature uses.
-    private async Task<IReadOnlySet<string>> _TickedServerNamesAsync(Project project, CancellationToken cancellationToken)
+    private async Task<IReadOnlySet<string>> _TickedServerNamesAsync(Project project, SessionProfile profile, CancellationToken cancellationToken)
     {
         var catalog = await mcpServers.GetServersForProjectAsync(project.Id, cancellationToken).ConfigureAwait(false);
         return McpServerRegistryFilter.OfferedToOperator(catalog)
-            .Where(server => project.McpOverlay.IsSelectedByDefault(server))
+            .Where(server => McpServerRegistryFilter.IsSelectedByDefault(server, project.McpOverlay, profile))
             .Select(server => server.Name)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
     }

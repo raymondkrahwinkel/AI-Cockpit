@@ -2,13 +2,16 @@ using System.Runtime.CompilerServices;
 using Cockpit.Core.Assistant;
 using Cockpit.Core.Abstractions.Sessions;
 using Cockpit.Core.Abstractions.Worktrees;
+using Cockpit.Core.Mcp;
 using Cockpit.Core.Profiles;
 using Cockpit.Core.Projects;
 using Cockpit.Core.Sessions;
 using Cockpit.Core.Workspaces;
 using Cockpit.Core.Worktrees;
+using Cockpit.Core.WorkingPaths;
 using Cockpit.Infrastructure.Agents;
 using Cockpit.Infrastructure.Sessions.Tty;
+using Microsoft.Extensions.Logging;
 
 namespace Cockpit.Infrastructure.Sessions;
 
@@ -26,7 +29,8 @@ public sealed class SessionLauncher(
     ProfileSessionLimit? limit = null,
     IConversationIndex? conversations = null,
     ISessionTranscriptStore? transcripts = null,
-    SessionMcpMounts? mcpMounts = null) : ISessionLauncher
+    SessionMcpMounts? mcpMounts = null,
+    ILogger<SessionLauncher>? logger = null) : ISessionLauncher
 {
     private bool _closed;
     private readonly ConditionalWeakTable<ISessionHandle, string> _pluginOwners = new();
@@ -104,8 +108,17 @@ public sealed class SessionLauncher(
     {
         var profile = request.Profile;
         var name = waiting?.Title ?? _NameOf(request);
+        var workingDirectory = request.WorkingDirectory;
+        if (string.IsNullOrWhiteSpace(workingDirectory) && string.IsNullOrWhiteSpace(request.ProjectId))
+        {
+            workingDirectory = await _DefaultWorkingDirectoryAsync(request.WorkspaceId, paneId).ConfigureAwait(false);
+        }
+        else if (request.IsRestoring && string.Equals(workingDirectory, SessionScratch.PathFor(paneId), DirectoryPath.Comparison))
+        {
+            workingDirectory = await _CreateScratchAsync(paneId).ConfigureAwait(false);
+        }
         var admitted = await WorktreeAdmission.AdmitAsync(
-            worktrees, paneId, profile.Label, request.WorkingDirectory, request.IsolateInWorktree == true && !request.RunUnisolated).ConfigureAwait(false);
+            worktrees, paneId, profile.Label, workingDirectory, request.IsolateInWorktree == true && !request.RunUnisolated).ConfigureAwait(false);
         if (admitted.Decision is { } decision)
         {
             return new LaunchedSession(string.Empty, name, null, decision);
@@ -137,9 +150,17 @@ public sealed class SessionLauncher(
 
             var brainInstruction = await composer.BrainInstructionAsync(request).ConfigureAwait(false);
             var brain = await composer.BrainAsync(request).ConfigureAwait(false);
+            var selection = McpServerRegistryFilter.EffectiveProviderSelection(request.EnabledMcpServerNames, profile);
+            if (selection is not null && composer.BrainServer(brain) is { } brainServer && !selection.Contains(brainServer))
+            {
+                selection = selection is ExactMcpServerSelection exact
+                    ? new ExactMcpServerSelection(exact.Append(brainServer)) { AssistantManaged = exact.AssistantManaged }
+                    : selection.Append(brainServer).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            }
             var manager = new WorkspaceAgentChannel(desks, registry).Manager(hosted.PlacedWorkspaceId ?? request.WorkspaceId);
             var instructed = request with
             {
+                EnabledMcpServerNames = selection,
                 LaunchOptions = SessionStartComposer.WithWorktreeConfinement(
                     SessionStartComposer.WithInstructions(request.LaunchOptions, request.SystemPrompt, request.ProjectJobId is not null, brainInstruction,
                         brain, manager),
@@ -193,6 +214,27 @@ public sealed class SessionLauncher(
             _pluginOwners.Add(hosted, pluginId);
         }
         return new LaunchedSession(paneId, name, promptDelivered, UnisolatedNotice: admitted.Notice, RoleWarning: request.RoleWarning);
+    }
+
+    private async Task<string> _DefaultWorkingDirectoryAsync(string workspaceId, string paneId)
+    {
+        var projectIds = await RunExclusiveAsync(() => Workspaces.Workspaces.FirstOrDefault(desk => desk.Id == workspaceId)?
+            .Panes.Select(pane => pane.ProjectId).OfType<string>().Where(id => id.Length > 0).Distinct().Take(2).ToArray() ?? [])
+            .ConfigureAwait(false);
+        if (projectIds is [var projectId]
+            && (await composer.FindProjectAsync(projectId).ConfigureAwait(false))?.SourceDirectory is { Length: > 0 } directory
+            && Directory.Exists(directory))
+        {
+            return directory;
+        }
+
+        return await _CreateScratchAsync(paneId).ConfigureAwait(false);
+    }
+
+    private async Task<string> _CreateScratchAsync(string paneId)
+    {
+        await SessionScratchCleanup.PendingFor(paneId).ConfigureAwait(false);
+        return SessionScratch.Create(paneId, message => logger?.LogWarning("{Message}", message));
     }
 
     // Hosted, registered and recorded, in that order; null when the desk stopped holding sessions meanwhile.
