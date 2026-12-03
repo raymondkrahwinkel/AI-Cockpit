@@ -87,6 +87,9 @@ internal sealed class DesktopSessionSeams(Func<CockpitViewModel> cockpit)
     public Task<bool> RenamePluginSessionsWorkspaceAsync(string pluginId, string workspaceId, string name) =>
         UiThreadCall.Uncapped(() => _Workspaces.RenamePluginSessionsWorkspaceAsync(pluginId, workspaceId, name));
 
+    public Task<bool> SetPluginSessionsWorkspaceManagerAsync(string pluginId, string workspaceId, string? paneId, Func<bool> canAssign) =>
+        UiThreadCall.Uncapped(() => _Workspaces.SetPluginSessionsWorkspaceManagerAsync(pluginId, workspaceId, paneId, canAssign));
+
     public Task RenameWorkspaceAsync(string workspaceId, string name) =>
         UiThreadCall.RunAsync(() => cockpit().Workspaces.RenameWorkspaceAsync((workspaceId, name)));
 

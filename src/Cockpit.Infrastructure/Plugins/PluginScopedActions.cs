@@ -66,6 +66,8 @@ public sealed class PluginScopedActions(string pluginId, string pluginName, ICoc
 
     public bool SupportsSessionDesks => services.GetService<ISessionLauncher>() is SessionLauncher;
 
+    public bool SupportsSessionDeskManager => SupportsSessionDesks;
+
     public async Task<IReadOnlyList<PluginSessionDesk>> GetSessionDesksAsync()
     {
         var settings = await _LocalLauncher().GetWorkspacesAsync().ConfigureAwait(false);
@@ -86,6 +88,12 @@ public sealed class PluginScopedActions(string pluginId, string pluginName, ICoc
     }
 
     private static PluginSessionDesk _SessionDesk(Workspace workspace) => new(workspace.Id, workspace.Name, workspace.Type.Id);
+
+    public Task<bool> SetSessionDeskManagerAsync(string deskId, string? paneId) =>
+        _LocalLauncher().SetPluginSessionsWorkspaceManagerAsync(pluginId, deskId, paneId);
+
+    public Task<string?> GetSessionDeskManagerAsync(string deskId) =>
+        _LocalLauncher().GetSessionDeskManagerAsync(deskId);
 
     public Task<bool> CloseSessionAsync(string paneId) => _LocalLauncher().ClosePluginSessionAsync(paneId, pluginId);
 

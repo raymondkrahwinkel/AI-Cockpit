@@ -42,6 +42,9 @@ public interface ISessionDesks
     Task<bool> RenamePluginSessionsWorkspaceAsync(string pluginId, string workspaceId, string name) =>
         throw new NotSupportedException("This host cannot rename plugin-owned desks.");
 
+    Task<bool> SetPluginSessionsWorkspaceManagerAsync(string pluginId, string workspaceId, string? paneId, Func<bool> canAssign) =>
+        throw new NotSupportedException("This host cannot assign managers of plugin-owned desks.");
+
     /// <summary>
     /// Renames the desk with <paramref name="workspaceId"/>.
     /// </summary>

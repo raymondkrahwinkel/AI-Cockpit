@@ -716,7 +716,8 @@
     <!-- 3.115.0 (AC-2442): ICockpitHost.GetAssistantBrainAsync and PluginBrainRef (default null); requires host 0.193.0, contract stays 3. -->
     <Version>3.115.0</Version>
     <!-- 3.116.0 (AC-2445): AssistantChannelRow.Images; requires host 0.194.0, contract stays 3. -->
-    <Version>3.116.0</Version>
+    <!-- 3.117.0 (AC-2490): plugin session desk manager actions; requires host 0.195.0, contract stays 3. -->
+    <Version>3.117.0</Version>
     <AssemblyVersion>1.17.0.0</AssemblyVersion>
     <PackageId>Cockpit.Plugins.Abstractions</PackageId>
     <Title>Cockpit Plugin SDK</Title>

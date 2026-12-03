@@ -485,7 +485,8 @@
     <!-- 0.193.0 (AC-2442): a plugin can read the assistant's brain (SDK 3.115.0). -->
     <VersionPrefix>0.193.0</VersionPrefix>
     <!-- 0.194.0 (AC-2445): the operator's images on an assistant channel row (SDK 3.116.0). -->
-    <VersionPrefix>0.194.0</VersionPrefix>
+    <!-- 0.195.0 (AC-2490): plugin session desk manager actions (SDK 3.117.0). -->
+    <VersionPrefix>0.195.0</VersionPrefix>
 
     <Authors>Raymond Krahwinkel</Authors>
     <Company>Krahwinkel-IT</Company>

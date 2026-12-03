@@ -170,6 +170,7 @@ public class AssistantSpawnProjectIsolationTests
         ICockpitActions plugin = new PluginScopedActions("owner", "Owner", shared, provider);
         ICockpitActions other = new PluginScopedActions("other", "Other", shared, provider);
         Assert.True(plugin.SupportsSessionDesks);
+        Assert.True(plugin.SupportsSessionDeskManager);
         Assert.Contains(await plugin.GetSessionDesksAsync(), candidate => candidate.Id == operatorDeskId);
         var desks = await Task.WhenAll(plugin.CreateSessionDeskAsync(" Release "), plugin.CreateSessionDeskAsync("release"));
         var desk = desks[0];
@@ -189,6 +190,18 @@ public class AssistantSpawnProjectIsolationTests
         Assert.Contains("outside", (await plugin.StartSessionAsync(request with { McpServers = ["other-project-server"] })).Error);
         var paneId = Assert.IsType<string>((await plugin.StartSessionAsync(request)).PaneId);
         Assert.Equal(deskId, Dispatcher.UIThread.Invoke(() => managedCockpit.Sessions.Single(session => session.PaneId == paneId).WorkspaceId));
+        var siblingDesk = await plugin.CreateSessionDeskAsync("Another release");
+        Assert.False(await plugin.SetSessionDeskManagerAsync(siblingDesk.Id, paneId));
+        Assert.False(await plugin.SetSessionDeskManagerAsync(operatorDeskId, null));
+        var otherPaneId = Assert.IsType<string>((await other.StartSessionAsync(request with { McpServers = ["project-server"] })).PaneId);
+        Assert.False(await plugin.SetSessionDeskManagerAsync(deskId, otherPaneId));
+        Assert.True(await other.CloseSessionAsync(otherPaneId));
+        Assert.True(await plugin.SetSessionDeskManagerAsync(deskId, paneId));
+        Assert.Equal(paneId, await other.GetSessionDeskManagerAsync(deskId));
+        Assert.False(await other.SetSessionDeskManagerAsync(deskId, null));
+        Assert.Equal(paneId, await plugin.GetSessionDeskManagerAsync(deskId));
+        Assert.True(await plugin.SetSessionDeskManagerAsync(deskId, null));
+        Assert.Null(await plugin.GetSessionDeskManagerAsync(deskId));
         mounts.Bind(paneId, new SessionMcpContext(managedProject, Repository, null, "work"));
         mounts.Grant(paneId, ["project-server"]);
         Assert.False((await other.AddSessionMcpServerAsync(paneId, "owner-endpoint")).Ok);
@@ -201,6 +214,7 @@ public class AssistantSpawnProjectIsolationTests
         Assert.Contains((await plugin.GetSessionMcpSetAsync(paneId)).Servers, server => server.Name == "owner-endpoint");
         Assert.False(await other.CloseSessionAsync(paneId));
         Assert.True(await plugin.CloseSessionAsync(paneId));
+        Assert.False(await plugin.SetSessionDeskManagerAsync(deskId, paneId));
 
         // AC-2394: a plugin's brain is the session's whole brain only as a registered source serves it and no other
         // brain stands; its server is then allowed, without it or for any other brain the server stays outside.

@@ -47,6 +47,19 @@ public sealed class SessionLauncher(
     internal Task<bool> RenamePluginSessionsWorkspaceAsync(string pluginId, string workspaceId, string name) =>
         desks.RenamePluginSessionsWorkspaceAsync(pluginId, workspaceId, name);
 
+    internal Task<bool> SetPluginSessionsWorkspaceManagerAsync(string pluginId, string workspaceId, string? paneId) =>
+        desks.SetPluginSessionsWorkspaceManagerAsync(pluginId, workspaceId, paneId, () =>
+            paneId is null || FindPluginSession(paneId, pluginId) is { IsTerminal: false } session
+                && session.PlacedWorkspaceId == workspaceId);
+
+    internal async Task<string?> GetSessionDeskManagerAsync(string workspaceId)
+    {
+        await desks.GetWorkspacesAsync().ConfigureAwait(false);
+        var channel = new WorkspaceAgentChannel(desks, registry);
+        var manager = await channel.RunAsync(() => channel.Manager(workspaceId)).ConfigureAwait(false);
+        return manager == AssistantIdentity.PaneId ? null : manager;
+    }
+
     public bool CanCloseWorkspace(string workspaceId) => desks.CanCloseWorkspace(workspaceId);
 
     public bool ProfileHasTtyRoute(SessionProfile profile) => hosting.CanHost(PaneSessionKind.Tty) && TtyRoute.Exists(profile, ttyProviders);
