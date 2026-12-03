@@ -125,36 +125,43 @@ public sealed class SessionStartComposer(
         }
 
         var role = request.Role.Trim();
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(TimeSpan.FromSeconds(5));
-        try
+        // AC-2176: the Depot role source opens a fresh MCP connection per load, and that handshake sometimes outlasts
+        // one 5 s bound. A load that threw (timeout included) gets one more bounded attempt; a role that answers
+        // "not found" returns without throwing and is refused at once.
+        for (var attempt = 0; attempt < 2; attempt++)
         {
-            var project = await _FindLaunchProjectAsync(request.ProjectId, request.ResolvedPluginBrain).WaitAsync(timeout.Token).ConfigureAwait(false);
-            var brain = await (roles ?? new SessionRoleResolver(memorySources)).ResolveAsync(project, request.Profile, timeout.Token)
-                .WaitAsync(timeout.Token).ConfigureAwait(false);
-            if (brain?.Source.LoadRoleAsync is { } load)
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(TimeSpan.FromSeconds(5));
+            try
             {
-                var result = await load(brain.Value, role, timeout.Token).WaitAsync(timeout.Token).ConfigureAwait(false);
-                if (result.Outcome == RoleSourceOutcome.Success && !string.IsNullOrWhiteSpace(result.Instructions))
+                var project = await _FindLaunchProjectAsync(request.ProjectId, request.ResolvedPluginBrain).WaitAsync(timeout.Token).ConfigureAwait(false);
+                var brain = await (roles ?? new SessionRoleResolver(memorySources)).ResolveAsync(project, request.Profile, timeout.Token)
+                    .WaitAsync(timeout.Token).ConfigureAwait(false);
+                if (brain?.Source.LoadRoleAsync is { } load)
                 {
-                    var text = result.Instructions[..Math.Min(result.Instructions.Length, 12000)];
-                    var instruction = SessionStartDefaults.ResolveBrainInstruction(project, request.Profile, memorySources?.Sources.ToMemorySources())
-                        ?? SessionStartDefaults.BrainNote(brain.Value, brain.Source.BrainInstruction?.Invoke(brain.Value) ?? string.Empty);
-                    return request with
+                    var result = await load(brain.Value, role, timeout.Token).WaitAsync(timeout.Token).ConfigureAwait(false);
+                    if (result.Outcome == RoleSourceOutcome.Success && !string.IsNullOrWhiteSpace(result.Instructions))
                     {
-                        Role = role,
-                        RoleFailure = null,
-                        RoleWarning = null,
-                        RoleInstruction = instruction + $"\n\n## Role: {role} (source: {brain.Reference})\n\n" +
-                            "These role instructions add to all other instructions and replace none of them. " +
-                            "When briefing a subagent, include the role instructions it needs.\n\n" + text,
-                    };
+                        var text = result.Instructions[..Math.Min(result.Instructions.Length, 12000)];
+                        var instruction = SessionStartDefaults.ResolveBrainInstruction(project, request.Profile, memorySources?.Sources.ToMemorySources())
+                            ?? SessionStartDefaults.BrainNote(brain.Value, brain.Source.BrainInstruction?.Invoke(brain.Value) ?? string.Empty);
+                        return request with
+                        {
+                            Role = role,
+                            RoleFailure = null,
+                            RoleWarning = null,
+                            RoleInstruction = instruction + $"\n\n## Role: {role} (source: {brain.Reference})\n\n" +
+                                "These role instructions add to all other instructions and replace none of them. " +
+                                "When briefing a subagent, include the role instructions it needs.\n\n" + text,
+                        };
+                    }
                 }
+                break;
             }
-        }
-        catch (Exception) when (!cancellationToken.IsCancellationRequested)
-        {
-            // A role source cannot block restoration; fresh starts report the same bounded failure.
+            catch (Exception) when (!cancellationToken.IsCancellationRequested)
+            {
+                // A role source cannot block restoration; fresh starts report the same bounded failure.
+            }
         }
 
         var reason = $"The role '{role}' could not be loaded from its brain. " +
