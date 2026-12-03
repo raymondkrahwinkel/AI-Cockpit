@@ -69,6 +69,7 @@ internal sealed partial class HostBrowserView : BrowserView
     public override void Reload() => _Queue("tab.reload", true);
     internal override void Find(string text, bool forward, bool next) =>
         _Queue("tab.find", new BrowserFindRequest(++_findRevision, text, forward, next));
+    internal override void CancelDownload(uint id) => _Queue("tab.cancelDownload", id);
 
     // AC-2148: the host runs calls one at a time, so a page that never answers may hold its queue only this long.
     private static readonly TimeSpan DevToolsDeadline = TimeSpan.FromSeconds(10);
@@ -295,6 +296,7 @@ internal sealed partial class HostBrowserView : BrowserView
                     OnTitleChanged(state.Title);
                     OnLoadingChanged(state.Loading, state.Back, state.Forward);
                     OnAudibleChanged(state.Audible);
+                    OnDownloadsChanged(state.Downloads ?? []);
                     if (state.FindResult is { } find && find.Revision == _findRevision)
                     {
                         OnFindResultChanged(find.Count, find.Active);
@@ -383,6 +385,8 @@ internal sealed partial class HostBrowserView : BrowserView
         _ime.Cancel();
         _faulted = true;
         Failure = reason;
+        OnDownloadsChanged(Downloads.Select(download => download.Phase == DownloadPhase.Running
+            ? download with { Phase = DownloadPhase.Failed } : download).ToArray());
         _commands.Writer.TryComplete();
         OnTitleChanged("Browser stopped");
         OnLoadingChanged(false, false, false);

@@ -1,4 +1,5 @@
 using Avalonia.Controls;
+using Cockpit.Plugin.Browser.Ipc;
 
 namespace Cockpit.Plugin.Browser.UI.Engine;
 
@@ -19,6 +20,8 @@ internal abstract class BrowserView : Control
     public event Action? OperatorInput;
     public event Action<string, string>? SubmitHeld;
     internal event Action<int, int>? FindResultChanged;
+    internal event Action? DownloadsChanged;
+    internal IReadOnlyList<BrowserDownloadNotice> Downloads { get; private set; } = [];
 
     protected void OnAddressChanged(string address) => AddressChanged?.Invoke(address);
     protected void OnTitleChanged(string title) => TitleChanged?.Invoke(title);
@@ -31,6 +34,16 @@ internal abstract class BrowserView : Control
     protected void OnSubmitHeld(string method, string url) => SubmitHeld?.Invoke(method, url);
     protected void OnFindResultChanged(int count, int active) => FindResultChanged?.Invoke(count, active);
     internal virtual void Find(string text, bool forward, bool next) { }
+    internal virtual void CancelDownload(uint id) { }
+
+    protected void OnDownloadsChanged(IReadOnlyList<BrowserDownloadNotice> downloads)
+    {
+        if (Downloads.SequenceEqual(downloads) == false)
+        {
+            Downloads = downloads;
+            DownloadsChanged?.Invoke();
+        }
+    }
 
     public abstract void Navigate(string url);
     public abstract void GoBack();
