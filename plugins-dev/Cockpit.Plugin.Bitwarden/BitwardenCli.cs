@@ -98,8 +98,18 @@ internal sealed partial class BitwardenCli(Func<string, string?> resolveManagedC
         null or "" => UsServer,
         { } value when value.Equals("us", StringComparison.OrdinalIgnoreCase) => UsServer,
         { } value when value.Equals("eu", StringComparison.OrdinalIgnoreCase) => "https://vault.bitwarden.eu",
-        { } value => value,
+        { } value => Validated(value),
     };
+
+    // An own address must be a plain absolute https URL (http only for loopback) without credentials, query or fragment, so it never
+    // carries a secret that bws could quote back. The refusal does not repeat the address.
+    private static string Validated(string value) =>
+        Uri.TryCreate(value, UriKind.Absolute, out var uri)
+        && (uri.Scheme == Uri.UriSchemeHttps || (uri.Scheme == Uri.UriSchemeHttp && uri.IsLoopback))
+        && uri.UserInfo.Length == 0 && uri.Query.Length == 0 && uri.Fragment.Length == 0
+        && !value.Contains('@') && !value.Contains('?') && !value.Contains('#')
+            ? value
+            : throw new BitwardenException("server address refused: use https://host[:port][/path] without credentials, ? or #");
 
     // Maps bws's stderr to a short reason (what callers compare on) plus the first substantive line bws printed.
     internal static BitwardenException Classify(string standardError, string token = "")
@@ -137,9 +147,6 @@ internal sealed partial class BitwardenCli(Func<string, string?> resolveManagedC
             }
 
             line = SecretShapes().Replace(line, "***");
-            // A pasted server address can carry secrets and bws may quote it back, valid or not: drop credentials, query and fragment.
-            line = UrlUserInfo().Replace(line, "***@");
-            line = UrlQueryOrFragment().Replace(line, string.Empty);
             return line.Length > 200 ? line[..200] : line;
         }
 
@@ -152,12 +159,6 @@ internal sealed partial class BitwardenCli(Func<string, string?> resolveManagedC
     // An access token (0.<id>.<secret>[:<key>]) or a bearer value, even when it is not the one the connection holds.
     [GeneratedRegex(@"\b0\.[0-9a-f-]{36}\.\S+|bearer\s+\S+", RegexOptions.IgnoreCase)]
     private static partial Regex SecretShapes();
-
-    [GeneratedRegex(@"[^\s/@""'<>]+@")]
-    private static partial Regex UrlUserInfo();
-
-    [GeneratedRegex(@"[?#]\S*")]
-    private static partial Regex UrlQueryOrFragment();
 
     // Lenient: entries without a usable id or name are skipped; only a response that is not a JSON array is an error.
     internal static List<(string Id, string Name)> ParseProjects(string json) => _Parse(json, "name");
