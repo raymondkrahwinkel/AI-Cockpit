@@ -2492,11 +2492,13 @@ public partial class SessionViewModel : SessionPanelViewModel, ITransientService
         return true;
     }
 
-    public override void InjectAndSubmit(string text)
+    public override void InjectAndSubmit(string text) => SubmitInjectedDraft(new Draft(text, [], null));
+
+    protected override void SubmitInjectedDraft(Draft draft)
     {
-        if (!string.IsNullOrWhiteSpace(text) && !IsClosing && !IsReadingChild && SendCommand.CanExecute(null))
+        if (!string.IsNullOrWhiteSpace(draft.Text) && !IsClosing && !IsReadingChild && SendCommand.CanExecute(null))
         {
-            SendCommand.Execute(new Draft(text, [], null));
+            SendCommand.Execute(draft);
         }
     }
 
@@ -2516,10 +2518,10 @@ public partial class SessionViewModel : SessionPanelViewModel, ITransientService
         }
     }
 
-    internal override Task<PromptSubmission> SubmitInjectedPromptAsync(string text) =>
+    internal override Task<PromptSubmission> SubmitInjectedPromptAsync(Draft draft) =>
         IsClosing || IsReadingChild || !SendCommand.CanExecute(null)
             ? Task.FromResult(PromptSubmission.Failed)
-            : _SendComposerAsync(new Draft(text, [], null), ownsDraft: false, reportDelivery: true);
+            : _SendComposerAsync(draft, ownsDraft: false, reportDelivery: true);
 
     internal Task<PromptSubmission> SubmitAssistantDraftAsync(Draft draft, bool ownsDraft, Action? returnQueuedDraft)
         => IsClosing || IsReadingChild || !SendCommand.CanExecute(null)

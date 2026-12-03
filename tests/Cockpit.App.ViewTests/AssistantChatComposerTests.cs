@@ -1,3 +1,4 @@
+using System.Net;
 using System.Runtime.CompilerServices;
 using System.Threading.Channels;
 using Avalonia.Controls;
@@ -15,6 +16,7 @@ using Cockpit.Core.ModelIntelligence;
 using Cockpit.Core.Profiles;
 using Cockpit.Core.Sessions;
 using Cockpit.Core.Swarm;
+using Cockpit.Infrastructure.BackendApi;
 using Cockpit.Infrastructure.Mcp;
 using Cockpit.Infrastructure.Sessions;
 using Cockpit.Infrastructure.ModelIntelligence;
@@ -150,6 +152,7 @@ public class AssistantChatComposerTests
         await _FailedSendReturnsDraftAsync(newChip: true);
         await _FailedSendReturnsDraftAsync(newReply: true);
         await _FailedQueuedSendReturnsDraftAsync();
+        await _FailedRemoteSendReturnsDraftOnceAsync();
         await _InjectionsLeaveDraftAndReplyUntouchedAsync();
         await _SwarmImageLeavesOperatorDraftUntouchedAsync();
 
@@ -393,7 +396,7 @@ public class AssistantChatComposerTests
         session.InputText = "operator text";
         session.IsBusy = true;
 
-        Assert.Equal(PromptSubmission.Sent, await session.SubmitInjectedPromptAsync("mid-turn injection"));
+        Assert.Equal(PromptSubmission.Sent, await session.SubmitInjectedPromptAsync(new Draft("mid-turn injection", [], null)));
         await driver.Received(1).SendUserMessageAsync("mid-turn injection",
             Arg.Is<IReadOnlyList<ImageAttachment>?>(images => images == null || images.Count == 0), Arg.Any<CancellationToken>());
         var directFailure = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -412,11 +415,11 @@ public class AssistantChatComposerTests
             await (session.SendCommand.ExecutionTask ?? Task.CompletedTask);
         }
 
-        Assert.Equal(PromptSubmission.Failed, await session.SubmitInjectedPromptAsync(" "));
+        Assert.Equal(PromptSubmission.Failed, await session.SubmitInjectedPromptAsync(new Draft(" ", [], null)));
         var fail = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         driver.SendUserMessageAsync("failed injection", Arg.Any<IReadOnlyList<ImageAttachment>?>(), Arg.Any<CancellationToken>())
             .Returns(_ => fail.Task);
-        Task<PromptSubmission> submitting = session.SubmitInjectedPromptAsync("failed injection");
+        Task<PromptSubmission> submitting = session.SubmitInjectedPromptAsync(new Draft("failed injection", [], null));
         Assert.False(submitting.IsCompleted);
         fail.SetException(new InvalidOperationException("injection failed"));
         Assert.Equal(PromptSubmission.Failed, await submitting);
@@ -426,6 +429,37 @@ public class AssistantChatComposerTests
         Assert.Same(reply, session.PendingReplyTo);
         await session.SendCommand.ExecuteAsync(null);
         Assert.Contains(session.Transcript, row => row.Text == "operator text" && row.ReplyTo == reply);
+    }
+
+    private static async Task _FailedRemoteSendReturnsDraftOnceAsync()
+    {
+        var http = new HttpClient(new _RefusedSubmit()) { BaseAddress = new Uri("https://backend.invalid/") };
+        using var client = new BackendApiClient(http, TimeProvider.System, "api/v1/events");
+        var remote = new RemoteSessionHandle(client, "remote", isAssistant: false);
+        var control = Substitute.For<ISessionControl>();
+        control.IsRunning.Returns(true);
+        control.SubmitAsync(Arg.Any<QueuedPrompt>(), Arg.Any<bool>())
+            .Returns(call => remote.SubmitAsync(call.Arg<QueuedPrompt>(), call.Arg<bool>()));
+        remote.TurnFailedToStart += (prompt, exception) =>
+            control.TurnFailedToStart += Raise.Event<Action<QueuedPrompt, Exception>>(prompt, exception);
+        var controls = Substitute.For<ISessionControlFactory>();
+        controls.Create(Arg.Any<Func<string>>()).Returns(control);
+        await using var session = new SessionViewModel(controls) { InputText = "unsent image" };
+        session.AddPastedImage(Png);
+
+        await session.SendCommand.ExecuteAsync(null);
+        Dispatcher.UIThread.RunJobs();
+
+        Assert.Equal("unsent image", session.InputText);
+        Assert.Single(session.PendingAttachments);
+        session.TakeDraft();
+        Assert.False(session.RecallLastQueuedMessage());
+    }
+
+    private sealed class _RefusedSubmit : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
     }
 
     private static async Task<(SessionViewModel Session, ISessionDriver Driver)> _StartDraftSessionAsync(

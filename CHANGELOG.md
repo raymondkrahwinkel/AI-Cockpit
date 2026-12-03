@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Sending in the assistant or session chat clears the text and image chips together. A failed send preserves the draft for editing, and injected messages leave the operator's draft in place.
+- Sending in the assistant or session chat clears the text and image chips together. A failed send restores the draft once, and injected messages leave the operator's draft in place. The first message from Simple Home carries its images even if the session is still starting.
 
 - Codex sessions no longer pick their own ChatGPT Depot app, which failed with "Connection failed"; Depot now comes only through the Cockpit gateway (Codex provider 0.17.3).
 

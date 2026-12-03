@@ -939,7 +939,7 @@ public partial class TtyViewModel : SessionPanelViewModel, ITransientService
             {
                 return Task.FromResult(false);
             }
-            HoldPrompt(prompt);
+            HoldPrompt(new Draft(prompt, [], null));
             return Task.FromResult(true);
         }
         if (!CanTakeAPrompt || PromptSink is not { } sink)
@@ -958,15 +958,15 @@ public partial class TtyViewModel : SessionPanelViewModel, ITransientService
         return Task.FromResult(true);
     }
 
-    internal override async Task<PromptSubmission> SubmitInjectedPromptAsync(string text)
+    internal override async Task<PromptSubmission> SubmitInjectedPromptAsync(Draft draft)
     {
-        if (string.IsNullOrWhiteSpace(text))
+        if (string.IsNullOrWhiteSpace(draft.Text))
         {
             return PromptSubmission.Failed;
         }
 
         bool canSendNow = CanTakeAPrompt;
-        if (!await SendPromptAsync(text))
+        if (!await SendPromptAsync(draft.Text))
         {
             return PromptSubmission.Failed;
         }
