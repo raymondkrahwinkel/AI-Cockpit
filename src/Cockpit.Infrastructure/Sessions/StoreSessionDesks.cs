@@ -79,6 +79,17 @@ public sealed class StoreSessionDesks(WorkspaceSettings workspaces, IWorkspaceSe
         return renamed;
     }
 
+    public async Task<bool> SetPluginSessionsWorkspaceManagerAsync(string pluginId, string workspaceId, string? paneId, Func<bool> canAssign)
+    {
+        var assigned = false;
+        await _ApplyAsync(() =>
+        {
+            assigned = _workspaces.FindPluginSessionsWorkspace(pluginId, workspaceId) is not null && canAssign();
+            return assigned ? _workspaces.WithManager(workspaceId, paneId) : _workspaces;
+        }).ConfigureAwait(false);
+        return assigned;
+    }
+
     public Task SelectWorkspaceAsync(string workspaceId) => _ApplyAsync(() => _workspaces.WithActive(workspaceId));
 
     public Task MoveWorkspaceAsync(string workspaceId, int index) => _ApplyAsync(() => _workspaces.WithMoved(workspaceId, index));

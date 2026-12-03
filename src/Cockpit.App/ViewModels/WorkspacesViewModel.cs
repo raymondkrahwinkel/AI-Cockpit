@@ -364,7 +364,12 @@ public sealed partial class WorkspacesViewModel : ObservableObject, ISingletonSe
     internal async Task<bool> RenamePluginSessionsWorkspaceAsync(string pluginId, string workspaceId, string name) =>
         await _ApplyPluginDeskAsync(settings => settings.FindPluginSessionsWorkspace(pluginId, workspaceId) is { } desk
             ? desk with { Name = name }
-            : null) is not null;
+            : null, (previous, current) => previous.Name == current.Name) is not null;
+
+    internal async Task<bool> SetPluginSessionsWorkspaceManagerAsync(string pluginId, string workspaceId, string? paneId, Func<bool> canAssign) =>
+        await _ApplyPluginDeskAsync(settings => settings.FindPluginSessionsWorkspace(pluginId, workspaceId) is { } desk && canAssign()
+            ? desk with { ManagerPaneId = paneId }
+            : null, (previous, current) => previous.ManagerPaneId == current.ManagerPaneId) is not null;
 
     internal Task SetManagerAsync(string workspaceId, string? paneId) =>
         _ApplyAsync(Settings.WithManager(workspaceId, paneId));
@@ -929,7 +934,8 @@ public sealed partial class WorkspacesViewModel : ObservableObject, ISingletonSe
         }
     }
 
-    private async Task<Workspace?> _ApplyPluginDeskAsync(Func<WorkspaceSettings, Workspace?> change)
+    private async Task<Workspace?> _ApplyPluginDeskAsync(
+        Func<WorkspaceSettings, Workspace?> change, Func<Workspace, Workspace, bool>? canReapply = null)
     {
         await InitializeAsync();
         await _workspaceSaves.WaitAsync();
@@ -967,8 +973,8 @@ public sealed partial class WorkspacesViewModel : ObservableObject, ISingletonSe
                 }
 
                 var current = settings.Workspaces.FirstOrDefault(workspace => workspace.Id == desk.Id);
-                return current is not null && current.Name == previous.Name
-                    ? settings.WithUpdated(current with { Name = desk.Name })
+                return current is not null && canReapply?.Invoke(previous, current) == true && change(settings) is { } updated
+                    ? settings.WithUpdated(updated)
                     : settings;
             }
         }

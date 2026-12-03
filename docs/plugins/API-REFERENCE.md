@@ -1670,6 +1670,9 @@ public interface ICockpitActions
     Task<IReadOnlyList<PluginSessionDesk>> GetSessionDesksAsync();
     Task<PluginSessionDesk> CreateSessionDeskAsync(string name);
     Task<bool> RenameSessionDeskAsync(string deskId, string name);
+    bool SupportsSessionDeskManager { get; }                                                // default false
+    Task<bool> SetSessionDeskManagerAsync(string deskId, string? paneId);
+    Task<string?> GetSessionDeskManagerAsync(string deskId);
     Task<string> DelegateAsync(string profileLabel, string prompt,
                                string? workingDirectory = null, TimeSpan? timeout = null);   // default throws
     Task<string> DelegateAsync(string profileLabel, string prompt, string? workingDirectory,
@@ -1755,6 +1758,13 @@ have the same display name. Creating a desk leaves the active desk selected.
 Ownership survives a host restart. Desk creation and renaming require no additional consent. The operator controls
 deletion. Check the current list by id before starting a session and create a replacement if the id is gone.
 An operator rename keeps the id. If the desk disappears between lookup and start, the explicit id is refused.
+
+Check `SupportsSessionDeskManager` before using the manager actions. `SetSessionDeskManagerAsync` returns false
+unless the caller owns the Sessions desk and the supplied pane is a live agent session started by that plugin on
+the same desk. Pass null to clear the assignment on an owned desk. The operator can replace or clear the manager.
+`GetSessionDeskManagerAsync` reads the effective manager of any Sessions desk and returns null for an unknown desk
+or when the assistant manages it. The assistant takes over when the manager closes or moves away.
+These actions require SDK 3.117.0. Use `minHostVersion` 0.195.0 when manager support is required.
 
 Set `minHostVersion` to `0.191.0` if your plugin requires desk actions. For optional support on earlier hosts that
 already support request-based session start, probe the loaded interface by name. Put typed desk calls in a separate

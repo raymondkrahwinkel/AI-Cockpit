@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- AC-2490: Plugins can assign one of their live sessions to manage their own Sessions desk and clear the assignment to return it to the assistant (Plugin SDK 3.117.0, Cockpit 0.195.0).
+
 - Choose US, EU, or a custom HTTPS address when adding a Bitwarden connection (Bitwarden 0.4.1).
 
 - Sending in the assistant or session chat clears the text and image chips together. A failed send restores the draft once, and injected messages leave the operator's draft in place. The first message from Simple Home carries its images even if the session is still starting.

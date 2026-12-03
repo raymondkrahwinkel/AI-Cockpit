@@ -51,6 +51,17 @@ public interface ICockpitActions
     Task<bool> RenameSessionDeskAsync(string deskId, string name) =>
         throw new NotSupportedException("This host cannot rename session desks.");
 
+    /// <summary>Whether the host supports reading and assigning session desk managers.</summary>
+    bool SupportsSessionDeskManager => false;
+
+    /// <summary>Assigns this plugin's live session on its own Sessions desk as manager, or clears the assignment with null. Returns false if refused.</summary>
+    Task<bool> SetSessionDeskManagerAsync(string deskId, string? paneId) =>
+        throw new NotSupportedException("This host cannot assign session desk managers.");
+
+    /// <summary>Returns the effective manager's pane ID, or null for an unknown desk or when the assistant manages it.</summary>
+    Task<string?> GetSessionDeskManagerAsync(string deskId) =>
+        throw new NotSupportedException("This host cannot read session desk managers.");
+
     /// <summary>Closes a live session started by this plugin through the request-based start. Returns false if refused.</summary>
     /// <remarks>Set <c>minHostVersion</c> to 0.185.0. Ownership lasts for the live pane on the host running the plugin backend.</remarks>
     Task<bool> CloseSessionAsync(string paneId) =>
