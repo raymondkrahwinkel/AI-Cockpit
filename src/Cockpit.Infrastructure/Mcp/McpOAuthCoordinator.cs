@@ -217,7 +217,7 @@ internal sealed class McpOAuthCoordinator(
         // An interactive sign-in stays outside the single-flight gate: the operator pressed the button, this method
         // already cleared the stored token so the flow would actually run, and joining somebody else's silent
         // renewal would make that button do nothing again.
-        var (stage, explained, unreachable, grantRejected) = interactive
+        var (stage, explained, unreachable, grantRejected, upstreamForbidden) = interactive
             ? await _HandshakeAsync(server, interactive: true, renewAt, cancellationToken).ConfigureAwait(false)
             : await _SharedRenewalAsync(server, renewAt, cancellationToken).ConfigureAwait(false);
 
@@ -272,7 +272,8 @@ internal sealed class McpOAuthCoordinator(
                 stage);
         }
 
-        var reason = _ReasonFor(renewed, unreachable, grantRejected, interactive);
+        upstreamForbidden = upstreamForbidden && !grantRejected && !renewed;
+        var reason = _ReasonFor(renewed, unreachable || upstreamForbidden, grantRejected, interactive);
 
         if (!interactive && grantRejected && token is not null)
         {
@@ -291,8 +292,8 @@ internal sealed class McpOAuthCoordinator(
         // An interactive failure is already in front of the operator — they pressed the button and the dialog is
         // waiting on it — so it is not reported a second time through the channel that exists for the automatic path.
         return interactive
-            ? McpOAuthAccess.AuthorizationRequired with { SignInStage = stage, Reason = reason }
-            : _Unauthorized(server, reason, stage);
+            ? McpOAuthAccess.AuthorizationRequired with { SignInStage = stage, Reason = reason, UpstreamForbidden = upstreamForbidden }
+            : _Unauthorized(server, reason, stage, upstreamForbidden);
     }
 
     // AC-646: why a handshake produced no usable credential, told apart since the advice differs — a short-lived
@@ -384,7 +385,7 @@ internal sealed class McpOAuthCoordinator(
 
     // Says it once — written on the way into a state, not on every repeat of the same failure — under one lock so
     // two requests hitting a newly-stale server can't both find nothing recorded and both announce it.
-    private McpOAuthAccess _Unauthorized(McpServerConfig server, McpOAuthAttentionReason reason, McpSignInStage stage)
+    private McpOAuthAccess _Unauthorized(McpServerConfig server, McpOAuthAttentionReason reason, McpSignInStage stage, bool upstreamForbidden = false)
     {
         bool announce;
         bool episodeStarts;
@@ -398,7 +399,9 @@ internal sealed class McpOAuthCoordinator(
 
         if (announce)
         {
-            var guidance = McpOAuthSignInGuidance.For(server.Name, reason);
+            var guidance = upstreamForbidden
+                ? $"{server.Name}: {McpOAuthSignInGuidance.UpstreamForbidden}"
+                : McpOAuthSignInGuidance.For(server.Name, reason);
             logger.LogWarning("MCP server {Server} is unavailable: {Guidance}", server.Name, guidance);
 
             // AC-646: no desktop toast for an unconfirmed renewal, which retries itself. AC-1517: none for a needed
@@ -423,7 +426,7 @@ internal sealed class McpOAuthCoordinator(
             }
         }
 
-        return McpOAuthAccess.AuthorizationRequired with { SignInStage = stage, Reason = reason };
+        return McpOAuthAccess.AuthorizationRequired with { SignInStage = stage, Reason = reason, UpstreamForbidden = upstreamForbidden };
     }
 
     // Only where a sign-in is the cure; an unreachable server or a short-lived token gets nothing from one.
@@ -615,17 +618,20 @@ internal sealed class McpOAuthCoordinator(
                 server.Name,
                 stageRecorder.Reached);
 
-            return new HandshakeOutcome(stageRecorder.Reached, Explained: true, Unreachable: _IsUnreachable(exception), grantWatcher.GrantRejected);
+            return new HandshakeOutcome(stageRecorder.Reached, Explained: true, Unreachable: _IsUnreachable(exception),
+                grantWatcher.GrantRejected, grantWatcher.ForbiddenWithoutChallenge);
         }
         catch (Exception exception)
         {
             // An expected outcome, not an anomaly: with nobody to ask, this is exactly what a refusal to hand a
             // sign-in to a browser looks like. The caller decides what it means by re-reading the store.
             logger.LogInformation(exception, "Could not renew authorization for MCP server {Server} without asking the operator.", server.Name);
-            return new HandshakeOutcome(stageRecorder.Reached, Explained: false, Unreachable: _IsUnreachable(exception), grantWatcher.GrantRejected);
+            return new HandshakeOutcome(stageRecorder.Reached, Explained: false, Unreachable: _IsUnreachable(exception),
+                grantWatcher.GrantRejected, grantWatcher.ForbiddenWithoutChallenge);
         }
 
-        return new HandshakeOutcome(stageRecorder.Reached, Explained: false, Unreachable: false, grantWatcher.GrantRejected);
+        return new HandshakeOutcome(stageRecorder.Reached, Explained: false, Unreachable: false,
+            grantWatcher.GrantRejected, grantWatcher.ForbiddenWithoutChallenge);
     }
 
     internal static HttpClient CreateHttpClient(HttpMessageHandler handler) => new(handler) { Timeout = HttpTimeout };
@@ -677,5 +683,6 @@ internal sealed class McpOAuthCoordinator(
     // AC-457: `Stage` says where a sign-in stopped, `Explained` whether the handshake already logged it.
     // AC-524: `Unreachable` is "nothing answered" vs. a refusal. AC-646: `GrantRejected` is the only real
     // evidence a sign-in is gone — without it "expired" would be a guess.
-    private readonly record struct HandshakeOutcome(McpSignInStage Stage, bool Explained, bool Unreachable, bool GrantRejected);
+    private readonly record struct HandshakeOutcome(
+        McpSignInStage Stage, bool Explained, bool Unreachable, bool GrantRejected, bool UpstreamForbidden = false);
 }

@@ -89,5 +89,14 @@ public class McpOAuthRenewalVerdictTests
         // storm that lasted a second is the same wrong claim as the tool error, just harder to ignore.
         await Task.Delay(TimeSpan.FromMilliseconds(200));
         Assert.Empty(toasts.Shown);
+
+        server.FailNextRefreshes(count: int.MaxValue, status: 403);
+        var blocked = await _Coordinator(store).AcquireAsync(_Server(server.Url), interactive: false);
+        Assert.Equal(McpOAuthAttentionReason.ServerUnreachable, blocked.Reason);
+        Assert.True(blocked.UpstreamForbidden);
+
+        server.FailNextRefreshes(count: 0);
+        var recovered = await _Coordinator(store).AcquireAsync(_Server(server.Url), interactive: false);
+        Assert.Equal(InProcessOAuthMcpServer.RenewedAccessToken, recovered.AccessToken);
     }
 }
