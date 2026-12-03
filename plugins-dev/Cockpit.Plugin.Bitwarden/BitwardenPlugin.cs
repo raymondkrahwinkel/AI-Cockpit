@@ -31,11 +31,11 @@ public sealed class BitwardenPlugin : ICockpitPlugin
         _provider = provider;
 
         _registrations.Add(host.Channel.Handle(BitwardenChannel.Status, async (_, ct) => _Reply(await provider.StatusAsync(ct).ConfigureAwait(false))));
-        _registrations.Add(host.Channel.Handle(BitwardenChannel.Test, async (payload, ct) => _Reply(await provider.TestAsync(_Token(payload), ct).ConfigureAwait(false))));
+        _registrations.Add(host.Channel.Handle(BitwardenChannel.Test, async (payload, ct) => _Reply(await provider.TestAsync(_Token(payload), payload.Deserialize<TokenRequest>(BitwardenChannel.Json)?.Server, ct).ConfigureAwait(false))));
         _registrations.Add(host.Channel.Handle(BitwardenChannel.Add, async (payload, ct) =>
         {
             var request = payload.Deserialize<AddRequest>(BitwardenChannel.Json);
-            return _Reply(await provider.AddAsync(request?.Token.Trim() ?? string.Empty, request?.ProjectId ?? string.Empty, request?.Label, ct).ConfigureAwait(false));
+            return _Reply(await provider.AddAsync(request?.Token.Trim() ?? string.Empty, request?.Server, request?.ProjectId ?? string.Empty, request?.Label, ct).ConfigureAwait(false));
         }));
         _registrations.Add(host.Channel.Handle(BitwardenChannel.Remove, async (payload, ct) =>
             _Reply(await provider.RemoveAsync(_Label(payload), ct).ConfigureAwait(false))));

@@ -44,7 +44,7 @@ internal sealed class BitwardenProvider(BitwardenCli cli, IPluginStorage storage
     public async Task<VaultItemVersion> GetVersionAsync(string reference, CancellationToken cancellationToken)
     {
         var (connection, id, _) = Locate(reference, await _VaultsAsync(cancellationToken).ConfigureAwait(false));
-        using var document = JsonDocument.Parse(await cli.RunAsync(connection.Token, ["secret", "get", id], cancellationToken).ConfigureAwait(false));
+        using var document = JsonDocument.Parse(await cli.RunAsync(connection.Token, connection.Server, ["secret", "get", id], cancellationToken).ConfigureAwait(false));
         return _Version(connection, document.RootElement);
     }
 
@@ -93,7 +93,7 @@ internal sealed class BitwardenProvider(BitwardenCli cli, IPluginStorage storage
 
             if (reference is not null && id is not null)
             {
-                string currentJson = await cli.RunAsync(connection.Token, ["secret", "get", id], cancellationToken).ConfigureAwait(false);
+                string currentJson = await cli.RunAsync(connection.Token, connection.Server, ["secret", "get", id], cancellationToken).ConfigureAwait(false);
                 using var current = JsonDocument.Parse(currentJson);
                 if (expected is not null && _Version(connection, current.RootElement) != expected)
                 {
@@ -139,7 +139,7 @@ internal sealed class BitwardenProvider(BitwardenCli cli, IPluginStorage storage
                 : [id ?? throw new BitwardenException("item missing"), "--value=" + storedValue]);
             try
             {
-                await cli.RunAsync(connection.Token, arguments, cancellationToken).ConfigureAwait(false);
+                await cli.RunAsync(connection.Token, connection.Server, arguments, cancellationToken).ConfigureAwait(false);
             }
             catch (BitwardenException exception) when (exception.Reason == "write permission denied")
             {
@@ -196,24 +196,24 @@ internal sealed class BitwardenProvider(BitwardenCli cli, IPluginStorage storage
             : $"{connections.Count} connections: {string.Join(", ", connections.Select(connection => connection.Label))}");
     }
 
-    // Per connection: is its project still readable with its token. One `project list` per distinct token.
+    // Per connection: is its project still readable with its token. One `project list` per distinct token and server.
     private async Task<List<ConnectionInfo>> _CheckAsync(IReadOnlyList<Connection> connections, CancellationToken cancellationToken)
     {
-        var readable = new Dictionary<string, (HashSet<string>? Ids, string? Error)>(StringComparer.Ordinal);
-        foreach (var token in connections.Select(connection => connection.Token).Distinct(StringComparer.Ordinal))
+        var readable = new Dictionary<(string Token, string? Server), (HashSet<string>? Ids, string? Error)>();
+        foreach (var key in connections.Select(connection => (connection.Token, connection.Server)).Distinct())
         {
             try
             {
-                var projects = BitwardenCli.ParseProjects(await cli.RunAsync(token, ["project", "list"], cancellationToken).ConfigureAwait(false));
-                readable[token] = (projects.Select(project => project.Id).ToHashSet(StringComparer.Ordinal), null);
+                var projects = BitwardenCli.ParseProjects(await cli.RunAsync(key.Token, key.Server, ["project", "list"], cancellationToken).ConfigureAwait(false));
+                readable[key] = (projects.Select(project => project.Id).ToHashSet(StringComparer.Ordinal), null);
             }
             catch (BitwardenException exception)
             {
-                readable[token] = (null, exception.Reason);
+                readable[key] = (null, exception.Shown);
             }
         }
 
-        return connections.Select(connection => readable[connection.Token] switch
+        return connections.Select(connection => readable[(connection.Token, connection.Server)] switch
         {
             (_, { } error) => _Info(connection, error),
             ({ } ids, _) when ids.Contains(connection.ProjectId) => _Info(connection, null),
@@ -236,7 +236,7 @@ internal sealed class BitwardenProvider(BitwardenCli cli, IPluginStorage storage
         var result = new List<VaultItem>();
         foreach (var connection in connections)
         {
-            string json = await cli.RunAsync(connection.Token, ["secret", "list", connection.ProjectId], cancellationToken).ConfigureAwait(false);
+            string json = await cli.RunAsync(connection.Token, connection.Server, ["secret", "list", connection.ProjectId], cancellationToken).ConfigureAwait(false);
             result.AddRange(ItemsIn(json, connection, qualifyNames: connections.Count > 1));
         }
 
@@ -281,7 +281,7 @@ internal sealed class BitwardenProvider(BitwardenCli cli, IPluginStorage storage
     public async Task<string> ResolveAsync(string reference, CancellationToken cancellationToken)
     {
         var (connection, id, field) = Locate(reference, await _VaultsAsync(cancellationToken).ConfigureAwait(false));
-        string json = await cli.RunAsync(connection.Token, ["secret", "get", id], cancellationToken).ConfigureAwait(false);
+        string json = await cli.RunAsync(connection.Token, connection.Server, ["secret", "get", id], cancellationToken).ConfigureAwait(false);
         using var document = JsonDocument.Parse(json);
         string stored = BitwardenCli.ParseValue(json);
         return field is null ? stored : _Fields(stored, _DeclaredFields(document.RootElement))?.GetValueOrDefault(field) ?? throw new BitwardenException("field missing");
@@ -406,21 +406,21 @@ internal sealed class BitwardenProvider(BitwardenCli cli, IPluginStorage storage
         var vaults = new List<(Connection, IReadOnlyList<(string, string)>)>();
         foreach (var connection in connections)
         {
-            vaults.Add((connection, BitwardenCli.ParseSecrets(await cli.RunAsync(connection.Token, ["secret", "list", connection.ProjectId], cancellationToken).ConfigureAwait(false))));
+            vaults.Add((connection, BitwardenCli.ParseSecrets(await cli.RunAsync(connection.Token, connection.Server, ["secret", "list", connection.ProjectId], cancellationToken).ConfigureAwait(false))));
         }
 
         return vaults;
     }
 
     // What the token can read, with the id and secret count of each project. Stores nothing.
-    public async Task<TestReply> TestAsync(string token, CancellationToken cancellationToken)
+    public async Task<TestReply> TestAsync(string token, string? server, CancellationToken cancellationToken)
     {
         try
         {
             var projects = new List<ProjectInfo>();
-            foreach (var (id, name) in BitwardenCli.ParseProjects(await cli.RunAsync(token, ["project", "list"], cancellationToken).ConfigureAwait(false)))
+            foreach (var (id, name) in BitwardenCli.ParseProjects(await cli.RunAsync(token, server, ["project", "list"], cancellationToken).ConfigureAwait(false)))
             {
-                var count = BitwardenCli.ParseSecrets(await cli.RunAsync(token, ["secret", "list", id], cancellationToken).ConfigureAwait(false)).Count;
+                var count = BitwardenCli.ParseSecrets(await cli.RunAsync(token, server, ["secret", "list", id], cancellationToken).ConfigureAwait(false)).Count;
                 projects.Add(new ProjectInfo(id, name, count));
             }
 
@@ -428,12 +428,12 @@ internal sealed class BitwardenProvider(BitwardenCli cli, IPluginStorage storage
         }
         catch (BitwardenException exception)
         {
-            return new TestReply(false, exception.Reason, []);
+            return new TestReply(false, exception.Shown, []);
         }
     }
 
     // Adds one connection for one project the token reads. One token may back several; a project is connected at most once.
-    public async Task<StatusReply> AddAsync(string token, string projectId, string? label, CancellationToken cancellationToken)
+    public async Task<StatusReply> AddAsync(string token, string? server, string projectId, string? label, CancellationToken cancellationToken)
     {
         if (_context.Availability != VaultAvailability.Available)
         {
@@ -443,7 +443,7 @@ internal sealed class BitwardenProvider(BitwardenCli cli, IPluginStorage storage
         string? error;
         try
         {
-            var project = BitwardenCli.ParseProjects(await cli.RunAsync(token, ["project", "list"], cancellationToken).ConfigureAwait(false))
+            var project = BitwardenCli.ParseProjects(await cli.RunAsync(token, server, ["project", "list"], cancellationToken).ConfigureAwait(false))
                 .FirstOrDefault(candidate => candidate.Id == projectId);
             error = project.Id is null
                 ? "the token does not read that project"
@@ -457,12 +457,12 @@ internal sealed class BitwardenProvider(BitwardenCli cli, IPluginStorage storage
 
                     return connections.Any(connection => connection.ProjectId == project.Id)
                         ? (connections, "that project is already connected")
-                        : ([.. connections, new Connection(token, project.Id, project.Name, name)], null);
+                        : ([.. connections, new Connection(token, project.Id, project.Name, name, Server: server)], null);
                 }, cancellationToken).ConfigureAwait(false);
         }
         catch (BitwardenException exception)
         {
-            error = exception.Reason;
+            error = exception.Shown;
         }
 
         return await StatusAsync(cancellationToken, error).ConfigureAwait(false);
@@ -572,7 +572,7 @@ internal sealed class BitwardenProvider(BitwardenCli cli, IPluginStorage storage
         }
     }
 
-    internal sealed record Connection(string Token, string ProjectId, string ProjectName, string Label = "", bool AllowWrites = false);
+    internal sealed record Connection(string Token, string ProjectId, string ProjectName, string Label = "", bool AllowWrites = false, string? Server = null);
 
     internal sealed record ConnectionList(List<Connection> Connections);
 }

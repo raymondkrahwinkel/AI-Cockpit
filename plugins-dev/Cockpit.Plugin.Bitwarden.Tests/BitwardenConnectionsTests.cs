@@ -13,6 +13,92 @@ public sealed class BitwardenConnectionsTests
         var legacy = Assert.Single(BitwardenProvider.ParseConnections("""{"Token":"t1","ProjectId":"p-agents","ProjectName":"Agents"}""", legacyAllowWrites: true));
         Assert.Equal(new Connection("t1", "p-agents", "Agents", "Agents", AllowWrites: true), legacy);
 
+        // A record stored before the server setting has no server, and an empty field means the same: US.
+        Assert.Null(legacy.Server);
+        Assert.Equal("https://vault.bitwarden.com", BitwardenCli.ServerUrl(legacy.Server));
+        Assert.Equal("https://vault.bitwarden.com", BitwardenCli.ServerUrl(" "));
+        Assert.Equal("https://vault.bitwarden.com", BitwardenCli.ServerUrl("US"));
+        Assert.Equal("https://vault.bitwarden.eu", BitwardenCli.ServerUrl(" EU "));
+        Assert.Equal("https://bw.example.test/", BitwardenCli.ServerUrl("https://bw.example.test"));
+        Assert.Equal("https://bw.example.test/", BitwardenCli.ServerUrl("HTTPS://BW.Example.test"));
+
+        // A Warning before the Error block must not decide the classification; only the block counts.
+        var warned = BitwardenCli.Classify("Warning: token cache is stale\nError:\n\nCaused by:\n    0: [401 Unauthorized]\n");
+        Assert.Equal("token invalid (check the server: US or EU)", warned.Reason);
+        Assert.Equal("token invalid (check the server: US or EU): [401 Unauthorized]", warned.Shown);
+
+        // Every bws call gets the plugin's own one-profile config (state_opt_out as the string "true") and no inherited server variable.
+        var directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var inherited = Environment.GetEnvironmentVariable("BWS_SERVER_URL");
+        try
+        {
+            Environment.SetEnvironmentVariable("BWS_SERVER_URL", "https://inherited.invalid");
+            var start = new System.Diagnostics.ProcessStartInfo("bws");
+            BitwardenCli.Configure(start, "tok", "", directory);
+            Assert.False(start.Environment.ContainsKey("BWS_SERVER_URL"));
+            Assert.Equal("cockpit", start.Environment["BWS_PROFILE"]);
+            Assert.Equal("[profiles.cockpit]\nserver_base = \"https://vault.bitwarden.com\"\nstate_opt_out = \"true\"\n", File.ReadAllText(start.Environment["BWS_CONFIG_FILE"]!));
+            BitwardenCli.Configure(start, "tok", "EU", directory);
+            Assert.Contains("https://vault.bitwarden.eu", File.ReadAllText(start.Environment["BWS_CONFIG_FILE"]!));
+            Assert.Equal(2, Directory.GetFiles(directory).Length);
+
+            // A relative or empty config folder is refused, never resolved against the working directory.
+            Assert.Throws<BitwardenException>(() => BitwardenCli.Configure(start, "tok", "EU", "relative-bws"));
+            Assert.False(Directory.Exists("relative-bws"));
+
+            var blockedDirectory = Path.Combine(directory, "blocked");
+            File.WriteAllText(blockedDirectory, "not a directory");
+            var unavailable = Assert.Throws<BitwardenException>(() => BitwardenCli.Configure(start, "tok", "EU", blockedDirectory));
+            Assert.DoesNotContain(blockedDirectory, unavailable.Shown);
+            Assert.DoesNotContain("tok", unavailable.Shown);
+
+            foreach (var server in new[] { null, "US" })
+            {
+                var fallback = Assert.IsType<string>(BitwardenCli.Configure(start, "tok", server, blockedDirectory));
+                try
+                {
+                    Assert.Equal(fallback, start.Environment["BWS_CONFIG_FILE"]);
+                    Assert.Contains("server_base = \"https://vault.bitwarden.com\"", File.ReadAllText(fallback));
+                    Assert.Contains("state_opt_out = \"true\"", File.ReadAllText(fallback));
+                    Assert.False(start.Environment.ContainsKey("BWS_SERVER_URL"));
+                }
+                finally
+                {
+                    File.Delete(fallback);
+                }
+            }
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("BWS_SERVER_URL", inherited);
+            Directory.Delete(directory, recursive: true);
+        }
+
+        var endpoint = "http://127.0.0.1:49151/identity/connect/token";
+        var schemeError = BitwardenCli.Classify(
+            $"Error:\n\nCaused by:\n    0: error sending request for url ({endpoint})\n    1: URL scheme is not allowed\n\nLocation:\n    crates/bws/src/main.rs:401\n");
+        Assert.DoesNotContain("token invalid", schemeError.Shown);
+        Assert.Contains("URL scheme is not allowed", schemeError.Shown);
+
+        var longError = BitwardenCli.Classify($"Error:\nCaused by:\n    0: {new string('x', 240)}\n    1: request failed for dummy-credential\n", "dummy-credential");
+        Assert.Contains("request failed for ***", longError.Shown);
+        Assert.DoesNotContain("dummy-credential", longError.Shown);
+        Assert.True(longError.Shown.Length <= "bws failed: ".Length + 200);
+
+        // bws 2.1.0 prints a bare "Error:" first; the cause on the next lines must still show, without the token.
+        var denied = BitwardenCli.Classify("Error:\n\nCaused by:\n    0: Received error message from server: [403 Forbidden] for tok-123\n", "tok-123");
+        Assert.Equal("write permission denied", denied.Reason);
+        Assert.Equal("write permission denied: Received error message from server: [403 Forbidden] for ***", denied.Shown);
+
+        // An own address with credentials, a query or a fragment is refused (without echoing it), so bws can never quote a secret back.
+        foreach (var bad in new[] { "https://user:pw@bw.example.test", "https://bw.example.test/x?key=dummy", "https://bw.example.test/x#frag", "https://bw.example.test/x?a=b@c", "http://bw.example.test", "bw.example.test" })
+        {
+            var refused = Assert.Throws<BitwardenException>(() => BitwardenCli.ServerUrl(bad));
+            Assert.DoesNotContain("example", refused.Shown);
+        }
+
+        Assert.Equal("http://localhost:8080/", BitwardenCli.ServerUrl("http://localhost:8080"));
+
         var synvolution = new Connection("t2", "p-syn", "Agents", "Synvolution");
         var stored = JsonSerializer.Serialize(new BitwardenProvider.ConnectionList([legacy, synvolution]));
         Assert.Equal([legacy, synvolution], BitwardenProvider.ParseConnections(stored, legacyAllowWrites: false));

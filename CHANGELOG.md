@@ -465,6 +465,8 @@ All notable changes to Wispslate Cockpit are recorded here, newest first. The fo
 
 ### Fixed
 
+- Bitwarden connections can select US, EU, or a self-hosted server. US connections keep working when the local configuration folder is unavailable, and connection failures show the reason reported by the Bitwarden CLI (Bitwarden plugin 0.4.0).
+
 - AC-2478: The diagnostics log measures UI-thread delays. Session process protection and notification sound settings load off the window's thread, and the Live note badge batches pending refreshes.
 
 - Sessions that start directly in a project folder keep their no-isolation warning visible until an operator closes it.
