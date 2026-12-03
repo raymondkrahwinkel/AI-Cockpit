@@ -71,6 +71,8 @@ internal sealed partial class HostBrowserView : BrowserView
         _Queue("tab.find", new BrowserFindRequest(++_findRevision, text, forward, next));
     internal override void CancelDownload(uint id) => _Queue("tab.cancelDownload", id);
     internal void ShowDeveloperTools() => _Queue("tab.showDeveloperTools", true);
+    internal Task<JsonElement?> ReadDiagnosticsAsync(BrowserTabDiagnostics request) =>
+        _CallAsync("tab.diagnostics", request, DevToolsDeadline);
 
     // AC-2148: the host runs calls one at a time, so a page that never answers may hold its queue only this long.
     private static readonly TimeSpan DevToolsDeadline = TimeSpan.FromSeconds(10);

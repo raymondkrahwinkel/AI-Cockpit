@@ -1,5 +1,7 @@
 using Cockpit.Plugins.Abstractions.Consent;
+using Cockpit.Plugin.Browser.Host;
 using Cockpit.Plugin.Browser.UI.Share;
+using System.Text.Json;
 
 namespace Cockpit.Plugin.Browser.Tests;
 
@@ -34,7 +36,26 @@ public class TabShareTests
         grants.SessionEnded("pane-a");
         Assert.Null(grants.Authorize("pane-a", "tab-1"));
         TheReadScript_TouchesNoCookieOrStorage_AndAReadKeepsOnlyThePageText();
+        Diagnostics_HideCredentialsAndKeepTheEndpoint();
         await ALookAlongRequest_ReadsNothingBeforeTheClick_AndReturnsTheImageAfterShare();
+    }
+
+    private static void Diagnostics_HideCredentialsAndKeepTheEndpoint()
+    {
+        var log = new BrowserDiagnosticLog();
+        using var request = JsonDocument.Parse("""
+            {"requestId":"req","loaderId":"main","request":{"method":"GET",
+            "url":"https://example.test/notes?signature=query-fixture","headers":{"Authorization":"header-fixture"}},
+            "initiator":{"type":"script","url":"https://example.test/app.js?x=initiator-fixture"}}
+            """);
+        log.Network("Network.requestWillBeSent", request.RootElement);
+        log.Console("warning", "Cookie: cookie-fixture", "https://example.test/app.js?x=source-fixture", 5);
+
+        var network = log.ReadNetwork("main", "/notes").GetRawText();
+        var console = log.ReadConsole(0).GetRawText();
+        Assert.Contains("https://example.test/notes", network);
+        Assert.DoesNotContain("fixture", network + console);
+        Assert.Empty(log.ReadNetwork("other", "").GetProperty("requests").EnumerateArray());
     }
 
     // L2b (boundary), criterion 3: the read script asks the page for its visible text and nothing else, and a result
