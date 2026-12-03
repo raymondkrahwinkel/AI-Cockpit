@@ -13,6 +13,12 @@ public sealed class BitwardenConnectionsTests
         var legacy = Assert.Single(BitwardenProvider.ParseConnections("""{"Token":"t1","ProjectId":"p-agents","ProjectName":"Agents"}""", legacyAllowWrites: true));
         Assert.Equal(new Connection("t1", "p-agents", "Agents", "Agents", AllowWrites: true), legacy);
 
+        // A record stored before the server setting has no server: bws keeps its US default. EU and an own address become BWS_SERVER_URL.
+        Assert.Null(legacy.Server);
+        Assert.Null(BitwardenCli.ServerUrl(legacy.Server));
+        Assert.Equal("https://vault.bitwarden.eu", BitwardenCli.ServerUrl(" EU "));
+        Assert.Equal("https://bw.example.test", BitwardenCli.ServerUrl("https://bw.example.test"));
+
         var synvolution = new Connection("t2", "p-syn", "Agents", "Synvolution");
         var stored = JsonSerializer.Serialize(new BitwardenProvider.ConnectionList([legacy, synvolution]));
         Assert.Equal([legacy, synvolution], BitwardenProvider.ParseConnections(stored, legacyAllowWrites: false));

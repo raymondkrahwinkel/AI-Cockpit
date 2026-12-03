@@ -14,10 +14,11 @@ internal sealed class BitwardenException(string reason) : Exception(reason)
 internal sealed class BitwardenCli(Func<string, string?> resolveManagedCliPath)
 {
     public const string TokenVariable = "BWS_ACCESS_TOKEN";
+    public const string ServerVariable = "BWS_SERVER_URL";
 
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(30);
 
-    public async Task<string> RunAsync(string token, IReadOnlyList<string> arguments, CancellationToken cancellationToken)
+    public async Task<string> RunAsync(string token, string? server, IReadOnlyList<string> arguments, CancellationToken cancellationToken)
     {
         var start = new ProcessStartInfo(resolveManagedCliPath("bws") is { Length: > 0 } managed ? managed : "bws")
         {
@@ -34,6 +35,10 @@ internal sealed class BitwardenCli(Func<string, string?> resolveManagedCliPath)
         }
 
         start.Environment[TokenVariable] = token;
+        if (ServerUrl(server) is { } url)
+        {
+            start.Environment[ServerVariable] = url;
+        }
 
         Process process;
         try
@@ -59,7 +64,7 @@ internal sealed class BitwardenCli(Func<string, string?> resolveManagedCliPath)
                     return await output.ConfigureAwait(false);
                 }
 
-                throw new BitwardenException(Classify(await error.ConfigureAwait(false)));
+                throw new BitwardenException(Classify(await error.ConfigureAwait(false), token));
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
@@ -74,8 +79,17 @@ internal sealed class BitwardenCli(Func<string, string?> resolveManagedCliPath)
         }
     }
 
-    // Maps bws's stderr to a short reason; the text itself is never passed on.
-    internal static string Classify(string standardError)
+    // Null or "us" = bws's default (US cloud); "eu" = the EU cloud; anything else is the base address of a self-hosted server.
+    internal static string? ServerUrl(string? server) => server?.Trim() switch
+    {
+        null or "" => null,
+        { } value when value.Equals("us", StringComparison.OrdinalIgnoreCase) => null,
+        { } value when value.Equals("eu", StringComparison.OrdinalIgnoreCase) => "https://vault.bitwarden.eu",
+        { } value => value,
+    };
+
+    // Maps bws's stderr to a short reason. The two catch-all reasons carry the first line of bws's own text, minus the token.
+    internal static string Classify(string standardError, string token = "")
     {
         var text = standardError.ToLowerInvariant();
         if (text.Contains("403") || text.Contains("forbidden") || text.Contains("permission") || text.Contains("read-only") || text.Contains("read only"))
@@ -83,16 +97,22 @@ internal sealed class BitwardenCli(Func<string, string?> resolveManagedCliPath)
             return "write permission denied";
         }
 
-        if (text.Contains("token") || text.Contains("authenticat") || text.Contains("401") || text.Contains("unauthori") || text.Contains("invalid"))
+        var detail = standardError.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? string.Empty;
+        if (token.Length > 0)
         {
-            return "token invalid";
+            detail = detail.Replace(token, "***", StringComparison.Ordinal);
         }
 
-        return text.Contains("network") || text.Contains("dns") || text.Contains("sending request") || text.Contains("timeout") || text.Contains("connect")
-            ? "network"
-            : "bws failed";
-    }
+        detail = detail.Length > 200 ? detail[..200] : detail;
+        var invalid = text.Contains("token") || text.Contains("authenticat") || text.Contains("401") || text.Contains("unauthori") || text.Contains("invalid");
+        if (!invalid && (text.Contains("network") || text.Contains("dns") || text.Contains("sending request") || text.Contains("timeout") || text.Contains("connect")))
+        {
+            return "network";
+        }
 
+        var reason = invalid ? "token invalid (check the server: US or EU)" : "bws failed";
+        return detail.Length == 0 ? reason : $"{reason}: {detail}";
+    }
     // Lenient: entries without a usable id or name are skipped; only a response that is not a JSON array is an error.
     internal static List<(string Id, string Name)> ParseProjects(string json) => _Parse(json, "name");
 

@@ -20,6 +20,7 @@ internal sealed class BitwardenConnectPage : UserControl
     private readonly IPluginUiChannel _channel;
     private readonly ChannelVaultContext _context;
     private readonly TextBox _token = new() { PasswordChar = '•', PlaceholderText = "0.…", HorizontalAlignment = HorizontalAlignment.Stretch };
+    private readonly TextBox _server = new() { PlaceholderText = "Server (empty = US cloud; eu = EU cloud; or the address of your own server)", HorizontalAlignment = HorizontalAlignment.Stretch };
     private readonly Button _test = new() { Content = "Test connection", VerticalAlignment = VerticalAlignment.Top };
     private readonly TextBox _label = new() { PlaceholderText = "Label (optional, defaults to the project name)", HorizontalAlignment = HorizontalAlignment.Stretch };
     private readonly StackPanel _connections = new() { Spacing = 8 };
@@ -65,6 +66,7 @@ internal sealed class BitwardenConnectPage : UserControl
                 _connections,
                 _Text("Agents name a secret as bws://<label>/<name>. A bare name works only while it is unique across connections; otherwise it is refused as ambiguous. Creating or updating items is off by default per connection, needs the account's create/update permissions, and never deletes anything. The bws CLI receives a written value (the whole JSON bundle for multi-field items) in its process arguments, visible to local process inspection; Cockpit never returns it to agents.", 11),
                 _Heading("ADD A CONNECTION"),
+                _server,
                 tokenRow,
                 _Text("An access token of a machine account, created in Bitwarden Secrets Manager under Machine accounts › Access tokens. Stored encrypted with your other credentials (Options › Security); agents and the vault MCP can never read it. Needs the Secrets Manager CLI (bws), which Cockpit can install.", 11),
                 _cliPanel,
@@ -167,6 +169,7 @@ internal sealed class BitwardenConnectPage : UserControl
         _token.IsEnabled = open;
         _test.IsEnabled = open;
         _label.IsEnabled = open;
+        _server.IsEnabled = open;
         _connections.IsEnabled = open;
         _result.IsEnabled = open;
     }
@@ -176,7 +179,7 @@ internal sealed class BitwardenConnectPage : UserControl
         _test.IsEnabled = false;
         _result.Children.Clear();
         _testedToken = _token.Text;
-        var reply = await _CallAsync<TestReply>(BitwardenChannel.Test, new TokenRequest(_token.Text ?? string.Empty));
+        var reply = await _CallAsync<TestReply>(BitwardenChannel.Test, new TokenRequest(_token.Text ?? string.Empty, _server.Text));
         _ApplyAvailability();
         if (reply is null)
         {
@@ -215,7 +218,7 @@ internal sealed class BitwardenConnectPage : UserControl
     private async Task _AddAsync(ProjectInfo project, Button add)
     {
         add.IsEnabled = false;
-        var status = await _CallAsync<StatusReply>(BitwardenChannel.Add, new AddRequest(_token.Text ?? string.Empty, project.Id, _label.Text));
+        var status = await _CallAsync<StatusReply>(BitwardenChannel.Add, new AddRequest(_token.Text ?? string.Empty, project.Id, _label.Text, _server.Text));
         if (status is null)
         {
             add.IsEnabled = true;
