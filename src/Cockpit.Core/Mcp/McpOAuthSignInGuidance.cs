@@ -5,6 +5,8 @@ namespace Cockpit.Core.Mcp;
 // reason gets its own action, replacing a blanket "sign in again" that was wrong for e.g. an unreachable server.
 public static class McpOAuthSignInGuidance
 {
+    public const string UpstreamForbidden = "Upstream server returned HTTP 403 (Forbidden).";
+
     public static string For(string serverName, McpOAuthAttentionReason reason) => reason switch
     {
         McpOAuthAttentionReason.NeverSignedIn =>

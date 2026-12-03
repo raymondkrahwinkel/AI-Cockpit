@@ -8,7 +8,7 @@ namespace Cockpit.Plugin.Bitwarden;
 
 // The Bitwarden side of the host's vault hub (AC-2349): connections, each a machine-account token and one Secrets Manager
 // project it reads (AC-2453). All of them live in the provider's one encrypted credential.
-internal sealed class BitwardenProvider(BitwardenCli cli, IPluginStorage storage) : IVaultProvider
+internal sealed class BitwardenProvider(BitwardenCli cli, IPluginStorage storage) : IVaultDirectReferenceProvider
 {
     private const string Prefix = "bws://";
     internal const int FieldLimit = 64;
@@ -225,7 +225,10 @@ internal sealed class BitwardenProvider(BitwardenCli cli, IPluginStorage storage
         new(connection.Label, connection.ProjectName, connection.AllowWrites, error);
 
     // Only the multi-field writer sets the public note flag; scalar contents never define metadata.
-    public async Task<IReadOnlyList<VaultItem>> ListItemsAsync(CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<VaultItem>> ListItemsAsync(CancellationToken cancellationToken) =>
+        (await ListItemsWithIdsAsync(cancellationToken).ConfigureAwait(false)).Select(entry => entry.Item).ToList();
+
+    public async Task<IReadOnlyList<(VaultItem Item, string? Id)>> ListItemsWithIdsAsync(CancellationToken cancellationToken)
     {
         var connections = await _ConnectionsAsync(cancellationToken).ConfigureAwait(false);
         if (connections.Count == 0)
@@ -233,14 +236,14 @@ internal sealed class BitwardenProvider(BitwardenCli cli, IPluginStorage storage
             throw new BitwardenException("not configured");
         }
 
-        var result = new List<VaultItem>();
+        var result = new List<(VaultItem Item, string? Id)>();
         foreach (var connection in connections)
         {
             string json = await cli.RunAsync(connection.Token, connection.Server, ["secret", "list", connection.ProjectId], cancellationToken).ConfigureAwait(false);
-            result.AddRange(ItemsIn(json, connection, qualifyNames: connections.Count > 1));
+            result.AddRange(ItemsWithIdsIn(json, connection, qualifyNames: connections.Count > 1));
         }
 
-        if (result.Select(item => item.Reference).Distinct(StringComparer.Ordinal).Count() != result.Count)
+        if (result.Select(entry => entry.Item.Reference).Distinct(StringComparer.Ordinal).Count() != result.Count)
         {
             throw new BitwardenException("item or field references are ambiguous");
         }
@@ -249,11 +252,14 @@ internal sealed class BitwardenProvider(BitwardenCli cli, IPluginStorage storage
     }
 
     // References are always bws://<label>/<name>; a label that was a project name keeps the references made before AC-2453.
-    internal static IReadOnlyList<VaultItem> ItemsIn(string json, Connection connection, bool qualifyNames = false)
+    internal static IReadOnlyList<VaultItem> ItemsIn(string json, Connection connection, bool qualifyNames = false) =>
+        ItemsWithIdsIn(json, connection, qualifyNames).Select(entry => entry.Item).ToList();
+
+    private static IReadOnlyList<(VaultItem Item, string? Id)> ItemsWithIdsIn(string json, Connection connection, bool qualifyNames)
     {
         var secrets = BitwardenCli.ParseSecrets(json);
         using var document = JsonDocument.Parse(json);
-        var result = new List<VaultItem>();
+        var result = new List<(VaultItem Item, string? Id)>();
         foreach (var secret in secrets)
         {
             JsonElement element = document.RootElement.EnumerateArray().First(item => item.GetProperty("id").GetString() == secret.Id);
@@ -262,21 +268,58 @@ internal sealed class BitwardenProvider(BitwardenCli cli, IPluginStorage storage
             string name = qualifyNames ? $"{connection.Label}/{secret.Name}" : secret.Name;
             if (fields is null)
             {
-                result.Add(new VaultItem(reference, name));
+                result.Add((new VaultItem(reference, name), secret.Id));
             }
             else
             {
-                result.AddRange(fields.Select(key => new VaultItem(reference + "#field=" + Uri.EscapeDataString(key), name + " · " + key)));
+                result.AddRange(fields.Select(key => (new VaultItem(reference + "#field=" + Uri.EscapeDataString(key), $"{name} · {key}"), (string?)secret.Id)));
             }
-        }
-
-        if (result.Select(item => item.Reference).Distinct(StringComparer.Ordinal).Count() != result.Count)
-        {
-            throw new BitwardenException("item or field references are ambiguous");
         }
 
         return result;
     }
+
+    public async Task<VaultItem?> DescribeReferenceAsync(string reference, CancellationToken cancellationToken)
+    {
+        if (!_TryIdReference(reference, out _, out _, out _))
+        {
+            var items = await ListItemsAsync(cancellationToken).ConfigureAwait(false);
+            return items.FirstOrDefault(item => item.Reference == reference);
+        }
+
+        try
+        {
+            var vaults = await _VaultsAsync(cancellationToken).ConfigureAwait(false);
+            var (connection, id, field) = Locate(reference, vaults);
+            var name = vaults.First(vault => vault.Connection == connection).Secrets.First(secret => secret.Id == id).Name;
+            string json = await cli.RunAsync(connection.Token, connection.Server, ["secret", "list", connection.ProjectId], cancellationToken).ConfigureAwait(false);
+            using var document = JsonDocument.Parse(json);
+            foreach (var item in document.RootElement.EnumerateArray())
+            {
+                if (!item.TryGetProperty("id", out var itemId) || itemId.GetString() != id)
+                {
+                    continue;
+                }
+
+                var fields = _DeclaredFields(item);
+                if (field is null ? fields is not null : fields?.Contains(field, StringComparer.Ordinal) != true)
+                {
+                    return null;
+                }
+
+                string displayName = vaults.Count > 1 ? $"{connection.Label}/{name}" : name;
+                return new VaultItem(reference, field is null ? displayName : $"{displayName} · {field}");
+            }
+
+            return null;
+        }
+        catch (BitwardenException exception)
+        {
+            throw new ReferenceException(exception.Reason);
+        }
+    }
+
+    private sealed class ReferenceException(string reason) : VaultProviderException(reason);
 
     public async Task<string> ResolveAsync(string reference, CancellationToken cancellationToken)
     {
@@ -346,6 +389,10 @@ internal sealed class BitwardenProvider(BitwardenCli cli, IPluginStorage storage
         }
 
         var rest = reference[Prefix.Length..];
+        bool byId = _TryIdReference(reference, out var label, out var id, out var field);
+        var searched = new List<string>();
+        var idHits = new List<(Connection Connection, string Id, string? Field)>();
+        bool idExistsOutsideScope = false;
         var hits = new List<(Connection Connection, string Id, string? Field)>();
         foreach (var (connection, secrets) in vaults)
         {
@@ -355,14 +402,58 @@ internal sealed class BitwardenProvider(BitwardenCli cli, IPluginStorage storage
             {
                 hits.AddRange(_Matches(rest[(slash + 1)..], connection, secrets));
             }
+
+            if (byId)
+            {
+                var matchingIds = secrets.Where(secret => string.Equals(secret.Id, id, StringComparison.OrdinalIgnoreCase));
+                if (label is null || _IsNamedBy(connection, label))
+                {
+                    searched.Add(connection.Label);
+                    idHits.AddRange(matchingIds.Select(secret => (connection, secret.Id, field)));
+                }
+                else
+                {
+                    idExistsOutsideScope |= matchingIds.Any();
+                }
+            }
         }
 
-        return hits switch
+        if (byId && idHits.Count == 0 && (hits.Count == 0 || idExistsOutsideScope))
+        {
+            throw new BitwardenException($"secret ID {id} is not readable. Searched Bitwarden connections: {(searched.Count == 0 ? "none" : string.Join(", ", searched))}");
+        }
+
+        var all = idHits.Count == 0 ? hits : hits.Union(idHits).ToList();
+        return all switch
         {
             [var only] => only,
             [] => throw new BitwardenException("item missing"),
-            _ => throw new BitwardenException($"ambiguous reference, use bws://<label>/<name> with one of: {string.Join(", ", hits.Select(hit => hit.Connection.Label).Distinct())}"),
+            _ => throw new BitwardenException($"ambiguous reference, use bws://<label>/<name> with one of: {string.Join(", ", all.Select(hit => hit.Connection.Label).Distinct())}"),
         };
+    }
+
+    private static bool _TryIdReference(string reference, out string? label, out string id, out string? field)
+    {
+        label = field = null;
+        id = string.Empty;
+        if (!reference.StartsWith(Prefix, StringComparison.Ordinal) || reference.Any(char.IsControl))
+        {
+            return false;
+        }
+
+        var rest = reference[Prefix.Length..];
+        int separator = rest.LastIndexOf("#field=", StringComparison.Ordinal);
+        var target = separator < 0 ? rest : rest[..separator];
+        int slash = target.IndexOf('/');
+        if (slash == 0 || !Guid.TryParseExact(target[(slash + 1)..], "D", out var guid))
+        {
+            return false;
+        }
+
+        label = slash < 0 ? null : target[..slash];
+        id = guid.ToString("D");
+        field = separator < 0 ? null : Uri.UnescapeDataString(rest[(separator + 7)..]);
+        return true;
     }
 
     private static IEnumerable<(Connection, string, string?)> _Matches(string name, Connection connection, IReadOnlyList<(string Id, string Name)> secrets)
