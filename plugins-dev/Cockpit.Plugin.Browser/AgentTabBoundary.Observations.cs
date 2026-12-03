@@ -135,7 +135,7 @@ internal sealed partial class AgentTabBoundary
                         string message = string.Join(" ", data.GetProperty("args").EnumerateArray().Take(16).Select(arg =>
                             arg.TryGetProperty("value", out var value) && value.ValueKind is
                                 JsonValueKind.String or JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False
-                                ? BrowserDiagnosticRedaction.Text(value.ToString()) : Value(arg, "type")));
+                                ? value.ToString() : Value(arg, "type")));
                         JsonElement frame = data.TryGetProperty("stackTrace", out var stack) && stack.TryGetProperty("callFrames", out var frames)
                             && frames.GetArrayLength() > 0 ? frames[0] : default;
                         AddConsole(Value(data, "type"), message, frame);
