@@ -19,6 +19,55 @@ internal sealed class ProcessClaudeSdkSubprocess : IClaudeSdkSubprocess
 
     public int? ExitCode => !_disposed && _started && _process is { HasExited: true } process ? process.ExitCode : null;
 
+    internal static async Task<bool> SupportsEffortAsync(string executablePath, CancellationToken cancellationToken)
+    {
+        var startInfo = new ProcessStartInfo(executablePath)
+        {
+            ArgumentList = { "--help" },
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+        using var process = new Process { StartInfo = startInfo };
+        try
+        {
+            if (!process.Start())
+            {
+                return true;
+            }
+        }
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            return true;
+        }
+
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(5));
+
+        try
+        {
+            var stdout = process.StandardOutput.ReadToEndAsync(deadline.Token);
+            await Task.WhenAll(stdout, process.StandardError.ReadToEndAsync(deadline.Token),
+                process.WaitForExitAsync(deadline.Token)).ConfigureAwait(false);
+            var help = await stdout.ConfigureAwait(false);
+            // Treat a wrapper's failure or incomplete help as inconclusive.
+            return process.ExitCode != 0 || !help.Contains("--output-format", StringComparison.Ordinal)
+                || help.Contains("--effort ", StringComparison.Ordinal);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return true;
+        }
+        finally
+        {
+            if (!process.HasExited)
+            {
+                ClaudeProcessStop.Stop(process);
+            }
+        }
+    }
+
     public void Start(string executablePath, IReadOnlyList<string> arguments, string workingDirectory, IReadOnlyDictionary<string, string?> environmentVariables)
     {
         var startInfo = new ProcessStartInfo

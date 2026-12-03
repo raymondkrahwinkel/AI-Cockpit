@@ -17,13 +17,16 @@ public class ClaudeSdkSessionDriverTests : IDisposable
     public async Task CanUseTool_SurfacesPermissionRequested_ThenRespondEchoesRequestId()
     {
         var fake = new FakeClaudeSdkSubprocess();
-        await using var driver = _CreateDriver(fake);
-        await driver.StartAsync(model: null, workingDirectory: _tempDir, resumeSessionId: null, options: null, mcpServers: null, CancellationToken.None);
+        await using var driver = new ClaudeSdkSessionDriver(() => fake, new ClaudeProviderConfig(ConfigDir: _tempDir),
+            Path.Combine(_tempDir, "missing-claude.exe"), supportsEffort: ProcessClaudeSdkSubprocess.SupportsEffortAsync);
+        await driver.StartAsync(model: null, workingDirectory: _tempDir, resumeSessionId: null,
+            options: new Dictionary<string, string> { ["effort"] = "high" }, mcpServers: null, CancellationToken.None);
 
-        // StartAsync puts an SDK client on the control channel first (so the CLI routes approvals here), applies
-        // the launch effort as the session's initial thinking-token budget (default medium), then polls usage.
+        Assert.Equal("high", fake.Arguments?.SkipWhile(arg => arg != "--effort").Skip(1).FirstOrDefault());
+
+        // StartAsync puts an SDK client on the control channel before polling usage.
         Assert.Equal(
-            ["initialize", "set_max_thinking_tokens", "get_usage", "get_context_usage"],
+            ["initialize", "get_usage", "get_context_usage"],
             fake.WrittenLines.Select(line => JsonDocument.Parse(line).RootElement.GetProperty("request").GetProperty("subtype").GetString()));
 
         await fake.PushStdoutAsync("""
