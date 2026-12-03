@@ -103,6 +103,9 @@ internal sealed class UiThreadAssistantSessionHost(IAssistantSessionHost host) :
     public Task SendAsync(string text, IReadOnlyList<byte[]> pngImages, CancellationToken cancellationToken = default) =>
         UiThreadCall.RunAsync(() => host.SendAsync(text, pngImages, cancellationToken));
 
+    public Task<PromptSubmission> SubmitAsync(Draft draft, Action returnQueuedDraft, CancellationToken cancellationToken = default) =>
+        UiThreadCall.RunAsync(() => host.SubmitAsync(draft, returnQueuedDraft, cancellationToken));
+
     public void SetSpeakReplies(bool speak) => host.SetSpeakReplies(speak);
 
     public Task<IAssistantSession?> EnsureStartedAsync(CancellationToken cancellationToken = default) => host.EnsureStartedAsync(cancellationToken);

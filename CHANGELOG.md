@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Sending in the assistant or session chat clears the text and image chips together. A failed send preserves the draft for editing, and injected messages leave the operator's draft in place.
+
 - Codex sessions no longer pick their own ChatGPT Depot app, which failed with "Connection failed"; Depot now comes only through the Cockpit gateway (Codex provider 0.17.3).
 
 - AC-2455: Choose a manager from the sessions on a local workspace using the tab or sidebar menu. The sidebar shows who manages it, and the assistant takes over when the chosen session closes or moves away.

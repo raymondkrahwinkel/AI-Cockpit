@@ -14,10 +14,14 @@ using Cockpit.Core.Assistant;
 using Cockpit.Core.ModelIntelligence;
 using Cockpit.Core.Profiles;
 using Cockpit.Core.Sessions;
+using Cockpit.Core.Swarm;
+using Cockpit.Infrastructure.Mcp;
 using Cockpit.Infrastructure.Sessions;
 using Cockpit.Infrastructure.ModelIntelligence;
+using Cockpit.Infrastructure.Swarm;
 using Cockpit.Plugins.Abstractions.Sessions;
 using Cockpit.Tests.Shared;
+using Microsoft.Extensions.DependencyInjection;
 using NSubstitute;
 
 namespace Cockpit.App.ViewTests;
@@ -109,7 +113,8 @@ public class AssistantChatComposerTests
 
         await vm.SendCommand.ExecuteAsync(null);
 
-        await host.Received().SendAsync(string.Empty, Arg.Any<CancellationToken>());
+        await host.Received().SubmitAsync(Arg.Is<Draft>(draft => draft.Text == string.Empty && draft.Images.Count == 1),
+            Arg.Any<Action>(), Arg.Any<CancellationToken>());
 
         clock.Received().CreateTimer(Arg.Any<TimerCallback>(), Arg.Any<object?>(), TimeSpan.FromHours(1), Timeout.InfiniteTimeSpan);
         catalog.GetSnapshotsAsync(Arg.Any<CancellationToken>()).Returns(Task.FromException<IReadOnlyList<ModelSnapshot>>(new HttpRequestException("offline")));
@@ -136,6 +141,17 @@ public class AssistantChatComposerTests
         retry(null);
         clock.DidNotReceive().CreateTimer(Arg.Any<TimerCallback>(), Arg.Any<object?>(), Arg.Any<TimeSpan>(), Arg.Any<TimeSpan>());
         await catalog.DidNotReceive().GetSnapshotsAsync(Arg.Any<CancellationToken>());
+        await _SendTakesTextAndImagesBeforeDeliveryAsync(assistant: false);
+        await _SendTakesTextAndImagesBeforeDeliveryAsync(assistant: true);
+        await _RefusedImageDraftIsRestoredAsync(supportsImages: true, imageCount: 11);
+        await _RefusedImageDraftIsRestoredAsync(supportsImages: false, imageCount: 1);
+        await _FailedSendReturnsDraftAsync(assistant: true);
+        await _FailedSendReturnsDraftAsync(newText: "new text");
+        await _FailedSendReturnsDraftAsync(newChip: true);
+        await _FailedSendReturnsDraftAsync(newReply: true);
+        await _FailedQueuedSendReturnsDraftAsync();
+        await _InjectionsLeaveDraftAndReplyUntouchedAsync();
+        await _SwarmImageLeavesOperatorDraftUntouchedAsync();
 
         async Task<TimerCallback> RefreshAsync(TimerCallback callback, TimeSpan elapsed, TimeSpan expected)
         {
@@ -171,6 +187,265 @@ public class AssistantChatComposerTests
     });
 
     private static readonly SessionProfile Profile = new("default", new ClaudeConfig(@"C:\fake\.claude"));
+
+    private static async Task _SendTakesTextAndImagesBeforeDeliveryAsync(bool assistant)
+    {
+        var entered = new TaskCompletionSource<IReadOnlyList<ImageAttachment>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var (pane, driver) = await _StartDraftSessionAsync();
+        await using var session = pane;
+        driver.SendUserMessageAsync("look", Arg.Any<IReadOnlyList<ImageAttachment>?>(), Arg.Any<CancellationToken>()).Returns(call =>
+        {
+            entered.TrySetResult(call.Arg<IReadOnlyList<ImageAttachment>?>() ?? []);
+            return release.Task;
+        });
+        var host = _FakeHost(session);
+        host.SubmitAsync(Arg.Any<Draft>(), Arg.Any<Action>(), Arg.Any<CancellationToken>()).Returns(call =>
+            TestSessions.Assistant(session).SubmitAsync(call.Arg<Draft>(), ownsDraft: true, call.Arg<Action>()));
+        using var vm = new AssistantChatViewModel(host, _FakeSettingsStore(), Substitute.For<IVoicePlaybackQueue>());
+        session.AddPastedImage(Png);
+        if (assistant)
+        {
+            vm.InputText = "look";
+        }
+        else
+        {
+            session.InputText = "look";
+        }
+
+        Task sending = assistant ? vm.SendCommand.ExecuteAsync(null) : session.SendCommand.ExecuteAsync(null);
+        try
+        {
+            var images = await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Empty(session.PendingAttachments);
+            Assert.Empty(assistant ? vm.InputText : session.InputText);
+            session.AddPastedImage(Png);
+            Assert.Single(images);
+        }
+        finally
+        {
+            release.TrySetResult();
+            await sending;
+        }
+
+        Assert.Single(session.PendingAttachments);
+    }
+
+    private static async Task _SwarmImageLeavesOperatorDraftUntouchedAsync()
+    {
+        var (pane, driver) = await _StartDraftSessionAsync();
+        await using var session = pane;
+        using var vm = new AssistantChatViewModel(_FakeHost(session), _FakeSettingsStore(), Substitute.For<IVoicePlaybackQueue>());
+        vm.InputText = "operator draft";
+        session.AddPastedImage(Png);
+        ImageAttachmentViewModel operatorChip = Assert.Single(session.PendingAttachments);
+        var received = new TaskCompletionSource<IReadOnlyList<ImageAttachment>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        driver.SendUserMessageAsync("[from Desktop] remote image", Arg.Any<IReadOnlyList<ImageAttachment>?>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                received.TrySetResult(call.Arg<IReadOnlyList<ImageAttachment>?>() ?? []);
+                return Task.CompletedTask;
+            });
+
+        string path = Path.Combine(Environment.GetEnvironmentVariable("COCKPIT_SCRATCH") ?? Path.GetTempPath(), $"swarm-draft-{Guid.NewGuid():N}");
+        DirectoryInfo directory = Directory.CreateDirectory(path);
+        try
+        {
+            using var certificate = new NodeSelfSignedCertificate(Path.Combine(path, "node.pfx"));
+            var identity = new SwarmIdentity(certificate);
+            var member = new SwarmMember(certificate.Value.PublicKey.ExportSubjectPublicKeyInfo(), "Desktop",
+                1, [], 7443, identity.MemberId, DateTimeOffset.UnixEpoch, 1);
+            var membership = new SwarmMembershipStore(Path.Combine(path, "members.json"));
+            membership.Save(SwarmMembership.Replay([identity.Sign(SwarmMembership.ToPayload(member))]));
+            var leadership = Substitute.For<ISwarmLeadership>();
+            leadership.IsSelf.Returns(true);
+            leadership.WithLeader(Arg.Any<Func<SwarmMember?, bool>>()).Returns(call => call.Arg<Func<SwarmMember?, bool>>()(member));
+            using ServiceProvider services = new ServiceCollection().AddSingleton(identity).AddSingleton(membership).BuildServiceProvider();
+            var relay = new SwarmAssistantRelay(leadership, services) { Start = _ => Task.FromResult<IAssistantSession?>(TestSessions.Assistant(session)) };
+
+            var message = new SwarmAssistantMessage(Guid.NewGuid(), "remote image", [Png]);
+            Assert.True(await relay.ReceiveAsync(member.Id, message, CancellationToken.None));
+            Assert.Equal(ImageAttachment.FromBytes(Png, "image/png"), Assert.Single(await received.Task.WaitAsync(TimeSpan.FromSeconds(5))));
+            Assert.Equal("operator draft", vm.InputText);
+            Assert.Same(operatorChip, Assert.Single(session.PendingAttachments));
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    private static async Task _RefusedImageDraftIsRestoredAsync(bool supportsImages, int imageCount)
+    {
+        var (pane, driver) = await _StartDraftSessionAsync(supportsImages);
+        await using var session = pane;
+        var reply = new TranscriptEntryViewModel(TranscriptEntryKind.UserText, "existing");
+        session.Transcript.Add(reply);
+        session.InputText = "draft";
+        session.PendingReplyTo = reply;
+        for (var index = 0; index < imageCount; index++)
+        {
+            session.PendingAttachments.Add(new ImageAttachmentViewModel(Png, chip => session.PendingAttachments.Remove(chip)));
+        }
+
+        await session.SendCommand.ExecuteAsync(null);
+
+        Assert.Equal("draft", session.InputText);
+        Assert.Equal(imageCount, session.PendingAttachments.Count);
+        Assert.Same(reply, session.PendingReplyTo);
+        Assert.Contains(session.Transcript, row => row.Kind == TranscriptEntryKind.Error);
+        await driver.DidNotReceive().SendUserMessageAsync(
+            Arg.Any<string>(), Arg.Any<IReadOnlyList<ImageAttachment>?>(), Arg.Any<CancellationToken>());
+    }
+
+    private static async Task _FailedSendReturnsDraftAsync(
+        bool assistant = false, string newText = "", bool newChip = false, bool newReply = false)
+    {
+        var (pane, driver) = await _StartDraftSessionAsync();
+        await using var session = pane;
+        var failed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        driver.SendUserMessageAsync(Arg.Any<string>(), Arg.Any<IReadOnlyList<ImageAttachment>?>(), Arg.Any<CancellationToken>())
+            .Returns(_ => failed.Task);
+        var originalReply = new TranscriptEntryViewModel(TranscriptEntryKind.UserText, "original target");
+        var nextReply = new TranscriptEntryViewModel(TranscriptEntryKind.UserText, "new target");
+        session.Transcript.Add(originalReply);
+        session.Transcript.Add(nextReply);
+        session.PendingReplyTo = originalReply;
+        session.AddPastedImage(Png);
+        var host = _FakeHost(session);
+        host.SubmitAsync(Arg.Any<Draft>(), Arg.Any<Action>(), Arg.Any<CancellationToken>()).Returns(call =>
+            TestSessions.Assistant(session).SubmitAsync(call.Arg<Draft>(), ownsDraft: true, call.Arg<Action>()));
+        using var vm = new AssistantChatViewModel(host, _FakeSettingsStore(), Substitute.For<IVoicePlaybackQueue>());
+        if (assistant)
+        {
+            vm.InputText = "original";
+        }
+        else
+        {
+            session.InputText = "original";
+        }
+        Task sending = assistant ? vm.SendCommand.ExecuteAsync(null) : session.SendCommand.ExecuteAsync(null);
+        Assert.False(sending.IsCompleted);
+
+        session.InputText = newText;
+        if (newChip)
+        {
+            session.AddPastedImage(Png);
+        }
+        if (newReply)
+        {
+            session.PendingReplyTo = nextReply;
+        }
+        failed.SetException(new InvalidOperationException("driver send failed"));
+        await sending;
+
+        if (newText.Length > 0 || newChip || newReply)
+        {
+            Assert.Equal(newText, session.InputText);
+            Assert.Equal(newChip ? 1 : 0, session.PendingAttachments.Count);
+            Assert.Same(newReply ? nextReply : null, session.PendingReplyTo);
+            Assert.False(session.RecallLastQueuedMessage());
+            session.InputText = string.Empty;
+            foreach (ImageAttachmentViewModel chip in session.PendingAttachments.ToArray())
+            {
+                chip.RemoveCommand.Execute(null);
+            }
+            session.PendingReplyTo = null;
+            Assert.True(session.RecallLastQueuedMessage());
+        }
+
+        Assert.Equal("original", assistant ? vm.InputText : session.InputText);
+        Assert.Single(session.PendingAttachments);
+        Assert.Same(originalReply, session.PendingReplyTo);
+    }
+
+    private static async Task _FailedQueuedSendReturnsDraftAsync()
+    {
+        var (pane, driver) = await _StartDraftSessionAsync(supportsMidTurnInput: false);
+        await using var session = pane;
+        driver.SendUserMessageAsync("queued", Arg.Any<IReadOnlyList<ImageAttachment>?>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException(new InvalidOperationException("queued send failed")));
+        session.IsBusy = true;
+        session.InputText = "queued";
+        session.AddPastedImage(Png);
+        await session.SendCommand.ExecuteAsync(null);
+        Assert.Single(session.QueuedMessages);
+
+        var restored = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        session.PendingAttachments.CollectionChanged += (_, _) => restored.TrySetResult();
+        Assert.IsType<SessionHost>(session.Control).CompleteTurn();
+        await restored.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal("queued", session.InputText);
+        Assert.Single(session.PendingAttachments);
+        Assert.Empty(session.QueuedMessages);
+    }
+
+    private static async Task _InjectionsLeaveDraftAndReplyUntouchedAsync()
+    {
+        var (pane, driver) = await _StartDraftSessionAsync();
+        await using var session = pane;
+        var reply = new TranscriptEntryViewModel(TranscriptEntryKind.UserText, "reply target");
+        session.Transcript.Add(reply);
+        session.PendingReplyTo = reply;
+        session.AddPastedImage(Png);
+        ImageAttachmentViewModel chip = Assert.Single(session.PendingAttachments);
+        session.InputText = "operator text";
+        session.IsBusy = true;
+
+        Assert.Equal(PromptSubmission.Sent, await session.SubmitInjectedPromptAsync("mid-turn injection"));
+        await driver.Received(1).SendUserMessageAsync("mid-turn injection",
+            Arg.Is<IReadOnlyList<ImageAttachment>?>(images => images == null || images.Count == 0), Arg.Any<CancellationToken>());
+        var directFailure = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        driver.SendUserMessageAsync("direct injection", Arg.Any<IReadOnlyList<ImageAttachment>?>(), Arg.Any<CancellationToken>())
+            .Returns(_ => directFailure.Task);
+        session.InjectAndSubmit("direct injection");
+        try
+        {
+            Assert.False(session.SendCommand.CanExecute(null));
+            Assert.Equal("operator text", session.InputText);
+            Assert.Same(chip, Assert.Single(session.PendingAttachments));
+        }
+        finally
+        {
+            directFailure.TrySetException(new InvalidOperationException("direct injection failed"));
+            await (session.SendCommand.ExecutionTask ?? Task.CompletedTask);
+        }
+
+        Assert.Equal(PromptSubmission.Failed, await session.SubmitInjectedPromptAsync(" "));
+        var fail = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        driver.SendUserMessageAsync("failed injection", Arg.Any<IReadOnlyList<ImageAttachment>?>(), Arg.Any<CancellationToken>())
+            .Returns(_ => fail.Task);
+        Task<PromptSubmission> submitting = session.SubmitInjectedPromptAsync("failed injection");
+        Assert.False(submitting.IsCompleted);
+        fail.SetException(new InvalidOperationException("injection failed"));
+        Assert.Equal(PromptSubmission.Failed, await submitting);
+
+        Assert.Equal("operator text", session.InputText);
+        Assert.Same(chip, Assert.Single(session.PendingAttachments));
+        Assert.Same(reply, session.PendingReplyTo);
+        await session.SendCommand.ExecuteAsync(null);
+        Assert.Contains(session.Transcript, row => row.Text == "operator text" && row.ReplyTo == reply);
+    }
+
+    private static async Task<(SessionViewModel Session, ISessionDriver Driver)> _StartDraftSessionAsync(
+        bool supportsImages = true, bool supportsMidTurnInput = true)
+    {
+        var driver = Substitute.For<ISessionDriver>();
+        driver.Events.Returns(_EmptyEvents());
+        driver.Capabilities.Returns(SessionCapabilities.ClaudeCli with
+        {
+            SupportsVision = supportsImages,
+            SupportsMidTurnInput = supportsMidTurnInput,
+        });
+        var factory = Substitute.For<ISessionDriverFactory>();
+        factory.Create(Arg.Any<SessionProfile?>()).Returns(driver);
+        var session = TestSessions.Pane(new SessionManager(factory));
+        await session.StartConfiguredAsync(
+            Profile with { ImageInputMode = supportsImages ? ImageInputMode.On : ImageInputMode.Off },
+            SessionOptionCatalog.DefaultPermissionMode, SessionOptionCatalog.DefaultModel, SessionOptionCatalog.DefaultEffort);
+        return (session, driver);
+    }
 
     /// <summary>AC-942 criterion 3: Esc interrupts the turn, same as clicking Stop.</summary>
     [Fact]
@@ -247,7 +522,7 @@ public class AssistantChatComposerTests
         host.Session.Returns(TestSessions.Assistant(session));
         host.Activity.Returns(AssistantActivity.Ready);
         host.EnsureStartedAsync(Arg.Any<CancellationToken>()).Returns(Task.FromResult<IAssistantSession?>(TestSessions.Assistant(session)));
-        host.SendAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(Task.CompletedTask);
+        host.SubmitAsync(Arg.Any<Draft>(), Arg.Any<Action>(), Arg.Any<CancellationToken>()).Returns(PromptSubmission.Sent);
         return host;
     }
 

@@ -435,9 +435,7 @@ public sealed class AssistantSessionHost : IAssistantSessionHost, ISingletonServ
         }
     }
 
-    // Sends one utterance or typed line to the assistant, starting it first if this is the first time. The single
-    // entry point for both input paths, so speaking and typing reach the same conversation by the same route —
-    // which is what makes the assistant fully usable with no microphone at all.
+    // Voice and channels send their own message, independent of any typed draft.
     public Task SendAsync(string text, CancellationToken cancellationToken = default) =>
         SendAsync(text, [], cancellationToken);
 
@@ -456,18 +454,22 @@ public sealed class AssistantSessionHost : IAssistantSessionHost, ISingletonServ
                 ?? ReadOnlyTurnReceipt.Refused(ReadOnlyTurnAdmission.Unavailable);
         });
 
-    public async Task SendAsync(string text, IReadOnlyList<byte[]> pngImages, CancellationToken cancellationToken = default)
+    public Task SendAsync(string text, IReadOnlyList<byte[]> pngImages, CancellationToken cancellationToken = default) =>
+        _SubmitAsync(new Draft(text.Trim(), pngImages, null), ownsDraft: false, returnQueuedDraft: null, cancellationToken);
+
+    public Task<PromptSubmission> SubmitAsync(Draft draft, Action returnQueuedDraft, CancellationToken cancellationToken = default) =>
+        _SubmitAsync(draft, ownsDraft: true, returnQueuedDraft, cancellationToken);
+
+    private async Task<PromptSubmission> _SubmitAsync(Draft draft, bool ownsDraft, Action? returnQueuedDraft, CancellationToken cancellationToken)
     {
         if (_swarmRelay is not null && await _swarmRelay.IsEnabledAsync(cancellationToken))
         {
-            await _swarmRelay.SendAsync(text, pngImages, cancellationToken);
-            return;
+            await _swarmRelay.SendAsync(draft.Text, draft.Images, cancellationToken);
+            return PromptSubmission.Sent;
         }
-        // An image with no words is a message too (AC-630) — a pasted or captured attachment waiting on the
-        // composer is reason enough to send, and refusing here left it hanging with no way out.
-        if (string.IsNullOrWhiteSpace(text) && pngImages.Count == 0 && Session is not { HasPendingAttachments: true })
+        if (string.IsNullOrWhiteSpace(draft.Text) && draft.Images.Count == 0)
         {
-            return;
+            return PromptSubmission.Failed;
         }
 
         // Reported before the start, not after: bringing the instance up the first time takes long enough that the
@@ -476,25 +478,10 @@ public sealed class AssistantSessionHost : IAssistantSessionHost, ISingletonServ
 
         if (await EnsureStartedAsync(cancellationToken).ConfigureAwait(true) is not { } session)
         {
-            return;
+            return PromptSubmission.Failed;
         }
 
-        // One notice, not one per attachment: AddPastedImage answers a provider that cannot see images with a
-        // transcript row of its own (AC-1049), which a channel relays straight back to whoever sent the image.
-        foreach (var image in session.CanPasteImages ? pngImages : pngImages.Take(1))
-        {
-            session.AddPastedImage(image);
-        }
-
-        if (string.IsNullOrWhiteSpace(text))
-        {
-            // Attachment only: InjectAndSubmit returns on empty text, so the composer's own send path takes it —
-            // which is the one that picks the pending attachments up.
-            session.SubmitComposer();
-            return;
-        }
-
-        session.InjectAndSubmit(text.Trim());
+        return await session.SubmitAsync(draft, ownsDraft, returnQueuedDraft).ConfigureAwait(true);
     }
 
     // Re-reads the settings and stands the assistant down if the feature was switched off — including mid-sentence,

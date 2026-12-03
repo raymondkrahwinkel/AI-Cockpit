@@ -52,8 +52,6 @@ internal sealed partial class SessionPanelHandle : IAssistantSession
 
     bool IAssistantSession.CanPasteImages => _Assistant.CanPasteImages;
 
-    bool IAssistantSession.HasPendingAttachments => _Assistant.HasPendingAttachments;
-
     // The pane is hooked while anyone listens, as `OutputTextProduced` is, so a handle nobody follows holds no handler on it.
     event EventHandler<bool>? IAssistantSession.StateChanged
     {
@@ -106,11 +104,8 @@ internal sealed partial class SessionPanelHandle : IAssistantSession
             launchOptions: launch.LaunchOptions,
             readingLevel: launch.ReadingLevel);
 
-    void IAssistantSession.AddPastedImage(byte[] pngBytes) => _Assistant.AddPastedImage(pngBytes);
-
-    void IAssistantSession.SubmitComposer() => _Assistant.SendCommand.Execute(null);
-
-    void IAssistantSession.InjectAndSubmit(string text) => _Assistant.InjectAndSubmit(text);
+    Task<PromptSubmission> IAssistantSession.SubmitAsync(Draft draft, bool ownsDraft, Action? returnQueuedDraft) =>
+        UiThreadCall.RunAsync(() => _Assistant.SubmitAssistantDraftAsync(draft, ownsDraft, returnQueuedDraft));
 
     Task IAssistantSession.SubmitForTheAgentAsync(string text) =>
         _Assistant.Control.SubmitForTheAgentAsync(new QueuedPrompt(text, []));

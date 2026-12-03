@@ -496,6 +496,13 @@ public sealed partial class SessionHost : ISessionTurnGate, ISessionTranscript, 
         return _SubmitAsync(prompt, takesMidTurnInput);
     }
 
+    internal Task<PromptSubmission> SubmitTrackedAsync(QueuedPrompt prompt, bool takesMidTurnInput)
+    {
+        Task<PromptSubmission> submission = _SubmitAsync(prompt, takesMidTurnInput);
+        _Track(submission);
+        return submission;
+    }
+
     public Task<PromptSubmission> SubmitForTheAgentAsync(QueuedPrompt prompt) => _SubmitAsync(prompt, takesMidTurnInput: false);
 
     Task ISessionControl.SubmitForTheAgentAsync(QueuedPrompt prompt) => SubmitForTheAgentAsync(prompt);
@@ -520,7 +527,9 @@ public sealed partial class SessionHost : ISessionTurnGate, ISessionTranscript, 
     public void DispatchInBackground(QueuedPrompt prompt) => _Track(DispatchAsync(prompt));
 
     // Sends one turn now. A send that throws is reported through `TurnFailedToStart`, never out of here.
-    public async Task<PromptSubmission> DispatchAsync(QueuedPrompt prompt)
+    public Task<PromptSubmission> DispatchAsync(QueuedPrompt prompt) => _DispatchAsync(prompt, fromQueue: false);
+
+    private async Task<PromptSubmission> _DispatchAsync(QueuedPrompt prompt, bool fromQueue)
     {
         if (_readOnlyTurn is { } reserved && !ReferenceEquals(reserved.Prompt, prompt))
         {
@@ -530,7 +539,16 @@ public sealed partial class SessionHost : ISessionTurnGate, ISessionTranscript, 
 
         if (Runtime is not { IsRunning: true } runtime)
         {
+            if (fromQueue)
+            {
+                TurnFailedToStart?.Invoke(prompt, new InvalidOperationException("The session's provider is no longer running."));
+            }
             return PromptSubmission.Failed;
+        }
+
+        if (!fromQueue)
+        {
+            prompt.ReturnDraft = null;
         }
 
         // The consumer may set IsBusy itself inside these handlers, where its own bookkeeping wants it; setting it
@@ -631,8 +649,13 @@ public sealed partial class SessionHost : ISessionTurnGate, ISessionTranscript, 
                 "\n\n",
                 Queue.Select(OutgoingText).Where(text => !string.IsNullOrWhiteSpace(text)));
             var combinedImages = Queue.SelectMany(prompt => prompt.Images).ToList();
+            Action? returnDraft = null;
+            foreach (QueuedPrompt prompt in Queue)
+            {
+                returnDraft += prompt.ReturnDraft;
+            }
             Queue.Clear();
-            next = new QueuedPrompt(combinedText, combinedImages);
+            next = new QueuedPrompt(combinedText, combinedImages) { ReturnDraft = returnDraft };
         }
         else
         {
@@ -640,7 +663,7 @@ public sealed partial class SessionHost : ISessionTurnGate, ISessionTranscript, 
             Queue.RemoveAt(0);
         }
 
-        _Track(DispatchAsync(next));
+        _Track(_DispatchAsync(next, fromQueue: true));
     }
 
     private void _Track(Task task)
