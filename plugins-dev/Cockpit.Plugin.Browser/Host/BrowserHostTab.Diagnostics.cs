@@ -34,12 +34,14 @@ internal sealed partial class BrowserHostTab
         var arguments = CefDictionaryValue.Create();
         arguments.SetInt("maxPostDataSize", 0);
         host.ExecuteDevToolsMethod(Interlocked.Increment(ref _devToolsId), "Network.enable", arguments);
+        host.ExecuteDevToolsMethod(Interlocked.Increment(ref _devToolsId), "Runtime.enable", CefDictionaryValue.Create());
     }
 
-    private void _OnNetworkEvent(string method, nint parameters, int size)
+    private void _OnDiagnosticEvent(string method, nint parameters, int size)
     {
         if (size <= 0 || size > MaxDiagnosticBytes || method is not ("Network.requestWillBeSent" or
-            "Network.responseReceived" or "Network.loadingFinished" or "Network.loadingFailed"))
+            "Network.responseReceived" or "Network.loadingFinished" or "Network.loadingFailed" or
+            "Runtime.executionContextCreated" or "Runtime.executionContextDestroyed" or "Runtime.executionContextsCleared"))
         {
             return;
         }
@@ -47,7 +49,14 @@ internal sealed partial class BrowserHostTab
         try
         {
             using var json = JsonDocument.Parse(Marshal.PtrToStringUTF8(parameters, size) ?? "{}");
-            _diagnostics.Network(method, json.RootElement);
+            if (method.StartsWith("Runtime.", StringComparison.Ordinal))
+            {
+                _OnRuntimeContext(method, json.RootElement);
+            }
+            else
+            {
+                _diagnostics.Network(method, json.RootElement);
+            }
         }
         catch (JsonException)
         {

@@ -73,6 +73,8 @@ internal sealed partial class HostBrowserView : BrowserView
     internal void ShowDeveloperTools() => _Queue("tab.showDeveloperTools", true);
     internal Task<JsonElement?> ReadDiagnosticsAsync(BrowserTabDiagnostics request) =>
         _CallAsync("tab.diagnostics", request, DevToolsDeadline);
+    internal Task<JsonElement?> EvaluateAsync(BrowserTabEvaluate request, CancellationToken token) =>
+        _CallAsync("tab.evaluate", request, DevToolsDeadline, token);
 
     // AC-2148: the host runs calls one at a time, so a page that never answers may hold its queue only this long.
     private static readonly TimeSpan DevToolsDeadline = TimeSpan.FromSeconds(10);
@@ -144,7 +146,7 @@ internal sealed partial class HostBrowserView : BrowserView
         }
     }
 
-    private async Task<JsonElement?> _CallAsync<T>(string operation, T payload, TimeSpan timeout)
+    private async Task<JsonElement?> _CallAsync<T>(string operation, T payload, TimeSpan timeout, CancellationToken token = default)
     {
         if (_closing || _faulted)
         {
@@ -153,7 +155,7 @@ internal sealed partial class HostBrowserView : BrowserView
         try
         {
             // Direct reads can arrive before the initial tab.create handshake has registered the tab in the host.
-            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_host.Connection.Closed);
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_host.Connection.Closed, token);
             deadline.CancelAfter(timeout);
             await _created.Task.WaitAsync(deadline.Token).ConfigureAwait(false);
             return await _host.Connection.CallAsync(TabId, "operator", operation, JsonSerializer.SerializeToElement(payload), timeout, deadline.Token).ConfigureAwait(false);

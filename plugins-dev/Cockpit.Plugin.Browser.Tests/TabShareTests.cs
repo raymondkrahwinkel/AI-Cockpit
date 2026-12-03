@@ -1,7 +1,11 @@
+extern alias browserBackend;
+
+using System.Text.Json;
 using Cockpit.Plugins.Abstractions.Consent;
 using Cockpit.Plugin.Browser.Host;
 using Cockpit.Plugin.Browser.UI.Share;
-using System.Text.Json;
+using BrowserEvaluateDomains = browserBackend::Cockpit.Plugin.Browser.Contracts.BrowserEvaluateDomains;
+using BrowserEvaluatePolicy = browserBackend::Cockpit.Plugin.Browser.Contracts.BrowserEvaluatePolicy;
 
 namespace Cockpit.Plugin.Browser.Tests;
 
@@ -37,7 +41,22 @@ public class TabShareTests
         Assert.Null(grants.Authorize("pane-a", "tab-1"));
         TheReadScript_TouchesNoCookieOrStorage_AndAReadKeepsOnlyThePageText();
         Diagnostics_HideCredentialsAndKeepTheEndpoint();
+        Evaluation_DomainRulesAndSecretValues();
         await ALookAlongRequest_ReadsNothingBeforeTheClick_AndReturnsTheImageAfterShare();
+    }
+
+    private static void Evaluation_DomainRulesAndSecretValues()
+    {
+        var domains = new BrowserEvaluateDomains(["private.example.test"], ["example.test"], ["tools.example.test", "private.example.test"]);
+        Assert.False(BrowserEvaluatePolicy.IsAllowed("https://prod.example.test", domains));
+        Assert.False(BrowserEvaluatePolicy.IsAllowed("https://private.example.test", domains));
+        Assert.True(BrowserEvaluatePolicy.IsAllowed("https://tools.example.test", domains));
+        Assert.True(BrowserEvaluatePolicy.IsAllowed("https://notexample.test", domains));
+
+        using var output = JsonDocument.Parse("""{"message":"result: opaque-fixture","cookie":"cookie-fixture","count":42}""");
+        var safe = BrowserDiagnosticRedaction.Json(output.RootElement, new HashSet<string> { "opaque-fixture" });
+        Assert.DoesNotContain("fixture", safe.GetRawText());
+        Assert.Equal(42, safe.GetProperty("count").GetInt32());
     }
 
     private static void Diagnostics_HideCredentialsAndKeepTheEndpoint()
