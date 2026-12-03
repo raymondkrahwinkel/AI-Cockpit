@@ -213,6 +213,10 @@ internal sealed partial class TabShareService : IDisposable
         {
             return await _ControlAsync(request, cancellationToken);
         }
+        if (request.Tool == "evaluate")
+        {
+            return await _EvaluateAsync(request, cancellationToken);
+        }
 
         if (request.Tool == "list")
         {

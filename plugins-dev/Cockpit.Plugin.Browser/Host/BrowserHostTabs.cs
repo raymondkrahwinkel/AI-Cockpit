@@ -70,6 +70,7 @@ internal sealed class BrowserHostTabs(BrowserIpcConnection connection, string st
             {
                 case "tab.devtools": return await tab.DevToolsAsync(message, token);
                 case "tab.diagnostics": return await tab.DiagnosticsAsync(message, token);
+                case "tab.evaluate": return await tab.EvaluateAsync(message, token);
                 case "tab.control": return tab.Control(message);
                 case "tab.agent": return await tab.AgentAsync(message, token);
                 case "tab.frames": return await tab.FramesAsync(token);

@@ -22,6 +22,9 @@ internal sealed class BrowserEngineInfoControl : UserControl, IPluginSettingsVie
     private readonly ComboBox _startupMode;
     private readonly TextBox _startPage;
     private readonly TextBox _agentNetworkAllowlist;
+    private readonly TextBox _neverEvaluate;
+    private readonly TextBox _productionDomains;
+    private readonly TextBox _allowEvaluateInProduction;
 
     public BrowserEngineInfoControl(CefRuntimeCatalog catalog, IPluginStorage storage, BrowserTabSession tabSession)
     {
@@ -54,6 +57,10 @@ internal sealed class BrowserEngineInfoControl : UserControl, IPluginSettingsVie
             Text = string.Join(Environment.NewLine, _settings.AgentNetworkAllowlist),
             PlaceholderText = "dev.example.com:8080",
         };
+        var domains = _settings.EvaluateDomains;
+        _neverEvaluate = _DomainEditor(domains.Never);
+        _productionDomains = _DomainEditor(domains.Production);
+        _allowEvaluateInProduction = _DomainEditor(domains.AllowInProduction);
 
         var panel = new StackPanel
         {
@@ -78,6 +85,13 @@ internal sealed class BrowserEngineInfoControl : UserControl, IPluginSettingsVie
         panel.Children.Add(_agentsUseCockpitBrowser);
         panel.Children.Add(new TextBlock { Text = "Agent network allowlist (one host, host:port or CIDR per line)", TextWrapping = TextWrapping.Wrap });
         panel.Children.Add(_agentNetworkAllowlist);
+        panel.Children.Add(new TextBlock { Text = "JavaScript evaluation (one host or domain per line, includes subdomains)", TextWrapping = TextWrapping.Wrap });
+        panel.Children.Add(new TextBlock { Text = "Never allow JavaScript evaluation" });
+        panel.Children.Add(_neverEvaluate);
+        panel.Children.Add(new TextBlock { Text = "Production domains" });
+        panel.Children.Add(_productionDomains);
+        panel.Children.Add(new TextBlock { Text = "Allow evaluation requests in production" });
+        panel.Children.Add(_allowEvaluateInProduction);
         panel.Children.Add(new TextBlock { Text = "On startup", FontWeight = FontWeight.SemiBold, Margin = new Thickness(0, 10, 0, 0) });
         panel.Children.Add(_startupMode);
         panel.Children.Add(_startPage);
@@ -86,11 +100,20 @@ internal sealed class BrowserEngineInfoControl : UserControl, IPluginSettingsVie
 
     public bool TryStage(out Action? commit, out string? error)
     {
-        var entries = (_agentNetworkAllowlist.Text ?? "").Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var entries = _Entries(_agentNetworkAllowlist);
         if (entries.Any(entry => !NetworkAllowlist.IsValid(entry)))
         {
             commit = null;
             error = "Use a host, host:port or CIDR for each agent network allowlist entry.";
+            return false;
+        }
+        var never = _Entries(_neverEvaluate);
+        var production = _Entries(_productionDomains);
+        var exceptions = _Entries(_allowEvaluateInProduction);
+        if (never.Concat(production).Concat(exceptions).Any(entry => BrowserEvaluatePolicy.NormalizeHost(entry) is null))
+        {
+            commit = null;
+            error = "Use an IP address, host or domain on each JavaScript evaluation line.";
             return false;
         }
         var useCockpitBrowser = _agentsUseCockpitBrowser.IsChecked ?? true;
@@ -104,9 +127,16 @@ internal sealed class BrowserEngineInfoControl : UserControl, IPluginSettingsVie
             _storage.Set(AgentsUseCockpitBrowserKey, useCockpitBrowser);
             _settings.IsHardwareAccelerationEnabled = hardwareAcceleration;
             _settings.SaveAgentNetworkAllowlist(entries);
+            _settings.EvaluateDomains = new(never, production, exceptions);
             _tabSession.Configure(startupMode, startPage);
         };
         error = null;
         return true;
     }
+
+    private static TextBox _DomainEditor(string[] entries) =>
+        new() { AcceptsReturn = true, Text = string.Join(Environment.NewLine, entries) };
+
+    private static string[] _Entries(TextBox box) =>
+        (box.Text ?? "").Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 }

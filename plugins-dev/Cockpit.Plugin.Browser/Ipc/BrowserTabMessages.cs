@@ -19,6 +19,7 @@ internal sealed record BrowserTabRelease(long Id, bool Send);
 internal sealed record BrowserTabFileDialog(int Mode, string Title, string DefaultPath, string[] Filters);
 internal sealed record BrowserTabDevTools(string Method, IReadOnlyDictionary<string, object> Parameters);
 internal sealed record BrowserTabDiagnostics(string Kind, string Origin, string? Text = null, long Since = 0);
+internal sealed record BrowserTabEvaluate(Guid Grant, string Origin, string Address, string Script);
 internal sealed record BrowserTabFrame(BrowserIpcFrameDescriptor Buffer, long Revision, long FrameId,
     int X, int Y, int Width, int Height, double Scale);
 internal sealed record BrowserTabPopup(long Revision, long SizeRevision, double Scale, bool Visible,

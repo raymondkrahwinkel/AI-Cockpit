@@ -187,7 +187,7 @@ internal sealed partial class BrowserHostTab : IAsyncDisposable
     }
 
     private async Task<string?> _ExecuteDevToolsAsync(string method, IReadOnlyDictionary<string, object> parameters,
-        CancellationToken token, Action<CefBrowser>? verify = null, int maxBytes = int.MaxValue)
+        CancellationToken token, Action<CefBrowser>? verify = null, int maxBytes = int.MaxValue, bool underControl = false)
     {
         int id = Interlocked.Increment(ref _devToolsId);
         var pending = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -201,7 +201,6 @@ internal sealed partial class BrowserHostTab : IAsyncDisposable
                 {
                     throw new InvalidDataException("The browser tab is closed.");
                 }
-                verify?.Invoke(browser);
                 var arguments = CefDictionaryValue.Create();
                 foreach (var (key, value) in parameters)
                 {
@@ -218,9 +217,25 @@ internal sealed partial class BrowserHostTab : IAsyncDisposable
                 }
                 var host = browser.GetHost();
                 _devToolsObserver ??= host.AddDevToolsMessageObserver(new DevToolsObserver(this));
-                if (host.ExecuteDevToolsMethod(id, method, arguments) == 0)
+                if (underControl)
                 {
-                    pending.TrySetResult(null);
+                    lock (_control)
+                    {
+                        Execute();
+                    }
+                }
+                else
+                {
+                    Execute();
+                }
+
+                void Execute()
+                {
+                    verify?.Invoke(browser);
+                    if (host.ExecuteDevToolsMethod(id, method, arguments) == 0)
+                    {
+                        pending.TrySetResult(null);
+                    }
                 }
             }, token);
             return await pending.Task;
@@ -796,7 +811,7 @@ internal sealed partial class BrowserHostTab : IAsyncDisposable
             }
         }
         protected override void OnDevToolsEvent(CefBrowser browser, string method, nint parameters, int parametersSize) =>
-            owner._OnNetworkEvent(method, parameters, parametersSize);
+            owner._OnDiagnosticEvent(method, parameters, parametersSize);
         protected override void OnDevToolsAgentAttached(CefBrowser browser) { }
         protected override void OnDevToolsAgentDetached(CefBrowser browser) { }
     }

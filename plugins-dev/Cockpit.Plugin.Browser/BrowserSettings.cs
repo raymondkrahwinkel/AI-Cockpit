@@ -18,6 +18,12 @@ internal sealed class BrowserSettings(IPluginStorage storage)
 
     public IReadOnlyList<string> AgentNetworkAllowlist => storage.Get<string[]>(AgentNetworkAllowlistKey) ?? [];
 
+    public BrowserEvaluateDomains EvaluateDomains
+    {
+        get => storage.Get<BrowserEvaluateDomains>("evaluateDomains") ?? new([], [], []);
+        set => storage.Set("evaluateDomains", value);
+    }
+
     public void SaveAgentNetworkAllowlist(string[] entries)
     {
         if (entries.Any(entry => !NetworkAllowlist.IsValid(entry)))
