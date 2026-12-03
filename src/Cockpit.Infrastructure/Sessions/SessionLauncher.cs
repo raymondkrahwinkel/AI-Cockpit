@@ -109,11 +109,13 @@ public sealed class SessionLauncher(
         var profile = request.Profile;
         var name = waiting?.Title ?? _NameOf(request);
         var workingDirectory = request.WorkingDirectory;
-        if (string.IsNullOrWhiteSpace(workingDirectory) && string.IsNullOrWhiteSpace(request.ProjectId))
+        // A provider can key its history by cwd. Preserve its original fallback for a resume without a recorded path.
+        var resumes = request.IsRestoring || request.Resume?.IsResuming == true;
+        if (!resumes && string.IsNullOrWhiteSpace(workingDirectory) && string.IsNullOrWhiteSpace(request.ProjectId))
         {
             workingDirectory = await _DefaultWorkingDirectoryAsync(request.WorkspaceId, paneId).ConfigureAwait(false);
         }
-        else if (request.IsRestoring && string.Equals(workingDirectory, SessionScratch.PathFor(paneId), DirectoryPath.Comparison))
+        else if (resumes && string.Equals(workingDirectory, SessionScratch.PathFor(paneId), DirectoryPath.Comparison))
         {
             workingDirectory = await _CreateScratchAsync(paneId).ConfigureAwait(false);
         }

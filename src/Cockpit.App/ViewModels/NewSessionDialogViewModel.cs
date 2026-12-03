@@ -1400,9 +1400,10 @@ public partial class NewSessionDialogViewModel : ViewModelBase
 
         var name = string.IsNullOrWhiteSpace(SessionName) ? null : SessionName.Trim();
 
-        // Without a project the old meaning still holds: an empty checklist is a cockpit with no servers, not a
-        // narrowing, and the profile's own selection is the better answer there.
-        IReadOnlySet<string>? enabledMcpServerNames = HasMcpServers || SelectedProject is not null
+        var useProviderDefaults = SelectedProject is null && !_mcpSelectionTouched
+            && SelectedProfile.EnabledMcpServerNames is not { Count: > 0 }
+            && McpServerRegistryFilter.UsesMinimalDefaults(SelectedProfile);
+        IReadOnlySet<string>? enabledMcpServerNames = !useProviderDefaults && (HasMcpServers || SelectedProject is not null)
             ? McpServers.Where(server => server.IsEnabledForSession).Select(server => server.Name).ToHashSet()
             : null;
         enabledMcpServerNames = McpServerRegistryFilter.WithInternalProfileServers(

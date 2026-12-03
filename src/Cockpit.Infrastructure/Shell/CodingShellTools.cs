@@ -21,7 +21,7 @@ internal sealed class CodingShellTools(ISessionRegistry sessions, IShellCommandR
     public async Task<string> Shell(
         [Description("The command line to run.")] string command,
         [Description("How long to wait, in milliseconds. Default 120000, at most 600000.")] int? timeout = null,
-        [Description("The directory to run in, absolute or relative to your working directory. It must be inside that directory. Defaults to the working directory itself.")] string? workdir = null)
+        [Description("The directory to run in, absolute or relative to your working directory. Only the session working directory, its scratch directory and allowed guardrail roots are accepted. Defaults to the working directory itself.")] string? workdir = null)
     {
         var inputError = ShellToolValidation.FragmentError(command, "command")
             ?? (workdir is null ? null : ShellToolValidation.FragmentError(workdir, "workdir"));
@@ -32,7 +32,7 @@ internal sealed class CodingShellTools(ISessionRegistry sessions, IShellCommandR
 
         var session = sessions.Find(McpRequestContext.CurrentPaneId ?? string.Empty);
         if (!CodingTools.TryResolveFor(session, workdir ?? ".", orgPolicy?.Current, out var directory, out var error, out var warning,
-            violation => guardNotifications?.Report(McpRequestContext.CurrentPaneId ?? string.Empty, violation), "shell", requireWorkingDirectoryBoundary: true))
+            violation => guardNotifications?.Report(McpRequestContext.CurrentPaneId ?? string.Empty, violation), "shell", requireSessionBoundary: true))
         {
             return error;
         }

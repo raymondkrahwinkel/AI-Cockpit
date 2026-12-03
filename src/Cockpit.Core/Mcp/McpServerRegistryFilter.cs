@@ -11,41 +11,33 @@ public static class McpServerRegistryFilter
     public const string ShellEndpointName = "cockpit-shell";
 
     public static bool UsesMinimalDefaults(SessionProfile? profile) =>
-        profile?.Provider is SessionProvider.LmStudio or SessionProvider.Ollama or SessionProvider.Plugin;
+        profile?.Provider is SessionProvider.LmStudio or SessionProvider.Ollama
+        || profile?.ProviderConfig is PluginProviderConfig plugin
+        && !string.Equals(plugin.ProviderId, ClaudePluginProfile.ProviderId, StringComparison.OrdinalIgnoreCase)
+        && !string.Equals(plugin.ProviderId, "claude-provider.claude", StringComparison.OrdinalIgnoreCase)
+        && !string.Equals(plugin.ProviderId, "cli-agent-provider.codex", StringComparison.OrdinalIgnoreCase)
+        && !string.Equals(plugin.ProviderId, "codex-provider.codex", StringComparison.OrdinalIgnoreCase);
 
     public static bool IsSelectedByDefault(McpServerConfig server, ProjectMcpOverlay? project, SessionProfile? profile)
     {
-        if (project?.EnabledServerNames is not null || project is not null && !UsesMinimalDefaults(profile))
+        if (project is not null)
         {
             return project.IsSelectedByDefault(server);
         }
 
-        if (project is not null && (server.ProjectLinked || project.AdditionalServers.Any(added =>
-            string.Equals(added.Name, server.Name, StringComparison.OrdinalIgnoreCase))))
-        {
-            return project.IsSelectedByDefault(server);
-        }
-
-        if (profile?.EnabledMcpServerNames is { Count: > 0 } names)
+        var minimal = UsesMinimalDefaults(profile);
+        if (profile?.EnabledMcpServerNames is { } names && (names.Count > 0 || !minimal))
         {
             return names.Contains(server.Name, StringComparer.OrdinalIgnoreCase);
         }
 
-        return !UsesMinimalDefaults(profile) || ToolPrefixRules.StaysNative(server.Name);
+        return !minimal || ToolPrefixRules.StaysNative(server.Name);
     }
 
     public static IReadOnlySet<string>? EffectiveProviderSelection(IReadOnlySet<string>? sessionSelection, SessionProfile? profile) =>
         EffectiveSessionSelection(sessionSelection, profile?.EnabledMcpServerNames)
         ?? (UsesMinimalDefaults(profile) ? new ExactMcpServerSelection(
             [ToolPrefixRules.CodingEndpointName, ToolPrefixRules.CodingShellEndpointName]) : null);
-
-    public static IReadOnlySet<string>? ForProviderLaunch(IReadOnlySet<string>? sessionSelection, SessionProfile? profile)
-    {
-        var selection = EffectiveProviderSelection(sessionSelection, profile);
-        return UsesMinimalDefaults(profile) && selection is not null and not ExactMcpServerSelection
-            ? new ExactMcpServerSelection(selection)
-            : selection;
-    }
 
     public static bool CanMountInDirectory(string serverName, string? workingDirectory) =>
         !string.IsNullOrWhiteSpace(workingDirectory)

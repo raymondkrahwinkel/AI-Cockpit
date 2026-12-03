@@ -123,7 +123,7 @@ internal sealed class PluginSessionDriverAdapter(IPluginSessionDriver inner, Plu
 
         // #44/AC-130: a launch with no per-session selection (a programmatic open, not the New-session dialog)
         // still honours the profile's saved MCP selection rather than silently reaching every enabled server.
-        var selection = McpServerRegistryFilter.ForProviderLaunch(enabledMcpServerNames, profile);
+        var selection = McpServerRegistryFilter.EffectiveProviderSelection(enabledMcpServerNames, profile);
 
         // AC-165: what the plugins give this session, resolved from the pane it is starting in so a contribution
         // can depend on the project that pane belongs to. AC-408: kept on the field too, so the event loop below

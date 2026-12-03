@@ -33,7 +33,7 @@ internal sealed class PluginTtySessionProviderAdapter(
         _gatewayServerNames = null;
         // Registry lookup and permission-rule preparation share one launch budget.
         using var budget = new CancellationTokenSource(RenewalBudget);
-        var selection = McpServerRegistryFilter.ForProviderLaunch(context.EnabledMcpServerNames, context.Profile);
+        var selection = McpServerRegistryFilter.EffectiveProviderSelection(context.EnabledMcpServerNames, context.Profile);
         var (mcpServers, canDelegate) = _ResolveRegistry(selection, context.ProjectId, context.WorkingDirectory, context.Profile?.Label, context, budget.Token);
 
         // The launcher owns the pane identity, carried in the base environment.

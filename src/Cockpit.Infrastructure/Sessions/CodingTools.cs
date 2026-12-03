@@ -307,8 +307,9 @@ internal sealed class CodingTools(ISessionRegistry sessions, IShellCommandRunner
         {
             return false;
         }
-        if (!_InsideWorkingDirectory(root, relative, full, out error))
+        if (!PathBoundary.Evaluate(full, [root]).IsInside)
         {
+            error = $"Error: {relative} is outside your working directory ({root}).";
             return false;
         }
 
@@ -338,7 +339,7 @@ internal sealed class CodingTools(ISessionRegistry sessions, IShellCommandRunner
         TryResolveFor(sessions.Find(McpRequestContext.CurrentPaneId ?? string.Empty), relative, orgPolicy?.Current, out path, out error, out warning,
             violation => guardNotifications?.Report(McpRequestContext.CurrentPaneId ?? string.Empty, violation), tool);
 
-    internal static bool TryResolveFor(ISessionHandle? session, string relative, ProvisionPolicy? policy, out string path, out string error, out string warning, Action<GuardViolation>? report = null, string tool = "access", bool requireWorkingDirectoryBoundary = false)
+    internal static bool TryResolveFor(ISessionHandle? session, string relative, ProvisionPolicy? policy, out string path, out string error, out string warning, Action<GuardViolation>? report = null, string tool = "access", bool requireSessionBoundary = false)
     {
         warning = string.Empty;
         var root = session?.WorkingDirectory;
@@ -349,7 +350,9 @@ internal sealed class CodingTools(ISessionRegistry sessions, IShellCommandRunner
 
         var environment = SessionGuardrailEnvironment.Build(session?.ActiveProfile, root,
             SessionScratch.PathFor(session?.PaneId ?? McpRequestContext.CurrentPaneId ?? string.Empty), null, policy, _ => { });
-        if (environment["COCKPIT_GUARD_MODE"] == GuardrailMode.Off.ToString())
+        var mode = environment["COCKPIT_GUARD_MODE"];
+        var guardOff = mode == GuardrailMode.Off.ToString();
+        if (guardOff && !requireSessionBoundary)
         {
             return TryResolve(root, relative, out path, out error);
         }
@@ -360,28 +363,20 @@ internal sealed class CodingTools(ISessionRegistry sessions, IShellCommandRunner
         }
         if (PathBoundary.Evaluate(path, environment["COCKPIT_GUARD_ROOTS"].Split(Path.PathSeparator)).IsInside)
         {
-            return !requireWorkingDirectoryBoundary || _InsideWorkingDirectory(root, relative, path, out error);
+            return true;
         }
-        report?.Invoke(new(environment["COCKPIT_GUARD_MODE"], tool, path, environment["COCKPIT_GUARD_MODE"] == GuardrailMode.Strict.ToString(), "path"));
-        if (environment["COCKPIT_GUARD_MODE"] == GuardrailMode.Warn.ToString())
+        var deny = requireSessionBoundary || mode == GuardrailMode.Strict.ToString();
+        if (!guardOff)
+        {
+            report?.Invoke(new(mode, tool, path, deny, "path"));
+        }
+        if (!deny)
         {
             warning = $"guardrail: {path} is outside the session boundary";
-            return !requireWorkingDirectoryBoundary || _InsideWorkingDirectory(root, relative, path, out error);
-        }
-
-        error = $"Error: {relative} is outside the session boundary (worktree, session scratch and allowed paths).";
-        return false;
-    }
-
-    private static bool _InsideWorkingDirectory(string root, string requested, string path, out string error)
-    {
-        if (PathBoundary.Evaluate(path, [root]).IsInside)
-        {
-            error = string.Empty;
             return true;
         }
 
-        error = $"Error: {requested} is outside your working directory ({root}).";
+        error = $"Error: {relative} is outside the session boundary (working directory, session scratch and allowed paths).";
         return false;
     }
 
