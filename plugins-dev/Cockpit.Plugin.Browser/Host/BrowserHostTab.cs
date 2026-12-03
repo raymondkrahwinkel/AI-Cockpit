@@ -124,6 +124,7 @@ internal sealed partial class BrowserHostTab : IAsyncDisposable
                 if (message.Payload.GetBoolean() == false)
                 {
                     _DismissPopup(host);
+                    _FinishContextMenu(null);
                     _CancelIme(host);
                     _focused = false;
                     host.SetFocus(false);
@@ -132,6 +133,13 @@ internal sealed partial class BrowserHostTab : IAsyncDisposable
                 break;
             case "tab.ime":
                 _Ime(host, message.Payload.Deserialize<BrowserTabIme>() ?? throw new InvalidDataException("Missing browser composition."));
+                break;
+            case "tab.contextSelection":
+                var selection = message.Payload.Deserialize<BrowserMenuSelection>() ?? throw new InvalidDataException("Missing browser menu selection.");
+                if (_contextMenu?.Menu.Id == selection.Id)
+                {
+                    _FinishContextMenu(selection.Command);
+                }
                 break;
             case "tab.input":
                 var input = message.Payload.Deserialize<BrowserTabInput>() ?? throw new InvalidDataException("Missing browser input.");
@@ -533,6 +541,7 @@ internal sealed partial class BrowserHostTab : IAsyncDisposable
             }
             if (_browser is { } browser)
             {
+                _FinishContextMenu(null);
                 browser.GetHost().SetAudioMuted(true);
                 _CancelIme(browser.GetHost());
                 browser.GetHost().CloseBrowser(true);
@@ -567,6 +576,8 @@ internal sealed partial class BrowserHostTab : IAsyncDisposable
         private readonly RequestHandler _request = new(owner);
         private readonly DialogHandler _dialog = new(owner);
         private readonly DownloadHandler _download = new(owner);
+        private readonly ContextMenuHandler _contextMenu = new(owner);
+        protected override CefContextMenuHandler GetContextMenuHandler() => _contextMenu;
         protected override CefDownloadHandler GetDownloadHandler() => _download;
         protected override CefDialogHandler GetDialogHandler() => _dialog;
         protected override CefLifeSpanHandler GetLifeSpanHandler() => _life;
@@ -640,6 +651,7 @@ internal sealed partial class BrowserHostTab : IAsyncDisposable
     {
         protected override void OnLoadStart(CefBrowser browser, CefFrame frame, CefTransitionType transitionType)
         {
+            owner._FinishContextMenu(null);
             if (frame.IsMain)
             {
                 // CEF resets native mute on a new document, including the first restored navigation (AC-2156).
