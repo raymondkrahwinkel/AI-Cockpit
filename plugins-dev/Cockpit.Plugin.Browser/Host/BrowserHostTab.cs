@@ -137,6 +137,9 @@ internal sealed partial class BrowserHostTab : IAsyncDisposable
             case "tab.find":
                 _Find(host, message.Payload.Deserialize<BrowserFindRequest>() ?? throw new InvalidDataException("Missing browser search."));
                 break;
+            case "tab.showDeveloperTools":
+                host.ShowDevTools(CefWindowInfo.Create(), new DeveloperToolsClient(), new CefBrowserSettings(), default);
+                break;
             case "tab.cancelDownload":
                 lock (_control)
                 {
@@ -578,6 +581,8 @@ internal sealed partial class BrowserHostTab : IAsyncDisposable
     {
         protected override void Execute() => action();
     }
+
+    private sealed class DeveloperToolsClient : CefClient;
 
     private sealed class Client(BrowserHostTab owner) : CefClient
     {

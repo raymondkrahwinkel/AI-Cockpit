@@ -26,6 +26,7 @@ internal sealed partial class BrowserShell : UserControl, IDisposable
     private readonly Avalonia.Threading.DispatcherTimer _visibility = new() { Interval = TimeSpan.FromSeconds(1) };
     private readonly Border _agentLabel = new() { IsVisible = false, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 0, 0) };
     private readonly Button _newTab;
+    private readonly MenuItem _developerTools;
     private bool _agentSide;
     private readonly StackPanel _tabStrip = new() { Orientation = Orientation.Horizontal, Spacing = 2 };
     private readonly Button _back;
@@ -95,12 +96,15 @@ internal sealed partial class BrowserShell : UserControl, IDisposable
         _placement.Margin = new Thickness(6, 0, 0, 0);
 
         var more = _IconButton(MaterialIconKind.DotsHorizontal, "More", () => { });
+        _developerTools = _MenuItem("Developer tools", () => _OpenDeveloperTools());
+        _developerTools.InputGesture = new KeyGesture(Key.F12);
         more.Flyout = new MenuFlyout
         {
             Items =
             {
                 _MenuItem("Open in system browser", () => _OpenActiveExternally()),
                 _MenuItem("New tab", () => _model.NewTab()),
+                _developerTools,
             },
         };
 
@@ -191,7 +195,7 @@ internal sealed partial class BrowserShell : UserControl, IDisposable
 
     private void _OnKeyDown(object? sender, KeyEventArgs e)
     {
-        if (_HandleFindKey(e))
+        if ((e.Key == Key.F12 && e.KeyModifiers == KeyModifiers.None && _OpenDeveloperTools()) || _HandleFindKey(e))
         {
             e.Handled = true;
             return;
@@ -206,6 +210,17 @@ internal sealed partial class BrowserShell : UserControl, IDisposable
 
             e.Handled = true;
         }
+    }
+
+    private bool _OpenDeveloperTools()
+    {
+        if (_agentSide || _model.Engine.State != BrowserEngineState.Ready || _model.Active?.View is not HostBrowserView view)
+        {
+            return false;
+        }
+
+        view.ShowDeveloperTools();
+        return true;
     }
 
     // Mockup screen 2: in the rail (and its own window) the way back sits at the end of the address bar.
@@ -299,6 +314,8 @@ internal sealed partial class BrowserShell : UserControl, IDisposable
         _agentBar.IsVisible = _agentSide;
         _agentLabel.IsVisible = _agentSide;
         _newTab.IsVisible = _agentSide == false;
+        _developerTools.IsVisible = _agentSide == false;
+        _developerTools.IsEnabled = _model.Engine.State == BrowserEngineState.Ready && _model.Active?.View is HostBrowserView;
         _UpdateViewing();
         if (_agentSide)
         {
