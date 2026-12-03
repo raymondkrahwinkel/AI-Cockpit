@@ -22,6 +22,16 @@ public sealed class BitwardenConnectionsTests
         Assert.Equal("https://bw.example.test/", BitwardenCli.ServerUrl("https://bw.example.test"));
         Assert.Equal("https://bw.example.test/", BitwardenCli.ServerUrl("HTTPS://BW.Example.test"));
 
+        var savedServers = BitwardenProvider.ParseConnections("""
+            {"Connections":[
+                {"Token":"t2","ProjectId":"p-eu","Label":"EU","Server":"eu"},
+                {"Token":"t3","ProjectId":"p-custom","Label":"Custom","Server":"https://bw.example.test"}
+            ]}
+            """, legacyAllowWrites: false);
+        Assert.Collection(savedServers,
+            eu => Assert.Equal("https://vault.bitwarden.eu", BitwardenCli.ServerUrl(eu.Server)),
+            custom => Assert.Equal("https://bw.example.test/", BitwardenCli.ServerUrl(custom.Server)));
+
         // A Warning before the Error block must not decide the classification; only the block counts.
         var warned = BitwardenCli.Classify("Warning: token cache is stale\nError:\n\nCaused by:\n    0: [401 Unauthorized]\n");
         Assert.Equal("token invalid (check the server: US or EU)", warned.Reason);
