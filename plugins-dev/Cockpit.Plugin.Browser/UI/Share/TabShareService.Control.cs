@@ -19,7 +19,7 @@ internal sealed partial class TabShareService
 
     // The element's centre in CSS pixels after scrolling it into view, or null when nothing matches.
     private const string LocateScript =
-        "(()=>{const e=document.querySelector(%SELECTOR%);if(!e)return null;e.scrollIntoView({block:'center',inline:'center'});"
+        "(()=>{const e=document.querySelector(%SELECTOR%);if(!e)return null;e.scrollIntoView({behavior:'instant',block:'center',inline:'center'});"
         + "const r=e.getBoundingClientRect();return JSON.stringify({x:r.left+r.width/2,y:r.top+r.height/2});})()";
 
     // The focused field as tag, type and name, for the audit; never its value.
@@ -52,6 +52,7 @@ internal sealed partial class TabShareService
         double? x = request.X, y = request.Y;
         string? field = null;
         string? frames = null;
+        (int X, int Y)? click = null;
         if (request.Tool == "click" && request.Selector is { } selector)
         {
             if (_Point(await _DevToolsAsync(tab, "Runtime.evaluate", _Evaluate(LocateScript.Replace("%SELECTOR%", JsonSerializer.Serialize(selector))))) is not { } point)
@@ -67,11 +68,19 @@ internal sealed partial class TabShareService
         if (request.Tool == "click")
         {
             frames = await tab.View.FrameSignatureAsync();
-        }
+            var metrics = await _DevToolsAsync(tab, "Page.getLayoutMetrics", new Dictionary<string, object>());
+            if (x is null || y is null || frames is null || MapClick(metrics, x.Value, y.Value, request.Selector is not null) is not { } point)
+            {
+                return _RefuseClick(request, null);
+            }
 
-        if (request.Tool == "click" && (x is null || y is null || frames is null || await _LandsInTopDocumentAsync(tab, (int)x, (int)y) == false))
-        {
-            return _Refuse(request, "That point is not on this site's own page: it is in a frame, or on nothing. Control covers the top page only.");
+            var (allowed, hit) = await _HitTestAsync(tab, point.DocumentX, point.DocumentY);
+            if (allowed == false)
+            {
+                return _RefuseClick(request, hit);
+            }
+
+            click = (point.ViewX, point.ViewY);
         }
 
         if (request.Tool == "type")
@@ -83,7 +92,7 @@ internal sealed partial class TabShareService
         // focused frame on that origin. The answer, and so the audit line, comes only after the input went in.
         cancellationToken.ThrowIfCancellationRequested();
         var gate = new AgentGate(grant.Id, grant.Origin, request.Tool is "type" or "key", () => cancellationToken.IsCancellationRequested == false && ReferenceEquals(Grants.Authorize(request.PaneId, tabId, control: true), grant));
-        var (done, refusal) = await _ActAsync(request, tab, grant, x, y, gate, frames);
+        var (done, refusal) = await _ActAsync(request, tab, grant, gate, click, frames);
         cancellationToken.ThrowIfCancellationRequested();
         if (_Controlled(request.PaneId, tabId) is not { } after || ReferenceEquals(after.Grant, grant) == false)
         {
@@ -99,12 +108,12 @@ internal sealed partial class TabShareService
         return new TabShareAnswer(request.Id, true, Origin: grant.Origin, Url: tab.Address, Title: tab.Title, Action: action);
     }
 
-    private static async Task<(bool Done, string? Refusal)> _ActAsync(TabShareRequest request, BrowserTab tab, TabGrant grant, double? x, double? y, AgentGate gate, string? frames)
+    private static async Task<(bool Done, string? Refusal)> _ActAsync(TabShareRequest request, BrowserTab tab, TabGrant grant, AgentGate gate, (int X, int Y)? click, string? frames)
     {
         switch (request.Tool)
         {
-            case "click" when x is { } left && y is { } top && frames is { } signature:
-                return (await tab.View.AgentClick((int)left, (int)top, gate, signature), null);
+            case "click" when click is { } point && frames is { } signature:
+                return (await tab.View.AgentClick(point.X, point.Y, gate, signature), null);
             case "type" when request.Text is { Length: > 0 and <= ControlPolicy.MaxTyped } text:
                 return (await tab.View.AgentType(text, gate), null);
             case "key" when request.Text is { } key:
@@ -113,7 +122,7 @@ internal sealed partial class TabShareService
                     ? (false, $"Unknown key \"{key}\". Use a name such as Enter, Tab, Escape, Backspace or ArrowDown.")
                     : (await tab.View.AgentKey(code, gate), null);
             case "scroll":
-                return (await tab.View.AgentScroll((int)(x ?? 0), (int)(y ?? 0), gate), null);
+                return (await tab.View.AgentScroll((int)(request.X ?? 0), (int)(request.Y ?? 0), gate), null);
             case "navigate" when request.Text is { } address:
                 return ControlPolicy.SameOrigin(address, grant.Origin)
                     ? (await tab.View.AgentNavigate(address, gate), null)
@@ -123,19 +132,57 @@ internal sealed partial class TabShareService
         }
     }
 
-    // What lies under the point, from DevTools rather than the page's own scripts: an element of the top document.
-    private static async Task<bool> _LandsInTopDocumentAsync(BrowserTab tab, int x, int y)
+    private static TabShareAnswer _RefuseClick(TabShareRequest request, string? hit) =>
+        _Refuse(request, $"That point is not on this site's own page: it hit {hit ?? "no identifiable element"}. Control covers the top page only.");
+
+    // Selector rects are relative to the layout viewport. CEF input starts at the visual viewport and uses DIPs.
+    // Chromium's DOM hit test takes document CSS pixels, so probe the document point corresponding to the sent input.
+    internal static (int ViewX, int ViewY, int DocumentX, int DocumentY)? MapClick(string? metrics, double x, double y, bool fromLayoutViewport)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(metrics ?? string.Empty);
+            var viewport = document.RootElement.GetProperty("cssVisualViewport");
+            if (fromLayoutViewport)
+            {
+                x -= viewport.GetProperty("offsetX").GetDouble();
+                y -= viewport.GetProperty("offsetY").GetDouble();
+            }
+
+            var zoom = viewport.GetProperty("zoom").GetDouble() * viewport.GetProperty("scale").GetDouble();
+            if (double.IsFinite(zoom) == false || zoom <= 0
+                || x < 0 || x >= viewport.GetProperty("clientWidth").GetDouble()
+                || y < 0 || y >= viewport.GetProperty("clientHeight").GetDouble())
+            {
+                return null;
+            }
+
+            var viewX = checked((int)Math.Round(x * zoom));
+            var viewY = checked((int)Math.Round(y * zoom));
+            var documentX = checked((int)Math.Round(viewport.GetProperty("pageX").GetDouble() + viewX / zoom));
+            var documentY = checked((int)Math.Round(viewport.GetProperty("pageY").GetDouble() + viewY / zoom));
+            return (viewX, viewY, documentX, documentY);
+        }
+        catch (Exception exception) when (exception is JsonException or KeyNotFoundException or InvalidOperationException or FormatException or OverflowException)
+        {
+            return null;
+        }
+    }
+
+    // DevTools supplies the frame and element for the same point used for the native click.
+    private static async Task<(bool Allowed, string? Hit)> _HitTestAsync(BrowserTab tab, int x, int y)
     {
         await _DevToolsAsync(tab, "DOM.enable", new Dictionary<string, object>());
         var node = await _DevToolsAsync(tab, "DOM.getNodeForLocation", new Dictionary<string, object> { ["x"] = x, ["y"] = y });
         var frames = await _DevToolsAsync(tab, "Page.getFrameTree", new Dictionary<string, object>());
         if (_BackendNodeId(node) is not { } backendNodeId)
         {
-            return false;
+            return (false, null);
         }
 
         var described = await _DevToolsAsync(tab, "DOM.describeNode", new Dictionary<string, object> { ["backendNodeId"] = backendNodeId });
-        return ControlPolicy.ClickTarget(node, frames, described);
+        var allowed = ControlPolicy.ClickTarget(node, frames, described, out var hit);
+        return (allowed, hit);
     }
 
     private static int? _BackendNodeId(string? result)

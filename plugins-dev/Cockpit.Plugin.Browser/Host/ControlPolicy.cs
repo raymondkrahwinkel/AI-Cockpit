@@ -55,17 +55,25 @@ internal static class ControlPolicy
     }
 
     // A click lands only on an element of the tab's own top document: never in a frame, never on a frame's owner.
-    public static bool ClickTarget(string? nodeForLocation, string? frameTree, string? describedNode)
+    public static bool ClickTarget(string? nodeForLocation, string? frameTree, string? describedNode, out string? hit)
     {
+        hit = null;
         try
         {
             using var node = JsonDocument.Parse(nodeForLocation ?? string.Empty);
             using var tree = JsonDocument.Parse(frameTree ?? string.Empty);
-            using var described = JsonDocument.Parse(describedNode ?? string.Empty);
             var mainFrame = tree.RootElement.GetProperty("frameTree").GetProperty("frame").GetProperty("id").GetString();
             var frame = node.RootElement.TryGetProperty("frameId", out var id) ? id.GetString() : null;
+            if (mainFrame is null || frame != mainFrame)
+            {
+                hit = frame is not null && mainFrame is not null ? "a child frame" : null;
+                return false;
+            }
+
+            using var described = JsonDocument.Parse(describedNode ?? string.Empty);
             var name = described.RootElement.GetProperty("node").GetProperty("nodeName").GetString();
-            return mainFrame is not null && frame == mainFrame && name is not null && FrameOwners.Contains(name) == false;
+            hit = name is { Length: > 0 and <= 80 } ? $"<{name.ToLowerInvariant()}>" : null;
+            return name is not null && FrameOwners.Contains(name) == false;
         }
         catch (Exception exception) when (exception is JsonException or KeyNotFoundException or InvalidOperationException)
         {

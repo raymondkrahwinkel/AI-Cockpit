@@ -57,9 +57,12 @@ public class TabControlTests
         grant = grants.Authorize("pane-a", "tab-1", control: true) ?? throw new InvalidOperationException("no grant");
         Assert.False(ControlPolicy.MayAct(ReferenceEquals(grants.Authorize("pane-a", "tab-1", control: true), grant), grant.Origin, page, "https://evil.example/frame", needsFocus: true));
         const string tree = """{"frameTree":{"frame":{"id":"MAIN"}}}""";
-        Assert.True(ControlPolicy.ClickTarget("""{"backendNodeId":7,"frameId":"MAIN"}""", tree, """{"node":{"nodeName":"BUTTON"}}"""));
-        Assert.False(ControlPolicy.ClickTarget("""{"backendNodeId":7,"frameId":"MAIN"}""", tree, """{"node":{"nodeName":"IFRAME"}}"""));
-        Assert.False(ControlPolicy.ClickTarget("""{"backendNodeId":7,"frameId":"CHILD"}""", tree, """{"node":{"nodeName":"BUTTON"}}"""));
+        Assert.True(ControlPolicy.ClickTarget("""{"backendNodeId":7,"frameId":"MAIN"}""", tree, """{"node":{"nodeName":"BUTTON"}}""", out _));
+        Assert.False(ControlPolicy.ClickTarget("""{"backendNodeId":7,"frameId":"MAIN"}""", tree, """{"node":{"nodeName":"IFRAME"}}""", out _));
+        Assert.False(ControlPolicy.ClickTarget("""{"backendNodeId":7,"frameId":"CHILD"}""", tree, """{"node":{"nodeName":"BUTTON"}}""", out _));
+
+        const string metrics = """{"cssVisualViewport":{"offsetX":0,"offsetY":0,"pageX":20,"pageY":600,"clientWidth":800,"clientHeight":600,"zoom":1.25,"scale":1}}""";
+        Assert.Equal((125, 100, 120, 680), TabShareService.MapClick(metrics, 100, 80, fromLayoutViewport: true));
 
         // Reviews 3 and 4: decided in CEF, not the page. Any form submission waits, GET or POST, a script's POST too, and
         // another site is dropped, the top frame leaving the origin included; a plain same-site link is not held, a
