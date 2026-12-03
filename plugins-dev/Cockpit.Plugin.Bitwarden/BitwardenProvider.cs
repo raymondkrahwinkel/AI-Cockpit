@@ -240,7 +240,7 @@ internal sealed class BitwardenProvider(BitwardenCli cli, IPluginStorage storage
         foreach (var connection in connections)
         {
             string json = await cli.RunAsync(connection.Token, connection.Server, ["secret", "list", connection.ProjectId], cancellationToken).ConfigureAwait(false);
-            result.AddRange(ItemsIn(json, connection, qualifyNames: connections.Count > 1));
+            result.AddRange(ItemsWithIdsIn(json, connection, qualifyNames: connections.Count > 1));
         }
 
         if (result.Select(entry => entry.Item.Reference).Distinct(StringComparer.Ordinal).Count() != result.Count)
@@ -252,7 +252,10 @@ internal sealed class BitwardenProvider(BitwardenCli cli, IPluginStorage storage
     }
 
     // References are always bws://<label>/<name>; a label that was a project name keeps the references made before AC-2453.
-    private static IReadOnlyList<(VaultItem Item, string? Id)> ItemsIn(string json, Connection connection, bool qualifyNames)
+    internal static IReadOnlyList<VaultItem> ItemsIn(string json, Connection connection, bool qualifyNames = false) =>
+        ItemsWithIdsIn(json, connection, qualifyNames).Select(entry => entry.Item).ToList();
+
+    private static IReadOnlyList<(VaultItem Item, string? Id)> ItemsWithIdsIn(string json, Connection connection, bool qualifyNames)
     {
         var secrets = BitwardenCli.ParseSecrets(json);
         using var document = JsonDocument.Parse(json);
@@ -420,11 +423,12 @@ internal sealed class BitwardenProvider(BitwardenCli cli, IPluginStorage storage
             throw new BitwardenException($"secret ID {id} is not readable. Searched Bitwarden connections: {(searched.Count == 0 ? "none" : string.Join(", ", searched))}");
         }
 
-        return (idHits.Count == 0 ? hits : hits.Union(idHits).ToList()) switch
+        var all = idHits.Count == 0 ? hits : hits.Union(idHits).ToList();
+        return all switch
         {
             [var only] => only,
             [] => throw new BitwardenException("item missing"),
-            _ => throw new BitwardenException($"ambiguous reference, use bws://<label>/<name> with one of: {string.Join(", ", hits.Select(hit => hit.Connection.Label).Distinct())}"),
+            _ => throw new BitwardenException($"ambiguous reference, use bws://<label>/<name> with one of: {string.Join(", ", all.Select(hit => hit.Connection.Label).Distinct())}"),
         };
     }
 
