@@ -43,14 +43,47 @@ public sealed class BitwardenConnectionsTests
             Assert.Equal(2, Directory.GetFiles(directory).Length);
 
             // A relative or empty config folder is refused, never resolved against the working directory.
-            Assert.Throws<BitwardenException>(() => BitwardenCli.Configure(start, "tok", "", "relative-bws"));
+            Assert.Throws<BitwardenException>(() => BitwardenCli.Configure(start, "tok", "EU", "relative-bws"));
             Assert.False(Directory.Exists("relative-bws"));
+
+            var blockedDirectory = Path.Combine(directory, "blocked");
+            File.WriteAllText(blockedDirectory, "not a directory");
+            var unavailable = Assert.Throws<BitwardenException>(() => BitwardenCli.Configure(start, "tok", "EU", blockedDirectory));
+            Assert.DoesNotContain(blockedDirectory, unavailable.Shown);
+            Assert.DoesNotContain("tok", unavailable.Shown);
+
+            foreach (var server in new[] { null, "US" })
+            {
+                var fallback = Assert.IsType<string>(BitwardenCli.Configure(start, "tok", server, blockedDirectory));
+                try
+                {
+                    Assert.Equal(fallback, start.Environment["BWS_CONFIG_FILE"]);
+                    Assert.Contains("server_base = \"https://vault.bitwarden.com\"", File.ReadAllText(fallback));
+                    Assert.Contains("state_opt_out = \"true\"", File.ReadAllText(fallback));
+                    Assert.False(start.Environment.ContainsKey("BWS_SERVER_URL"));
+                }
+                finally
+                {
+                    File.Delete(fallback);
+                }
+            }
         }
         finally
         {
             Environment.SetEnvironmentVariable("BWS_SERVER_URL", inherited);
             Directory.Delete(directory, recursive: true);
         }
+
+        var endpoint = "http://127.0.0.1:49151/identity/connect/token";
+        var schemeError = BitwardenCli.Classify(
+            $"Error:\n\nCaused by:\n    0: error sending request for url ({endpoint})\n    1: URL scheme is not allowed\n\nLocation:\n    crates/bws/src/main.rs:401\n");
+        Assert.DoesNotContain("token invalid", schemeError.Shown);
+        Assert.Contains("URL scheme is not allowed", schemeError.Shown);
+
+        var longError = BitwardenCli.Classify($"Error:\nCaused by:\n    0: {new string('x', 240)}\n    1: request failed for dummy-credential\n", "dummy-credential");
+        Assert.Contains("request failed for ***", longError.Shown);
+        Assert.DoesNotContain("dummy-credential", longError.Shown);
+        Assert.True(longError.Shown.Length <= "bws failed: ".Length + 200);
 
         // bws 2.1.0 prints a bare "Error:" first; the cause on the next lines must still show, without the token.
         var denied = BitwardenCli.Classify("Error:\n\nCaused by:\n    0: Received error message from server: [403 Forbidden] for tok-123\n", "tok-123");
