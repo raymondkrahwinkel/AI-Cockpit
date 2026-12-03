@@ -13,6 +13,7 @@ using Cockpit.Core.Workspaces;
 using Cockpit.Core.Worktrees;
 using Cockpit.Infrastructure.Plugins;
 using Cockpit.Plugins.Abstractions.Sessions;
+using Microsoft.Extensions.Logging;
 
 namespace Cockpit.Infrastructure.Sessions;
 
@@ -24,7 +25,8 @@ public sealed class SessionStartComposer(
     ITtySessionProviderResolver? ttyProviders = null,
     IProjectMemorySourceRegistry? memorySources = null,
     IWorktreeManager? worktrees = null,
-    SessionRoleResolver? roles = null) : IProjectStartComposer, ISingletonService
+    SessionRoleResolver? roles = null,
+    ILogger<SessionStartComposer>? logger = null) : IProjectStartComposer, ISingletonService
 {
     // What starting on `project` under `profile` opens with: the kind pressing Start would have started (AC-584), the
     // project's folder, isolation and behaviour prompt, and its own ticked servers rather than the profile's.
@@ -126,20 +128,27 @@ public sealed class SessionStartComposer(
 
         var role = request.Role.Trim();
         // AC-2176: the Depot role source opens a fresh MCP connection per load, and that handshake sometimes outlasts
-        // one 5 s bound. A load that threw (timeout included) gets one more bounded attempt; a role that answers
-        // "not found" returns without throwing and is refused at once.
+        // 5 s (6.5 s measured). Each attempt gets 10 s inside a 20 s total; a load that threw or timed out gets the
+        // remaining time for one more attempt, a role that answers "not found" returns without throwing and is
+        // refused at once.
+        using var total = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        total.CancelAfter(TimeSpan.FromSeconds(20));
+        string? brainReference = null;
+        var cause = "the brain has no role source";
         for (var attempt = 0; attempt < 2; attempt++)
         {
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeout.CancelAfter(TimeSpan.FromSeconds(5));
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(total.Token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(10));
             try
             {
                 var project = await _FindLaunchProjectAsync(request.ProjectId, request.ResolvedPluginBrain).WaitAsync(timeout.Token).ConfigureAwait(false);
                 var brain = await (roles ?? new SessionRoleResolver(memorySources)).ResolveAsync(project, request.Profile, timeout.Token)
                     .WaitAsync(timeout.Token).ConfigureAwait(false);
+                brainReference = brain?.Reference;
                 if (brain?.Source.LoadRoleAsync is { } load)
                 {
                     var result = await load(brain.Value, role, timeout.Token).WaitAsync(timeout.Token).ConfigureAwait(false);
+                    cause = $"the brain answered {result.Outcome}" + (result.Outcome == RoleSourceOutcome.Success ? " without instructions" : string.Empty);
                     if (result.Outcome == RoleSourceOutcome.Success && !string.IsNullOrWhiteSpace(result.Instructions))
                     {
                         var text = result.Instructions[..Math.Min(result.Instructions.Length, 12000)];
@@ -158,14 +167,17 @@ public sealed class SessionStartComposer(
                 }
                 break;
             }
-            catch (Exception) when (!cancellationToken.IsCancellationRequested)
+            catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
             {
                 // A role source cannot block restoration; fresh starts report the same bounded failure.
+                cause = exception is OperationCanceledException ? "the load timed out" : $"the load failed ({exception.GetType().Name})";
             }
         }
 
-        var reason = $"The role '{role}' could not be loaded from its brain. " +
+        var reason = $"The role '{role}' could not be loaded from its brain{(brainReference is null ? string.Empty : $" '{brainReference}'")}: {cause}. " +
             (request.IsRestoring ? "The session has resumed without its role instructions." : "No session was started.");
+        logger?.LogWarning("Role '{Role}' not loaded from brain '{Brain}': {Cause}. {Effect}", role, brainReference ?? "(none)", cause,
+            request.IsRestoring ? "Resumed without role." : "Start refused.");
         return request with
         {
             Role = role,
