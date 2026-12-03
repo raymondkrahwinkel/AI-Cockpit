@@ -350,6 +350,7 @@ public sealed class PluginLiveLifecycleTests
         {
             host.AddSettings(() => new TextBlock());
             host.AddServerSettings(_ => new TextBlock());
+            _ = host.AddSyncCategory("everything-sync", "Sync", "Sync category");
             host.AddFirstStartRoute(new FirstStartRoute("route", "Route", "", () => new TextBlock()));
             host.AddSideMenuButton("Button", () => { });
             host.AddSideMenuButtonWithBadge("Badge", () => { });
