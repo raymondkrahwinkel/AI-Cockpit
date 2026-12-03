@@ -1969,24 +1969,25 @@ public abstract partial class SessionPanelViewModel : ViewModelBase, IAsyncDispo
         OnVoiceSubmitRequested();
     }
 
-    internal virtual Task<PromptSubmission> SubmitInjectedPromptAsync(string text) =>
+    internal virtual Task<PromptSubmission> SubmitInjectedPromptAsync(Draft draft) =>
         Task.FromResult(PromptSubmission.Failed);
 
-    private string? _promptHeldUntilReady;
+    private Draft? _promptHeldUntilReady;
 
     public bool HasPromptWaitingToBeDelivered => _promptHeldUntilReady is not null;
 
     // True means sent, false means held or queued, and null means the pane refused the prompt.
-    public async Task<bool?> SubmitPromptWhenReadyAsync(string prompt)
+    public async Task<bool?> SubmitPromptWhenReadyAsync(string prompt, IReadOnlyList<byte[]>? images = null)
     {
         if (string.IsNullOrWhiteSpace(prompt) || IsClosing || _disposed || HasPromptWaitingToBeDelivered)
         {
             return null;
         }
 
+        var draft = new Draft(prompt, images ?? [], null);
         if (CanTakeAPrompt)
         {
-            return (await SubmitInjectedPromptAsync(prompt)) switch
+            return (await SubmitInjectedPromptAsync(draft)) switch
             {
                 PromptSubmission.Sent => true,
                 PromptSubmission.Queued => false,
@@ -1999,11 +2000,13 @@ public abstract partial class SessionPanelViewModel : ViewModelBase, IAsyncDispo
             return null;
         }
 
-        HoldPrompt(prompt);
+        HoldPrompt(draft);
         return false;
     }
 
-    protected void HoldPrompt(string prompt) => _promptHeldUntilReady = prompt;
+    protected void HoldPrompt(Draft draft) => _promptHeldUntilReady = draft;
+
+    protected virtual void SubmitInjectedDraft(Draft draft) => InjectAndSubmit(draft.Text);
 
     protected void DeliverHeldPrompt()
     {
@@ -2015,7 +2018,7 @@ public abstract partial class SessionPanelViewModel : ViewModelBase, IAsyncDispo
         // Cleared before the send, not after: a delivery that throws must not leave the brief queued to be sent a
         // second time by the next readiness change.
         _promptHeldUntilReady = null;
-        InjectAndSubmit(held);
+        SubmitInjectedDraft(held);
     }
 
     // Injects an open-mic transcript into this session and submits it when `AutoSubmitAfterVoice`

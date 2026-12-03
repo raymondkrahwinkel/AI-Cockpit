@@ -24,7 +24,7 @@ public class AssistantChatViewModelTests
         host.Activity.Returns(activity);
         host.EnsureStartedAsync(Arg.Any<CancellationToken>()).Returns(Task.FromResult(assistant));
         host.RestartAsync(Arg.Any<CancellationToken>()).Returns(Task.FromResult(assistant));
-        host.SendAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(Task.CompletedTask);
+        host.SubmitAsync(Arg.Any<Draft>(), Arg.Any<Action>(), Arg.Any<CancellationToken>()).Returns(PromptSubmission.Sent);
         return host;
     }
 
@@ -47,9 +47,8 @@ public class AssistantChatViewModelTests
     public async Task SayingYesInTheChat_GrantsNothing_OnlyTheAllowButtonOnTheRowResolvesThePermission()
     {
         // This covers the spoken path too, and not by analogy: a finished transcript goes to
-        // IAssistantSessionHost.SendAsync (AssistantPushToTalkCoordinator, OpenMicCoordinator) — the very method
-        // this window's Send command calls. The fake host ends where the real AssistantSessionHost.SendAsync ends,
-        // at session.InjectAndSubmit(text), so the words genuinely travel into a live session with a live driver
+        // IAssistantSessionHost.SendAsync (AssistantPushToTalkCoordinator, OpenMicCoordinator). The fake host
+        // forwards the captured draft to the real session handle, so the words genuinely reach the driver
         // rather than into a substitute that could not have resolved anything anyway.
         var (session, driver) = await _StartedSessionAsync();
         session.Apply(new ToolUseRequested { SessionId = "S1", ToolUseId = "toolu_1", ToolName = "start_agent", InputJson = "{}" });
@@ -58,8 +57,8 @@ public class AssistantChatViewModelTests
         Assert.True(pending.IsPendingPermission);
 
         var host = FakeHost(session);
-        host.When(fake => fake.SendAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()))
-            .Do(call => session.InjectAndSubmit(call.Arg<string>()));
+        host.SubmitAsync(Arg.Any<Draft>(), Arg.Any<Action>(), Arg.Any<CancellationToken>()).Returns(call =>
+            TestSessions.Assistant(session).SubmitAsync(call.Arg<Draft>(), ownsDraft: true, call.Arg<Action>()));
         var vm = new AssistantChatViewModel(host, FakeSettingsStore(), Substitute.For<IVoicePlaybackQueue>());
 
         vm.InputText = "yes, allow it";

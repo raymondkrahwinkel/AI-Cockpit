@@ -39,7 +39,7 @@ public partial class SessionViewModel : SessionPanelViewModel, ITransientService
     // AC-1376/1449: the backend half of this pane — runtime, turn gate and queue, the send funnel and the clocks. This
     // view model draws what it reports and hands it what the operator does.
     private readonly ISessionControl _control;
-    private readonly HashSet<QueuedPrompt> _submittingPrompts = new(ReferenceEqualityComparer.Instance);
+    private readonly Stack<Draft> _returnedDrafts = new();
 
     // True only while `ReplayRecordedTranscriptAsync` is repainting rows that came out of the log — recording them
     // straight back would append a second version of every row on every restart.
@@ -1691,28 +1691,23 @@ public partial class SessionViewModel : SessionPanelViewModel, ITransientService
             : $"Reconnecting to {RemoteServer}…";
     }
 
-    private async Task<PromptSubmission> _SendToServerAsync(bool reportDelivery)
+    private async Task<PromptSubmission> _SendToServerAsync(Draft draft, bool reportDelivery)
     {
-        if (_remoteControl is null || !IsLinkUp || (string.IsNullOrWhiteSpace(InputText) && PendingAttachments.Count == 0))
+        if (_remoteControl is null || !IsLinkUp)
         {
             return PromptSubmission.Failed;
         }
 
-        if (PendingAttachments.Count > 0)
+        if (draft.Images.Count > 0)
         {
             Transcript.Add(new TranscriptEntryViewModel(
                 TranscriptEntryKind.Error, $"Images cannot be sent to a session on {RemoteServer}. Remove them and send again."));
             return PromptSubmission.Failed;
         }
 
-        var text = InputText;
-        var replyTo = PendingReplyTo;
-        var sent = MentionPicker.ExpandMentions(text);
-        InputText = string.Empty;
-        PendingReplyTo = null;
         try
         {
-            string outgoing = BuildOutgoingText(sent, replyTo);
+            string outgoing = BuildOutgoingText(MentionPicker.ExpandMentions(draft.Text), _RowOf(draft.ReplyTo));
             if (reportDelivery && _remoteHandle is { } handle)
             {
                 bool? delivered = await handle.SubmitPromptWhenReadyAsync(outgoing);
@@ -1729,12 +1724,6 @@ public partial class SessionViewModel : SessionPanelViewModel, ITransientService
         }
         catch (Exception exception)
         {
-            if (string.IsNullOrEmpty(InputText))
-            {
-                InputText = text;
-                PendingReplyTo ??= replyTo;
-            }
-
             Transcript.Add(new TranscriptEntryViewModel(
                 TranscriptEntryKind.Error, $"Not sent to {RemoteServer}: {exception.Message}"));
             return PromptSubmission.Failed;
@@ -2503,50 +2492,94 @@ public partial class SessionViewModel : SessionPanelViewModel, ITransientService
         return true;
     }
 
-    // AC-2256: text handed in from outside goes out alone; the operator's draft is set aside and put back (Send reads the
-    // input before its first await and clears it only while it still holds what it sent). Pending images do ride along:
-    // the assistant's channel adds a message's images right before it hands over the text.
-    public override void InjectAndSubmit(string text)
-    {
-        if (string.IsNullOrEmpty(text) || IsReadingChild || !SendCommand.CanExecute(null))
-        {
-            base.InjectAndSubmit(text);
-            return;
-        }
+    public override void InjectAndSubmit(string text) => SubmitInjectedDraft(new Draft(text, [], null));
 
-        var draft = InputText;
-        InputText = text;
-        SendCommand.Execute(null);
-        InputText = draft;
+    protected override void SubmitInjectedDraft(Draft draft)
+    {
+        if (!string.IsNullOrWhiteSpace(draft.Text) && !IsClosing && !IsReadingChild && SendCommand.CanExecute(null))
+        {
+            SendCommand.Execute(draft);
+        }
     }
 
     [RelayCommand]
-    private async Task SendAsync() => await _SendComposerAsync(reportDelivery: false);
-
-    internal override async Task<PromptSubmission> SubmitInjectedPromptAsync(string text)
+    private async Task SendAsync(Draft? injectedDraft)
     {
-        if (string.IsNullOrWhiteSpace(text) || IsClosing || IsReadingChild || !SendCommand.CanExecute(null))
+        if (injectedDraft is not null)
         {
-            return PromptSubmission.Failed;
+            await _SendComposerAsync(injectedDraft, ownsDraft: false);
+            return;
         }
 
-        string draft = InputText;
-        InputText = text;
-        Task<PromptSubmission> sending = _SendComposerAsync(reportDelivery: true);
-        InputText = draft;
-        return await sending;
+        Draft draft = TakeDraft();
+        if (await _SendComposerAsync(draft, ownsDraft: true) == PromptSubmission.Failed)
+        {
+            ReturnDraft(draft);
+        }
     }
 
-    private async Task<PromptSubmission> _SendComposerAsync(bool reportDelivery)
+    internal override Task<PromptSubmission> SubmitInjectedPromptAsync(Draft draft) =>
+        IsClosing || IsReadingChild || !SendCommand.CanExecute(null)
+            ? Task.FromResult(PromptSubmission.Failed)
+            : _SendComposerAsync(draft, ownsDraft: false, reportDelivery: true);
+
+    internal Task<PromptSubmission> SubmitAssistantDraftAsync(Draft draft, bool ownsDraft, Action? returnQueuedDraft)
+        => IsClosing || IsReadingChild || !SendCommand.CanExecute(null)
+            ? Task.FromResult(PromptSubmission.Failed)
+            : _SendComposerAsync(draft, ownsDraft, returnQueuedDraft: returnQueuedDraft);
+
+    internal Draft TakeDraft(bool takeText = true)
     {
-        if (string.IsNullOrWhiteSpace(InputText) && PendingAttachments.Count == 0)
+        ImageAttachmentViewModel[] attachments = PendingAttachments.ToArray();
+        var draft = new Draft(takeText ? InputText : string.Empty, [.. attachments.Select(chip => chip.PngBytes)], PendingReplyTo?.Id);
+        if (takeText)
+        {
+            InputText = string.Empty;
+        }
+
+        PendingReplyTo = null;
+        PendingAttachments.Clear();
+        foreach (ImageAttachmentViewModel chip in attachments)
+        {
+            chip.Dispose();
+        }
+        return draft;
+    }
+
+    internal void ReturnDraft(Draft draft, string? currentText = null, Action<string>? setText = null)
+    {
+        if (!string.IsNullOrEmpty(currentText ?? InputText) || HasPendingAttachments || HasPendingReplyTo)
+        {
+            _returnedDrafts.Push(draft);
+            return;
+        }
+
+        if (setText is null)
+        {
+            InputText = draft.Text;
+        }
+        else
+        {
+            setText(draft.Text);
+        }
+        foreach (byte[] png in draft.Images)
+        {
+            PendingAttachments.Add(new ImageAttachmentViewModel(png, _RemovePendingAttachment));
+        }
+        PendingReplyTo = _RowOf(draft.ReplyTo);
+    }
+
+    private async Task<PromptSubmission> _SendComposerAsync(
+        Draft draft, bool ownsDraft, bool reportDelivery = false, Action? returnQueuedDraft = null)
+    {
+        if (string.IsNullOrWhiteSpace(draft.Text) && draft.Images.Count == 0)
         {
             return PromptSubmission.Failed;
         }
 
         if (RemoteServer is not null)
         {
-            return await _SendToServerAsync(reportDelivery);
+            return await _SendToServerAsync(draft, reportDelivery);
         }
 
         // Sending before the session has started reaches the CLI process before its I/O is wired and surfaces a raw
@@ -2558,65 +2591,60 @@ public partial class SessionViewModel : SessionPanelViewModel, ITransientService
             return PromptSubmission.Failed;
         }
 
-        if (PendingAttachments.Count > 0 && !CanPasteImages)
+        if (draft.Images.Count > 0 && !CanPasteImages)
         {
-            Transcript.Add(new TranscriptEntryViewModel(TranscriptEntryKind.Error, "This model does not support image input; the attachments were kept."));
+            Transcript.Add(new TranscriptEntryViewModel(TranscriptEntryKind.Error, ownsDraft
+                ? "This model does not support image input; the attachments were kept."
+                : "This session's provider does not support image input — the pasted image was not attached."));
+            if (ownsDraft || string.IsNullOrWhiteSpace(draft.Text))
+            {
+                return PromptSubmission.Failed;
+            }
+            draft = draft with { Images = [] };
+        }
+
+        if (draft.Images.Count > ImageInputLimits.MaxCount || draft.Images.Sum(image => (long)image.Length) > ImageInputLimits.MaxBytes)
+        {
+            Transcript.Add(new TranscriptEntryViewModel(TranscriptEntryKind.Error, ownsDraft
+                ? "At most 10 images and 20 MB can be sent; the attachments were kept."
+                : "At most 10 images and 20 MB can be sent."));
             return PromptSubmission.Failed;
         }
 
-        if (PendingAttachments.Count > ImageInputLimits.MaxCount || PendingAttachments.Sum(image => (long)image.PngBytes.Length) > ImageInputLimits.MaxBytes)
+        QueuedPrompt prompt = draft.ToPrompt(MentionPicker.ExpandMentions(draft.Text));
+        if (ownsDraft)
         {
-            Transcript.Add(new TranscriptEntryViewModel(TranscriptEntryKind.Error, "At most 10 images and 20 MB can be sent; the attachments were kept."));
-            return PromptSubmission.Failed;
+            prompt.ReturnDraft = returnQueuedDraft ?? (() => ReturnDraft(draft));
         }
-
-        var text = InputText;
-        var images = PendingAttachments
-            .Select(a => Core.Sessions.ImageAttachment.FromBytes(a.PngBytes, a.MediaType))
-            .ToList();
-        var replyTo = PendingReplyTo;
-
-        var attachments = PendingAttachments.ToArray();
-        var prompt = new QueuedPrompt(MentionPicker.ExpandMentions(text), images, replyTo?.Id);
-        _submittingPrompts.Add(prompt);
         try
         {
-            PromptSubmission submission = await _control.SubmitAsync(prompt, Capabilities.SupportsMidTurnInput);
-            if (submission == PromptSubmission.Failed)
-            {
-                return submission;
-            }
-
-            if (InputText == text)
-            {
-                InputText = string.Empty;
-            }
-            foreach (var attachment in attachments)
-            {
-                _RemovePendingAttachment(attachment);
-            }
-            if (PendingReplyTo == replyTo)
-            {
-                PendingReplyTo = null;
-            }
-            return submission;
+            return await _control.SubmitAsync(prompt, Capabilities.SupportsMidTurnInput);
         }
         catch (Exception ex)
         {
             Transcript.Add(new TranscriptEntryViewModel(TranscriptEntryKind.Error, SendFailureMessage(ex, _control.IsRunning)));
             return PromptSubmission.Failed;
         }
-        finally
-        {
-            _submittingPrompts.Remove(prompt);
-        }
     }
 
     // Pulls the most recently queued message back into the input for editing (Arrow Up on an empty
     // input) — its text and any images are restored and the chip is removed. Returns false when the
     // queue is empty, so the key handler can let Arrow Up do its normal thing.
-    public bool RecallLastQueuedMessage()
+    public bool RecallLastQueuedMessage() => RecallLastQueuedMessage(InputText, value => InputText = value);
+
+    internal bool RecallLastQueuedMessage(string currentText, Action<string> setText)
     {
+        if (!string.IsNullOrEmpty(currentText) || HasPendingAttachments || HasPendingReplyTo)
+        {
+            return false;
+        }
+
+        if (_returnedDrafts.TryPop(out Draft? returned))
+        {
+            ReturnDraft(returned, currentText, setText);
+            return true;
+        }
+
         if (QueuedMessages.Count == 0)
         {
             return false;
@@ -2626,12 +2654,8 @@ public partial class SessionViewModel : SessionPanelViewModel, ITransientService
         var last = QueuedMessages[^1];
         last.RemoveCommand.Execute(null);
 
-        InputText = last.Text;
-        foreach (var image in last.Images)
-        {
-            AddPastedImage(Convert.FromBase64String(image.Base64Data));
-        }
-
+        ReturnDraft(new Draft(last.Text, [.. last.Images.Select(image => Convert.FromBase64String(image.Base64Data))],
+            last.Prompt.ReplyToRowId), currentText, setText);
         return true;
     }
 
@@ -2700,13 +2724,7 @@ public partial class SessionViewModel : SessionPanelViewModel, ITransientService
     private void _OnTurnFailedToStart(QueuedPrompt prompt, Exception exception)
     {
         ClearCurrentTurnImages();
-        if (!_submittingPrompts.Contains(prompt))
-        {
-            foreach (var image in prompt.Images)
-            {
-                PendingAttachments.Add(new ImageAttachmentViewModel(Convert.FromBase64String(image.Base64Data), _RemovePendingAttachment));
-            }
-        }
+        prompt.ReturnDraft?.Invoke();
         Transcript.Add(new TranscriptEntryViewModel(
             TranscriptEntryKind.Error, SendFailureMessage(exception, _control.IsRunning)));
     }

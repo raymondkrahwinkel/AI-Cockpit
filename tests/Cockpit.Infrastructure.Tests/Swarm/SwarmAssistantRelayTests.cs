@@ -54,8 +54,12 @@ public sealed class SwarmAssistantRelayTests
         session.IsSessionReady.Returns(true);
         session.CanTakeAPrompt.Returns(true);
         var transcript = new List<TranscriptSnapshotEntry>();
-        session.When(value => value.InjectAndSubmit(Arg.Any<string>())).Do(call => transcript.Add(
-            new(Guid.NewGuid().ToString("N"), "UserText", call.Arg<string>(), null, null, null, null, false, DateTimeOffset.UtcNow)));
+        session.SubmitAsync(Arg.Any<Draft>(), false).Returns(call =>
+        {
+            transcript.Add(new(Guid.NewGuid().ToString("N"), "UserText", call.Arg<Draft>().Text,
+                null, null, null, null, false, DateTimeOffset.UtcNow));
+            return PromptSubmission.Sent;
+        });
         var desktopRelay = new SwarmAssistantRelay(leader, desktopServices) { Start = _ => Task.FromResult<IAssistantSession?>(session) };
         var laptopRelay = new SwarmAssistantRelay(follower, laptopServices)
         {
@@ -114,7 +118,7 @@ public sealed class SwarmAssistantRelayTests
         Assert.Equal($"[from {laptop.Name}] Review this", Assert.Single(remote.Rows).Text);
         Assert.True(await remote.RespondToPermissionByIdAsync("permission", true));
         await handle.Received(1).RespondToPermissionByIdAsync("permission", true, false);
-        session.Received(1).InjectAndSubmit($"[from {membership.Members.Single(member => member.Id == pair.B.Identity.MemberId).Name}] Review this");
+        await session.Received(1).SubmitAsync(Arg.Is<Draft>(draft => draft.Text == $"[from {laptop.Name}] Review this"), false);
         Assert.False(await laptopRelay.ReceiveAsync(pair.A.Identity.MemberId, new(Guid.NewGuid(), "wrong target", []), timeout.Token));
 
         var laptopInbox = new AgentMessageInbox(services: laptopServices);
@@ -145,7 +149,8 @@ public sealed class SwarmAssistantRelayTests
         follower.Current.Returns(desktop);
         leader.IsSelf.Returns(true);
         await waiting;
-        session.Received(1).InjectAndSubmit(Arg.Is<string>(text => text.EndsWith("Typed during the switch", StringComparison.Ordinal)));
+        await session.Received(1).SubmitAsync(
+            Arg.Is<Draft>(draft => draft.Text.EndsWith("Typed during the switch", StringComparison.Ordinal)), false);
 
         var transportStore = Substitute.For<IMcpServerStore>();
         var incompleteRetried = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

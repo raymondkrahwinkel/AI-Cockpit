@@ -10100,6 +10100,8 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
         public Task<IAssistantSession?> EnsureStartedAsync(System.Threading.CancellationToken cancellationToken = default) => Task.FromResult(Session);
         public Task<IAssistantSession?> RestartAsync(System.Threading.CancellationToken cancellationToken = default) => Task.FromResult(Session);
         public Task SendAsync(string text, System.Threading.CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task<PromptSubmission> SubmitAsync(Draft draft, Action returnQueuedDraft, CancellationToken cancellationToken = default) =>
+            Task.FromResult(PromptSubmission.Sent);
         public void SetSpeakReplies(bool speak) { }
         public Task ApplySettingsAsync(System.Threading.CancellationToken cancellationToken = default) => Task.CompletedTask;
         public void ReportHoldListening(bool listening) { }

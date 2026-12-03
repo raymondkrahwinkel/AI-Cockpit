@@ -8,6 +8,7 @@ using Cockpit.Core.Abstractions.Assistant;
 using Cockpit.Core.Abstractions.Mentions;
 using Cockpit.Core.Abstractions.Voice;
 using Cockpit.Core.Assistant;
+using Cockpit.Core.Sessions;
 
 namespace Cockpit.App.ViewModels;
 
@@ -18,6 +19,7 @@ public sealed partial class AssistantChatViewModel : ObservableObject, IDisposab
     private readonly IAssistantSessionHost _host;
     private readonly IAssistantSettingsStore _settingsStore;
     private readonly IVoicePlaybackQueue _playbackQueue;
+    private readonly Stack<string> _returnedText = new();
 
     // AC-662: the sidebar's always-on/listen switch (AssistantIndicatorCoordinator.Indicator), fed in so the header can
     // carry the same toggle without a second copy of its state, its command, or its one-time cost confirmation.
@@ -390,45 +392,43 @@ public sealed partial class AssistantChatViewModel : ObservableObject, IDisposab
             return;
         }
 
-        var sent = MentionPicker.ExpandMentions(InputText).Trim();
+        SessionViewModel? session = Session;
+        var draft = (session?.TakeDraft(takeText: false) ?? new Draft(string.Empty, [], null)) with { Text = InputText };
+        var outgoing = draft with { Text = MentionPicker.ExpandMentions(draft.Text).Trim() };
         InputText = string.Empty;
-        var remoteSession = IsFollowingLeader ? Session : null;
-        var attachments = remoteSession?.PendingAttachments.ToArray() ?? [];
 
-        // Goes through the host, not Session.SendCommand: Session can still be null here (nothing typed yet since
-        // this instance came up), and the host's SendAsync is what performs the lazy start — the first message
-        // typed into an unstarted assistant is exactly what starts it (criterion 1).
+        void ReturnDraft() => _ReturnDraft(draft, session);
+
+        PromptSubmission submission;
         try
         {
-            if (remoteSession is null)
-            {
-                await _host.SendAsync(sent);
-            }
-            else
-            {
-                await _host.SendAsync(sent, attachments.Select(attachment => attachment.PngBytes).ToArray());
-                foreach (var attachment in attachments)
-                {
-                    remoteSession.PendingAttachments.Remove(attachment);
-                    attachment.Dispose();
-                }
-            }
+            submission = await _host.SubmitAsync(outgoing, ReturnDraft);
         }
         catch
         {
-            if (InputText.Length == 0)
-            {
-                InputText = text;
-            }
+            ReturnDraft();
             throw;
         }
 
-        // AC-1316: the host comes back unavailable (switched off, no profile, a failed start — or, AC-1321, stood
-        // down for a controller with the conversation still on screen) without having sent anything, so the words
-        // go back where they were typed instead of vanishing with no notice.
-        if (IsUnavailable && InputText.Length == 0)
+        if (submission == PromptSubmission.Failed)
         {
-            InputText = text;
+            ReturnDraft();
+        }
+    }
+
+    private void _ReturnDraft(Draft draft, SessionViewModel? originalSession)
+    {
+        if ((Session ?? originalSession) is { } session)
+        {
+            session.ReturnDraft(draft, InputText, value => InputText = value);
+        }
+        else if (InputText.Length == 0)
+        {
+            InputText = draft.Text;
+        }
+        else
+        {
+            _returnedText.Push(draft.Text);
         }
     }
 
@@ -483,19 +483,17 @@ public sealed partial class AssistantChatViewModel : ObservableObject, IDisposab
         ? new ConversationDetails(session, project: null, ConsentBypassActive, canRename: false, () => ClearConversationCommand.ExecuteAsync(null))
         : null;
 
-    // Arrow-Up recall (AC-630), bridged: `SessionViewModel.RecallLastQueuedMessage` puts the text back in the
-    // session's own composer, which this window does not show — so it is moved into the box that is on screen.
-    // False on an empty queue, so the key handler can let Arrow-Up do its normal thing.
     public bool RecallLastQueuedMessage()
     {
-        if (Session is not { } session || !session.RecallLastQueuedMessage())
+        SessionViewModel? session = Session;
+        if (InputText.Length == 0 && session is not ({ HasPendingAttachments: true } or { HasPendingReplyTo: true })
+            && _returnedText.TryPop(out string? text))
         {
-            return false;
+            InputText = text;
+            return true;
         }
 
-        InputText = session.InputText;
-        session.InputText = string.Empty;
-        return true;
+        return session?.RecallLastQueuedMessage(InputText, value => InputText = value) ?? false;
     }
 
     // Reads the spawn trail back for the flyout (AC-545 criterion 5), called only when the flyout actually opens

@@ -1,3 +1,4 @@
+using System.Threading.Channels;
 using Avalonia.Threading;
 using Cockpit.App.Services;
 using Cockpit.App.Plugins;
@@ -8,13 +9,16 @@ using Cockpit.Core.Abstractions.Profiles;
 using Cockpit.Core.Abstractions.Layout;
 using Cockpit.Core.Abstractions.Notifications;
 using Cockpit.Core.Abstractions.SessionBehavior;
+using Cockpit.Core.Abstractions.Sessions;
 using Cockpit.Core.Abstractions.Terminal;
 using Cockpit.Core.Abstractions.TranscriptDisplay;
 using Cockpit.Core.Abstractions.Voice;
 using Cockpit.Core.Layout;
+using Cockpit.Core.ModelIntelligence;
 using Cockpit.Core.Notifications;
 using Cockpit.Core.Profiles;
 using Cockpit.Core.SessionBehavior;
+using Cockpit.Core.Sessions;
 using Cockpit.Core.Terminal;
 using Cockpit.Core.TranscriptDisplay;
 using Cockpit.Core.Voice;
@@ -23,6 +27,7 @@ using Cockpit.Infrastructure.Sessions;
 using Cockpit.Infrastructure.Plugins;
 using Cockpit.Plugins.Abstractions;
 using Cockpit.Plugins.Abstractions.UI;
+using Cockpit.Tests.Shared;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
@@ -37,7 +42,7 @@ public sealed class PluginStartSessionDeliveryTests
     {
         var registry = new SessionRegistry();
         var launcher = new DesktopLauncher.Slot();
-        var cockpit = _Cockpit(registry, launcher);
+        var cockpit = _Cockpit(registry, launcher.Get);
         launcher.Launcher = DesktopLauncher.Over(cockpit, registry);
 
         var profiles = Substitute.For<ISessionProfileStore>();
@@ -85,9 +90,53 @@ public sealed class PluginStartSessionDeliveryTests
         Assert.True(session.IsPaneVisible);
         Assert.True(session.HasPromptWaitingToBeDelivered);
         Assert.Equal(string.Empty, session.InputText);
+        await _SimpleHomeDeliversTheHeldImageAsync();
     });
 
-    private static CockpitViewModel _Cockpit(SessionRegistry registry, DesktopLauncher.Slot launcher)
+    private static async Task _SimpleHomeDeliversTheHeldImageAsync()
+    {
+        var profile = new SessionProfile("Default", new ClaudeConfig("/fake/.claude")) { ImageInputMode = ImageInputMode.On };
+        var profiles = Substitute.For<ISessionProfileStore>();
+        profiles.LoadAsync().Returns(Task.FromResult<IReadOnlyList<SessionProfile>>([profile]));
+        var driver = Substitute.For<ISessionDriver>();
+        driver.Capabilities.Returns(SessionCapabilities.ClaudeCli);
+        var events = Channel.CreateUnbounded<SessionEvent>();
+        driver.Events.Returns(events.Reader.ReadAllAsync());
+        var drivers = Substitute.For<ISessionDriverFactory>();
+        drivers.Create(Arg.Any<SessionProfile?>()).Returns(driver);
+        await using var session = TestSessions.Pane(new SessionManager(drivers));
+        var launcher = Substitute.For<ISessionLauncher>();
+        var cockpit = _Cockpit(new SessionRegistry(), () => launcher, profiles);
+        cockpit.Sessions.Add(session);
+        launcher.StartSessionAsync(Arg.Any<SessionLaunchRequest>())
+            .Returns(new LaunchedSession(session.PaneId, "Opening image", null));
+        byte[] image = Convert.FromBase64String(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==");
+        var delivered = new TaskCompletionSource<IReadOnlyList<ImageAttachment>?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        driver.SendUserMessageAsync("Opening image", Arg.Any<IReadOnlyList<ImageAttachment>?>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                delivered.SetResult(call.Arg<IReadOnlyList<ImageAttachment>?>());
+                return Task.CompletedTask;
+            });
+
+        SimpleHomeViewModel home = cockpit.SimpleHome;
+        home.ChooseFolder("/fake");
+        home.InputText = "Opening image";
+        await home.InjectScreenshotAsync(image);
+        await home.SendCommand.ExecuteAsync(null);
+        Assert.Same(session, cockpit.SimpleSelectedSession);
+        Assert.True(session.HasPromptWaitingToBeDelivered);
+        await session.StartConfiguredAsync(profile, SessionOptionCatalog.DefaultPermissionMode,
+            SessionOptionCatalog.DefaultModel, SessionOptionCatalog.DefaultEffort);
+
+        var images = await delivered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.NotNull(images);
+        Assert.Equal(ImageAttachment.FromBytes(image, "image/png"), Assert.Single(images));
+        Assert.Empty(session.PendingAttachments);
+    }
+
+    private static CockpitViewModel _Cockpit(SessionRegistry registry, Func<ISessionLauncher> launcher, ISessionProfileStore? profiles = null)
     {
         var notifications = Substitute.For<INotificationSettingsStore>();
         notifications.LoadAsync().Returns(new NotificationSettings());
@@ -115,8 +164,9 @@ public sealed class PluginStartSessionDeliveryTests
             layout,
             voice,
             terminal,
+            sessionProfileStore: profiles,
             sessionRegistry: registry,
-            sessionLauncher: launcher.Get);
+            sessionLauncher: launcher);
     }
 
     private sealed class ThreadCheckedSession : SessionViewModel

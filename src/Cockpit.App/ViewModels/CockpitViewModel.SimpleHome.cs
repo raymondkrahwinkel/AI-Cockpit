@@ -59,13 +59,7 @@ public partial class CockpitViewModel
             return null;
         }
 
-        // A provider without vision says so in the conversation itself (`AddPastedImage`).
-        foreach (var image in images)
-        {
-            (started as SessionViewModel)?.AddPastedImage(image);
-        }
-
-        await started.SubmitPromptWhenReadyAsync(prompt);
+        await started.SubmitPromptWhenReadyAsync(prompt, images);
         SimpleSelectedSession = started;
         return started;
     }

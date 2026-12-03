@@ -16,4 +16,7 @@ public sealed class QueuedPrompt(
     public IReadOnlyList<ImageAttachment> Images { get; } = images;
 
     public string? ReplyToRowId { get; } = replyToRowId;
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public Action? ReturnDraft { get; set; }
 }

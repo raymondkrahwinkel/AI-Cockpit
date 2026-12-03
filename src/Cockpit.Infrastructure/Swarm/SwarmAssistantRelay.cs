@@ -11,6 +11,7 @@ using Cockpit.Core.Abstractions.Sessions;
 using Cockpit.Core.Abstractions.Events;
 using Cockpit.Core.Assistant;
 using Cockpit.Core.Mcp;
+using Cockpit.Core.Sessions;
 using Cockpit.Core.Swarm;
 using Cockpit.Infrastructure.Agents;
 using Cockpit.Infrastructure.Assistant;
@@ -194,11 +195,7 @@ internal sealed class SwarmAssistantRelay : BackgroundService, ISwarmAssistantRe
                 {
                     return false;
                 }
-                foreach (var image in message.Images)
-                {
-                    session.AddPastedImage(image);
-                }
-                session.InjectAndSubmit($"[from {member.Name}] {message.Text}");
+                _ = session.SubmitAsync(new Draft($"[from {member.Name}] {message.Text}", message.Images, null), ownsDraft: false);
             }
             lock (_receiptGate) _accepted.Add((source, message.Id), stamp);
             return true;
