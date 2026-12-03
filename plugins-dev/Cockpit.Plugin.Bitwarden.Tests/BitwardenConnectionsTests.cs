@@ -41,6 +41,10 @@ public sealed class BitwardenConnectionsTests
             BitwardenCli.Configure(start, "tok", "EU", directory);
             Assert.Contains("https://vault.bitwarden.eu", File.ReadAllText(start.Environment["BWS_CONFIG_FILE"]!));
             Assert.Equal(2, Directory.GetFiles(directory).Length);
+
+            // A relative or empty config folder is refused, never resolved against the working directory.
+            Assert.Throws<BitwardenException>(() => BitwardenCli.Configure(start, "tok", "", "relative-bws"));
+            Assert.False(Directory.Exists("relative-bws"));
         }
         finally
         {

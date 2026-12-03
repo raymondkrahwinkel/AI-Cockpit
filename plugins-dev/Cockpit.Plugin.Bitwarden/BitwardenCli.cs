@@ -108,7 +108,14 @@ internal sealed partial class BitwardenCli(Func<string, string?> resolveManagedC
     private static string WriteConfig(string url, string? directory)
     {
         var text = $"[profiles.{ProfileName}]\nserver_base = \"{url}\"\nstate_opt_out = \"true\"\n";
-        directory ??= Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Cockpit.Plugin.Bitwarden", "bws");
+        // DoNotVerify keeps the path absolute; an empty LocalApplicationData (some Linux setups) must never fall back to the working directory.
+        var root = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.DoNotVerify);
+        directory ??= string.IsNullOrWhiteSpace(root) ? "" : Path.Combine(root, "Cockpit.Plugin.Bitwarden", "bws");
+        if (string.IsNullOrWhiteSpace(directory) || !Path.IsPathRooted(directory))
+        {
+            throw new BitwardenException("bws config folder unavailable: no absolute local data folder");
+        }
+
         Directory.CreateDirectory(directory);
         var path = Path.Combine(directory, "config-" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(url)))[..16]);
         if (!File.Exists(path) || File.ReadAllText(path) != text)
