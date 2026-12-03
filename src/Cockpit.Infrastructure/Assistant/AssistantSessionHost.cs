@@ -51,7 +51,8 @@ public sealed class AssistantSessionHost : IAssistantSessionHost, ISingletonServ
     internal Task LeadershipTransition { get; private set; } = Task.CompletedTask;
     private double _contextCompactionPercent = AssistantSettings.DefaultCompactionPercent;
 
-    private async Task<string?> _BrainAndRoleAsync(AssistantProfileSlot slot, CancellationToken cancellationToken)
+    private async Task<string?> _BrainAndRoleAsync(
+        AssistantProfileSlot slot, IReadOnlySet<string> enabledMcpServerNames, CancellationToken cancellationToken)
     {
         var brain = SessionStartDefaults.ResolveBrainInstruction(null, slot.Profile, _memorySources?.Sources.ToMemorySources());
         if (string.IsNullOrWhiteSpace(slot.AssistantRole) || string.Equals(slot.AssistantRole.Trim(), "none", StringComparison.OrdinalIgnoreCase) || slot.Profile is not { } profile)
@@ -65,6 +66,7 @@ public sealed class AssistantSessionHost : IAssistantSessionHost, ISingletonServ
                 var request = await _startComposer().ComposeRoleAsync(new SessionLaunchRequest("", profile, null, null, null, null, null, null, null, false)
                 {
                     Role = slot.AssistantRole,
+                    EnabledMcpServerNames = enabledMcpServerNames,
                     IsRestoring = true,
                 }, cancellationToken).ConfigureAwait(true);
                 if (request.RoleInstruction is not null)
@@ -643,6 +645,7 @@ public sealed class AssistantSessionHost : IAssistantSessionHost, ISingletonServ
             permissionMode: SessionPermissionModes.Default,
             forgetConversation: startFresh).ConfigureAwait(true);
 
+        var (mcpSelection, enabledMcpServerNames) = await _McpSelectionAsync(profile, slot.AssistantRole, cancellationToken).ConfigureAwait(true);
         // AC-1013: the session's own defaults are only the floor — the profile's own permission mode/model/effort ride
         // the launch options below (the driver prefers those). See _LaunchOptions for what bypassPermissions means here.
         await session.StartAsync(new AssistantLaunch(
@@ -650,7 +653,7 @@ public sealed class AssistantSessionHost : IAssistantSessionHost, ISingletonServ
             workingDirectory,
             resume,
             // The one place in the codebase that names the broad read server (AC-544). See _McpSelectionAsync.
-            await _McpSelectionAsync(profile, cancellationToken).ConfigureAwait(true),
+            mcpSelection,
             _LaunchOptions(
                 profile,
                 slot.ReplacesStandingInstruction,
@@ -665,7 +668,7 @@ public sealed class AssistantSessionHost : IAssistantSessionHost, ISingletonServ
                 consentCardAsks: !settings.ConsentBypassAll,
                 orgRules: await _memory.ReadOrgRulesAsync(cancellationToken).ConfigureAwait(true),
                 // AC-1994: the slot's brain, resolved the way every other start resolves one; the assistant has no project.
-                brainInstruction: await _BrainAndRoleAsync(slot, cancellationToken).ConfigureAwait(true)),
+                brainInstruction: await _BrainAndRoleAsync(slot, enabledMcpServerNames, cancellationToken).ConfigureAwait(true)),
             settings.ReadingLevel)).ConfigureAwait(true);
 
         // Dropped, never assigned to `Session`: that change rebuilt the Simple stand's chat view, whose attach started the assistant again — a loop per layout pass when the start cannot succeed.
@@ -1261,14 +1264,12 @@ public sealed class AssistantSessionHost : IAssistantSessionHost, ISingletonServ
     }
 
     // The assistant uses the ordinary default set plus its own tools.
-    private async Task<IReadOnlySet<string>> _McpSelectionAsync(
-        Cockpit.Core.Profiles.SessionProfile profile, CancellationToken cancellationToken)
+    private async Task<(IReadOnlySet<string> Selection, IReadOnlySet<string> Enabled)> _McpSelectionAsync(
+        Cockpit.Core.Profiles.SessionProfile profile, string? role, CancellationToken cancellationToken)
     {
-        // The catalog is only needed for the no-saved-selection case, and a catalog that cannot be read is not a
-        // reason to fail the launch — but it is a reason to say so, because the assistant then comes up with fewer
-        // tools than the operator configured and nothing else would report that.
+        // A saved name can outlive its server. The role may refer to a tool only when the catalog still enables it.
         IReadOnlyList<McpServerConfig> catalog = [];
-        if (profile.EnabledMcpServerNames is null)
+        if (profile.EnabledMcpServerNames is null || !string.IsNullOrWhiteSpace(role) && !string.Equals(role.Trim(), "none", StringComparison.OrdinalIgnoreCase))
         {
             try
             {
@@ -1276,11 +1277,14 @@ public sealed class AssistantSessionHost : IAssistantSessionHost, ISingletonServ
             }
             catch (Exception exception)
             {
-                _logger.LogWarning(exception, "The MCP catalog could not be read for the assistant's launch; it starts with its own read tools only.");
+                _logger.LogWarning(exception, "The MCP catalog could not be read for the assistant's launch; using the saved selection or the assistant's own tools.");
             }
         }
 
-        return McpSelection(profile, catalog);
+        var selection = McpSelection(profile, profile.EnabledMcpServerNames is null ? catalog : []);
+        var enabled = catalog.Where(server => server.Enabled && selection.Contains(server.Name))
+            .Select(server => server.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return (selection, enabled);
     }
 
     // The selection itself, as a pure function of the profile and the catalog — so the rule that matters can be

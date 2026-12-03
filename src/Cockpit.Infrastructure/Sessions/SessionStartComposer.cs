@@ -28,6 +28,8 @@ public sealed class SessionStartComposer(
     SessionRoleResolver? roles = null,
     ILogger<SessionStartComposer>? logger = null) : IProjectStartComposer, ISingletonService
 {
+    private const int RolePromptLimit = 12_000;
+
     // What starting on `project` under `profile` opens with: the kind pressing Start would have started (AC-584), the
     // project's folder, isolation and behaviour prompt, and its own ticked servers rather than the profile's.
     public async Task<ProjectStart> ComposeAsync(Project project, SessionProfile profile, CancellationToken cancellationToken = default)
@@ -151,7 +153,8 @@ public sealed class SessionStartComposer(
                     cause = $"the brain answered {result.Outcome}" +(result.Outcome == RoleSourceOutcome.Success ? " without instructions" : string.Empty);
                     if (result.Outcome == RoleSourceOutcome.Success && !string.IsNullOrWhiteSpace(result.Instructions))
                     {
-                        var text = result.Instructions[..Math.Min(result.Instructions.Length, 12000)];
+                        var enabledServers = McpServerRegistryFilter.EffectiveSessionSelection(request.EnabledMcpServerNames, request.Profile.EnabledMcpServerNames);
+                        var text = _RolePrompt(result.Instructions, brain, role, enabledServers);
                         var instruction = SessionStartDefaults.ResolveBrainInstruction(project, request.Profile, memorySources?.Sources.ToMemorySources())
                             ?? SessionStartDefaults.BrainNote(brain.Value, brain.Source.BrainInstruction?.Invoke(brain.Value) ?? string.Empty);
                         return request with
@@ -186,6 +189,61 @@ public sealed class SessionStartComposer(
             RoleFailure = request.IsRestoring ? null : reason,
             RoleWarning = request.IsRestoring ? reason : null,
         };
+    }
+
+    private static string _RolePrompt(
+        string instructions, SessionRoleResolver.BrainSource brain, string role, IReadOnlySet<string>? enabledServers)
+    {
+        var scheme = brain.Source.Scheme;
+        var at = brain.Value.LastIndexOf('@');
+        if ((string.Equals(scheme, "depot", StringComparison.OrdinalIgnoreCase) || scheme.StartsWith("depot.", StringComparison.OrdinalIgnoreCase))
+            && at > 0 && at < brain.Value.Length - 1
+            && brain.Source.BrainMcpServerName?.Invoke(brain.Value) is { Length: > 0 } server
+            && (enabledServers is null || enabledServers.Contains(server, StringComparer.OrdinalIgnoreCase))
+            && _RoleCore(instructions) is { Length: > 0 } core)
+        {
+            return core + $"\n\nFor the full role, call `get_agent` on {server} with project `{brain.Value[..at]}` and agent `{role}`.";
+        }
+
+        return instructions[..Math.Min(instructions.Length, RolePromptLimit)];
+    }
+
+    private static string? _RoleCore(string instructions)
+    {
+        var lines = instructions.Split('\n');
+        var start = -1;
+        var fence = string.Empty;
+        for (var index = 0; index < lines.Length; index++)
+        {
+            var line = lines[index].TrimEnd();
+            var trimmed = line.TrimStart();
+            if (fence.Length > 0)
+            {
+                if (trimmed.StartsWith(fence, StringComparison.Ordinal) && trimmed.All(character => character == fence[0]))
+                {
+                    fence = string.Empty;
+                }
+                continue;
+            }
+            if (trimmed.StartsWith("```", StringComparison.Ordinal) || trimmed.StartsWith("~~~", StringComparison.Ordinal))
+            {
+                fence = trimmed[..trimmed.TakeWhile(character => character == trimmed[0]).Count()];
+                continue;
+            }
+            if (start >= 0 && (line.StartsWith("## ", StringComparison.Ordinal) || line.StartsWith("# ", StringComparison.Ordinal)
+                || line.StartsWith("- Skill: ", StringComparison.Ordinal)))
+            {
+                return string.Join('\n', lines, start, index - start).Trim();
+            }
+            if (string.Equals(line, "## Kern", StringComparison.Ordinal))
+            {
+                start = index + 1;
+            }
+        }
+
+        return start >= 0 && fence.Length == 0 && instructions.Length < RolePromptLimit
+            ? string.Join('\n', lines, start, lines.Length - start).Trim()
+            : null;
     }
 
     // AC-544: the standing statusline instruction rides after the profile's own words, never instead of them; AC-490
