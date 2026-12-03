@@ -64,7 +64,7 @@ internal sealed class AgentBrowserHost(Func<string?> resolveExecutable, string p
         finally { _startGate.Release(); }
     }
 
-    public sealed record Session(Guid Generation, string Endpoint, string Upstream, bool OperatorDrives, CancellationToken Ended);
+    public sealed record Session(Guid Generation, string Endpoint, string Upstream, bool OperatorDrives, CancellationToken Ended, int NetworkProxyPort);
 
     internal bool OwnBoundary(string paneId, Guid generation, IDisposable boundary)
     {
@@ -82,7 +82,8 @@ internal sealed class AgentBrowserHost(Func<string?> resolveExecutable, string p
         {
             return _running.TryGetValue(paneId, out var running) && running is { Stopped: false, Proxy: not null, Upstream: not null }
                 && !running.Exited
-                ? new Session(running.Generation, running.Proxy.Endpoint, running.Upstream, running.Proxy.OperatorDrives, running.Lifetime.Token) : null;
+                ? new Session(running.Generation, running.Proxy.Endpoint, running.Upstream, running.Proxy.OperatorDrives,
+                    running.Lifetime.Token, running.NetworkProxyPort) : null;
         }
     }
 
@@ -762,6 +763,7 @@ internal sealed class AgentBrowserHost(Func<string?> resolveExecutable, string p
         public Process Process { get; } = process;
 
         public string Profile { get; } = profile;
+        public int NetworkProxyPort => network.Port;
 
         public string? Upstream { get; set; }
 
