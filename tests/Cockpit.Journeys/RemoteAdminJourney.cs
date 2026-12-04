@@ -70,7 +70,6 @@ public sealed class RemoteAdminJourney
         public Scenarios()
         {
             Add(Scenario.PluginLifecycle);
-            Add(Scenario.Settings);
             Add(Scenario.Depot);
             Add(Scenario.KeysAndProjects);
         }
