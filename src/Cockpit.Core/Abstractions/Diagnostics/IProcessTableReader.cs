@@ -10,4 +10,6 @@ namespace Cockpit.Core.Abstractions.Diagnostics;
 public interface IProcessTableReader
 {
     IReadOnlyList<ProcessRow> Read();
+
+    IReadOnlyList<ProcessRow> ReadFresh() => Read();
 }

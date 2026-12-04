@@ -10221,6 +10221,31 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
 
         session.IsClosing = true;
         string paneId = session.PaneId;
+        string title = session.Title;
+        SessionStatus status = session.SessionStatus;
+        string? workspaceId = _sessionRegistry?.Find(paneId)?.PlacedWorkspaceId;
+        IReadOnlyList<SessionProcessIdentity> closeCandidates = [];
+        if (_resourceMonitor is { TracksClosedSessions: true } monitor && !session.IsRemote
+            && session.ShowPluginHeaderItems && session.ProcessId is { } processId)
+        {
+            try
+            {
+                closeCandidates = await Task.Run(() => monitor.CaptureClosingProcesses(paneId, processId))
+                    .WaitAsync(TimeSpan.FromSeconds(2));
+            }
+            catch (Exception exception)
+            {
+                _logger?.LogWarning(exception, "Could not capture processes for closing pane {PaneId}.", paneId);
+            }
+
+            // Other close operations can shift the pane while the process table is read.
+            index = Sessions.IndexOf(session);
+            if (index < 0)
+            {
+                return;
+            }
+        }
+
         ConversationRecord? close = _ConversationRecord(session, closed: true);
 
         session.PropertyChanged -= OnSessionPropertyChanged;
@@ -10303,6 +10328,7 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
         }
 
         await workspaceRemove;
+        _resourceMonitor?.ObserveClosedSession(paneId, workspaceId, title, status, closeCandidates);
     }
 
     private async Task _TearDownPaneStepAsync(string paneId, string step, Func<Task> action)
