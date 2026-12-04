@@ -227,9 +227,9 @@ jobs:
           path: TestResults
           if-no-files-found: error
 
-  publish:
-    needs: [changes, test]
-    if: needs.changes.outputs.build == 'true' && needs.test.result == 'success'
+  publish-x64:
+    needs: &publish-needs [changes, test]
+    if: &publish-if needs.changes.outputs.build == 'true' && needs.test.result == 'success'
 
     strategy:
       fail-fast: false
@@ -239,14 +239,12 @@ jobs:
             os: ubuntu-latest
           - rid: win-x64
             os: windows-latest
-          - rid: osx-arm64
-            os: macos-latest
           - rid: osx-x64
             os: macos-15-intel
 
     runs-on: ${{ matrix.os }}
 
-    steps:
+    steps: &publish-steps
       - uses: actions/checkout@v7
 
       - uses: actions/setup-dotnet@v6
@@ -388,9 +386,22 @@ jobs:
             artifacts-velopack/*
           retention-days: 2
 
-  # One publish, after every platform built. All four or none.
+  publish-arm64:
+    needs: *publish-needs
+    if: *publish-if
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        rid: [osx-arm64]
+    runs-on: macos-latest
+    steps: *publish-steps
+
+  # ARM64 runner capacity must not prevent a nightly for the required platforms.
   release:
-    needs: [changes, publish]
+    needs: [changes, test, publish-x64, publish-arm64]
+    if: >-
+      !cancelled() && needs.changes.outputs.build == 'true' &&
+      needs.test.result == 'success' && needs.publish-x64.result == 'success'
     runs-on: ubuntu-latest
 
     steps:
@@ -403,8 +414,24 @@ jobs:
       # artifacts-velopack/. Neither exists in the checkout, so nothing of the repository is written over.
       - uses: actions/download-artifact@v8
         with:
+          pattern: nightly-*-x64
           path: .
           merge-multiple: true
+
+      - name: Download macOS ARM64 artifact
+        if: needs.publish-arm64.result == 'success'
+        uses: actions/download-artifact@v8
+        with:
+          pattern: nightly-osx-arm64
+          path: .
+          merge-multiple: true
+
+      - name: Report missing macOS ARM64 artifact
+        shell: bash
+        run: |
+          if [[ ! -f artifacts-velopack/AI-Cockpit-osx-nightly-Portable.zip ]]; then
+            echo 'This nightly does not include a macOS ARM64 artifact.' >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Version
         id: version
