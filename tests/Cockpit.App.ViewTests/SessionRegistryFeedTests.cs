@@ -128,6 +128,33 @@ public class SessionRegistryFeedTests
             Assert.Contains($"PID {childId}, parent PID {deadParentId}", report.Body, StringComparison.Ordinal);
             Assert.Contains(executable, report.Body, StringComparison.Ordinal);
             Assert.DoesNotContain($"PID {unrelatedId}", report.Body, StringComparison.Ordinal);
+
+            var readStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            table.ReadFresh().Returns(_ =>
+            {
+                readStarted.TrySetResult();
+                releaseRead.Task.GetAwaiter().GetResult();
+                return rows;
+            });
+            var blocked = Dispatcher.UIThread.Invoke(() =>
+            {
+                var pane = new SessionViewModel { BelongsToNoWorkspace = true, ProcessId = rootId };
+                cockpit.Sessions.Add(pane);
+                return pane;
+            });
+            Task blockedClose = Dispatcher.UIThread.InvokeAsync(() => cockpit.CloseSessionCommand.ExecuteAsync(blocked));
+            try
+            {
+                await readStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
+                await blockedClose.WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.Null(sessions.Find(blocked.PaneId));
+            }
+            finally
+            {
+                releaseRead.TrySetResult();
+                await blockedClose.WaitAsync(TimeSpan.FromSeconds(2));
+            }
         }
         finally
         {

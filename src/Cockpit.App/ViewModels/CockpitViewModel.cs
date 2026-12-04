@@ -10230,7 +10230,8 @@ public partial class CockpitViewModel : ViewModelBase, ISingletonService, IAsync
         {
             try
             {
-                closeCandidates = await Task.Run(() => monitor.CaptureClosingProcesses(paneId, processId));
+                closeCandidates = await Task.Run(() => monitor.CaptureClosingProcesses(paneId, processId))
+                    .WaitAsync(TimeSpan.FromSeconds(2));
             }
             catch (Exception exception)
             {
