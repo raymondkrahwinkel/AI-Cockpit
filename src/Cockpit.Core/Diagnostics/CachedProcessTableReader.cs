@@ -19,12 +19,24 @@ public sealed class CachedProcessTableReader : IProcessTableReader
     {
         lock (_lock)
         {
-            if (_rows is not null && Stopwatch.GetElapsedTime(_readAt) < Lifetime) return _rows;
-            _rows = new ProcessTableSnapshotRows(_inner.Read());
-            _readAt = Stopwatch.GetTimestamp();
-            SnapshotsBuilt++;
-            return _rows;
+            return _rows is not null && Stopwatch.GetElapsedTime(_readAt) < Lifetime ? _rows : _Remember(_inner.Read());
         }
+    }
+
+    public IReadOnlyList<ProcessRow> ReadFresh()
+    {
+        lock (_lock)
+        {
+            return _Remember(_inner.ReadFresh());
+        }
+    }
+
+    private ProcessTableSnapshotRows _Remember(IReadOnlyList<ProcessRow> rows)
+    {
+        _rows = new ProcessTableSnapshotRows(rows);
+        _readAt = Stopwatch.GetTimestamp();
+        SnapshotsBuilt++;
+        return _rows;
     }
 }
 

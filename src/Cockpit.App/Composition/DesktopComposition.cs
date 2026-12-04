@@ -22,7 +22,8 @@ internal static class DesktopComposition
     {
         services.AddSingleton(provider => new ResourceMonitor(
             provider.GetRequiredService<IProcessTableReader>(),
-            LinuxSessionCgroup.PressureAvg10));
+            LinuxSessionCgroup.PressureAvg10,
+            provider.GetRequiredService<SessionMonitor>().ObserveClosedSession));
 
         services.AddSingleton(provider =>
         {

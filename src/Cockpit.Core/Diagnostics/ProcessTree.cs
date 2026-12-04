@@ -52,6 +52,8 @@ public sealed class ProcessTableSnapshot
     public bool StartedAfter(int processId, DateTimeOffset moment) =>
         _byId.TryGetValue(processId, out var row) && row.StartedAt > moment;
 
+    public ProcessRow? FindProcess(int processId) => _byId.GetValueOrDefault(processId);
+
     // An empty result is an exited session, not an error.
     public ResourceSample Sum(int rootProcessId) => SumOf(LiveReachableFrom([rootProcessId]));
 

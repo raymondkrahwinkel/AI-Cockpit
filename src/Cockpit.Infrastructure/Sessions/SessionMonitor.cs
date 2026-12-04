@@ -1,7 +1,9 @@
+using System.Collections.Concurrent;
 using Cockpit.Core.Abstractions;
 using Cockpit.Core.Abstractions.Agents;
 using Cockpit.Core.Abstractions.Notifications;
 using Cockpit.Core.Abstractions.Sessions;
+using Cockpit.Core.Diagnostics;
 using Cockpit.Infrastructure.Agents;
 using Microsoft.Extensions.Logging;
 
@@ -22,6 +24,8 @@ public sealed class SessionMonitor(
     private const string Abandoned = "abandoned-processes";
 
     private readonly Dictionary<string, Observation> _lastSeen = new(StringComparer.Ordinal);
+    private readonly ConcurrentQueue<ClosedSessionProcessCheck> _closedChecks = new();
+    private readonly Dictionary<string, Observation> _closedWithSurvivors = new(StringComparer.Ordinal);
     private readonly HashSet<(string PaneId, string Signal)> _reported = [];
     private readonly Queue<DateTimeOffset> _sent = new();
     private ITimer? _timer;
@@ -47,6 +51,8 @@ public sealed class SessionMonitor(
         _timer = Time.CreateTimer(_ => _OnTick(), null, Interval, Interval);
     }
 
+    internal void ObserveClosedSession(ClosedSessionProcessCheck check) => _closedChecks.Enqueue(check);
+
     public async Task RunOnceAsync(CancellationToken cancellationToken = default)
     {
         if (_disposed || Watching is not { } watching || Interlocked.CompareExchange(ref _looking, 1, 0) != 0)
@@ -71,7 +77,7 @@ public sealed class SessionMonitor(
                     SessionWakeState state = await handle.ReadWakeStateAsync().ConfigureAwait(false);
                     bool needsAttention = state.SessionStatus == SessionStatus.NeedsAttention || state.HasPendingConsent
                         || (await handle.ReadPendingPermissionsAsync().ConfigureAwait(false)).Count > 0;
-                    live[handle.PaneId] = new Observation(handle, workspaceId, title, handle.AbandonedProcessCount, state.SessionStatus, needsAttention,
+                    live[handle.PaneId] = new Observation(handle, workspaceId, title, state.SessionStatus, needsAttention,
                         watcher.CaptureArming(handle.PaneId, SessionWatchEvents.Gone));
                 }
                 catch (Exception exception)
@@ -85,9 +91,8 @@ public sealed class SessionMonitor(
             }
 
             var active = new Dictionary<(string PaneId, string Signal), Observation>();
-            foreach (Observation session in live.Values)
+            foreach ((string paneId, Observation session) in live)
             {
-                string paneId = session.Handle.PaneId;
                 if (session.Status == SessionStatus.Failed)
                 {
                     active[(paneId, Failed)] = session;
@@ -95,11 +100,6 @@ public sealed class SessionMonitor(
                 if (session.NeedsAttention)
                 {
                     active[(paneId, SessionWatchEvents.NeedsAttention)] = session;
-                }
-                if (session.Status is not (SessionStatus.Busy or SessionStatus.WorkingBackground)
-                    && session.AbandonedProcessCount > 0)
-                {
-                    active[(paneId, Abandoned)] = session;
                 }
             }
 
@@ -110,6 +110,12 @@ public sealed class SessionMonitor(
                 {
                     active[(paneId, SessionWatchEvents.Gone)] = last;
                 }
+            }
+
+            _ReadClosedChecks();
+            foreach ((string paneId, Observation session) in _closedWithSurvivors)
+            {
+                active[(paneId, Abandoned)] = session;
             }
 
             _reported.IntersectWith(active.Keys.Where(key => !_lastSeen.TryGetValue(key.PaneId, out var previous)
@@ -134,7 +140,17 @@ public sealed class SessionMonitor(
                     if (await _ReportAsync(workspace).ConfigureAwait(false))
                     {
                         _sent.Enqueue(now);
-                        _reported.UnionWith(workspace.Select(entry => entry.Key));
+                        foreach (var entry in workspace)
+                        {
+                            if (entry.Key.Signal == Abandoned)
+                            {
+                                _closedWithSurvivors.Remove(entry.Key.PaneId);
+                            }
+                            else
+                            {
+                                _reported.Add(entry.Key);
+                            }
+                        }
                     }
                 }
             }
@@ -147,27 +163,57 @@ public sealed class SessionMonitor(
         }
     }
 
+    private void _ReadClosedChecks()
+    {
+        while (_closedChecks.TryDequeue(out var check))
+        {
+            try
+            {
+                var survivors = check.FindSurvivors();
+                if (survivors.Count > 0)
+                {
+                    _closedWithSurvivors[check.PaneId] = new Observation(null, check.WorkspaceId, check.Title, check.Status,
+                        false, () => false, survivors);
+                }
+            }
+            catch (Exception exception)
+            {
+                logger.LogWarning(exception, "Could not verify processes after closing pane {PaneId}.", check.PaneId);
+            }
+        }
+    }
+
     private async Task<bool> _ReportAsync(IGrouping<string?, KeyValuePair<(string PaneId, string Signal), Observation>> workspace)
     {
         var summaries = new List<string>();
+        var processDetails = new List<string>();
         var transcripts = new List<string>();
-        foreach (var group in workspace.GroupBy(entry => entry.Key.PaneId))
+        var panes = workspace.GroupBy(entry => entry.Key.PaneId).ToArray();
+        foreach (var group in panes)
         {
             Observation session = group.First().Value;
             string signals = string.Join(", ", group.Select(entry => entry.Key.Signal));
-            IReadOnlyList<string> rows = await _TailAsync(session.Handle).ConfigureAwait(false);
-            string tail = string.Join("\n", rows.TakeLast(5).Select(row => "> " + _Short(row, 200)));
-            string abandoned = group.Any(entry => entry.Key.Signal == Abandoned)
-                ? $"; {session.AbandonedProcessCount} abandoned processes" : string.Empty;
+            var survivors = group.FirstOrDefault(entry => entry.Key.Signal == Abandoned).Value?.SurvivingProcesses;
+            string abandoned = survivors is null ? string.Empty : $"; {survivors.Count} processes survived teardown";
             summaries.Add($"Session '{_Short(session.Title, 120)}' ({group.Key}) — {signals}{abandoned}; last status: {session.Status}.");
-            if (tail.Length > 0 && session.Handle.PlacedWorkspaceId == session.WorkspaceId)
+            if (survivors is not null)
             {
-                transcripts.Add($"{group.Key}:\n{tail}");
+                processDetails.AddRange(survivors.Select(process =>
+                    $"  ({group.Key}) PID {process.ProcessId}, parent PID {process.ParentProcessId}, path: {_Short(process.ExecutablePath ?? "unavailable", 320)}"));
+            }
+            if (session.Handle is { } handle)
+            {
+                IReadOnlyList<string> rows = await _TailAsync(handle).ConfigureAwait(false);
+                string tail = string.Join("\n", rows.TakeLast(5).Select(row => "> " + _Short(row, 200)));
+                if (tail.Length > 0 && handle.PlacedWorkspaceId == session.WorkspaceId)
+                {
+                    transcripts.Add($"{group.Key}:\n{tail}");
+                }
             }
         }
 
         // Put identities before transcripts so a long tail cannot hide the other affected panes.
-        string body = string.Join("\n", summaries) + "\n\n" + string.Join("\n\n", transcripts)
+        string body = string.Join("\n", summaries.Concat(processDetails)) + "\n\n" + string.Join("\n\n", transcripts)
             + "\nNothing has been started about it.";
         if (body.Length > MaxMessageLength)
         {
@@ -175,7 +221,7 @@ public sealed class SessionMonitor(
         }
 
         var delivery = AgentMessageInbox.DeliverHostReport(inbox, SenderPaneId, "session", body,
-            workspace.Key, summaries.Count == 1 ? workspace.First().Key.PaneId : null);
+            workspace.Key, panes.Length == 1 ? panes[0].Key : null);
         if (delivery.Outcome == AgentMessageDeliveryOutcome.RecipientInboxFull)
         {
             return false;
@@ -240,6 +286,6 @@ public sealed class SessionMonitor(
         _timer = null;
     }
 
-    private sealed record Observation(ISessionHandle Handle, string? WorkspaceId, string Title, int AbandonedProcessCount,
-        SessionStatus Status, bool NeedsAttention, Func<bool> GoneArmed);
+    private sealed record Observation(ISessionHandle? Handle, string? WorkspaceId, string Title, SessionStatus Status,
+        bool NeedsAttention, Func<bool> GoneArmed, IReadOnlyList<SessionProcessIdentity>? SurvivingProcesses = null);
 }
