@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- AC-2485: Start and stop local Strata models with their Cockpit sessions, and install, update and download models from Strata profile settings (Strata plugin 0.1.0).
+
 - The session monitor reports processes that survive a desktop session close after teardown completes, with each process's PID, parent PID, and executable path when available.
 
 - AC-2490: Plugins can assign one of their live sessions to manage their own Sessions desk and clear the assignment to return it to the assistant (Plugin SDK 3.117.0, Cockpit 0.195.0).

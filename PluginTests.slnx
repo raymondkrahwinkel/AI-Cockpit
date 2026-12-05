@@ -73,6 +73,8 @@
     <Project Path="plugins-dev/Cockpit.Plugin.Slack.Tests/Cockpit.Plugin.Slack.Tests.csproj" />
     <Project Path="plugins-dev/Cockpit.Plugin.Ssh/Cockpit.Plugin.Ssh.csproj" />
     <Project Path="plugins-dev/Cockpit.Plugin.Ssh.Tests/Cockpit.Plugin.Ssh.Tests.csproj" />
+    <Project Path="plugins-dev/Cockpit.Plugin.StrataProvider/Cockpit.Plugin.StrataProvider.csproj" />
+    <Project Path="plugins-dev/Cockpit.Plugin.StrataProvider.Tests/Cockpit.Plugin.StrataProvider.Tests.csproj" />
     <Project Path="plugins-dev/Cockpit.Plugin.TranscriptSearch/Cockpit.Plugin.TranscriptSearch.csproj" />
     <Project Path="plugins-dev/Cockpit.Plugin.TranscriptSearch.Tests/Cockpit.Plugin.TranscriptSearch.Tests.csproj" />
     <Project Path="plugins-dev/Cockpit.Plugin.UsageTrend/Cockpit.Plugin.UsageTrend.csproj" />

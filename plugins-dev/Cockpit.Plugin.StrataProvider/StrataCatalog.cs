@@ -1,0 +1,26 @@
+namespace Cockpit.Plugin.StrataProvider;
+
+internal sealed record StrataCatalog(string? Backend, double RamGiB, int Cores, int Threads, int SuggestedContext,
+    StrataDevice[] Devices, StrataModel[] Models);
+internal sealed record StrataDevice(string Name, int Index, double? VramGiB, string? Vendor, bool NativeHip)
+{
+    internal string? Backend => Vendor switch
+    {
+        "amd" => "hip",
+        "nvidia" => "cuda",
+        "intel" => "sycl",
+        _ => null,
+    };
+
+    public override string ToString() => $"{Name} ({VramGiB:0.#} GiB)";
+}
+
+internal sealed record StrataModel(string Id, string Family, string Variant, string Title, double DownloadGiB, double VramGiB, double RamGiB,
+    double SpillGiB, bool Installed, bool Recommended, string Verdict, string Reason)
+{
+    public override string ToString() => $"{Title}{(Recommended ? " (recommended)" : "")}";
+}
+
+internal sealed record StrataMachineSettings(string? Device = null, int VramReserveMiB = 3072, int RamReserveGiB = 10, int CoreReserve = 1, bool AutoUpdate = false);
+internal sealed record StrataSettingsRequest(StrataConfig Config, StrataMachineSettings? Machine = null, string? ModelId = null);
+internal sealed record StrataInstallationStatus(bool Installed, StrataMachineSettings Machine, string? Message = null);
