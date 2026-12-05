@@ -65,6 +65,7 @@ on:
           - schedules
           - session-review
           - slack
+          - strata-provider
           - system-monitor
           - transcript-search
           - usage-trend

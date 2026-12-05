@@ -1,0 +1,16 @@
+{
+  "id": "strata-provider",
+  "name": "Strata",
+  "version": "0.1.0",
+  "entryAssembly": "Cockpit.Plugin.StrataProvider.dll",
+  "entryType": "Cockpit.Plugin.StrataProvider.StrataProviderPlugin",
+  "uiAssembly": "Cockpit.Plugin.StrataProvider.UI.dll",
+  "uiEntryType": "Cockpit.Plugin.StrataProvider.UI.StrataProviderUi",
+  "sessionProviders": [
+    { "id": "strata-provider.strata", "name": "Strata" }
+  ],
+  "abstractionsVersion": 3,
+  "minHostVersion": "0.189.0",
+  "description": "Runs local Strata models on demand through the OpenAI-compatible API.",
+  "author": "Cockpit"
+}

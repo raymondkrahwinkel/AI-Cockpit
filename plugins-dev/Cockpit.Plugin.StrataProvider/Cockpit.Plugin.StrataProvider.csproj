@@ -1,0 +1,22 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+    <DefaultItemExcludes>$(DefaultItemExcludes);UI\**</DefaultItemExcludes>
+    <ShouldUnsetParentConfigurationAndPlatform>false</ShouldUnsetParentConfigurationAndPlatform>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Cockpit.Plugins.Abstractions\Cockpit.Plugins.Abstractions.csproj" Private="false" ExcludeAssets="runtime" />
+    <ProjectReference Include="UI\Cockpit.Plugin.StrataProvider.UI.csproj" ReferenceOutputAssembly="false" Private="false" SetConfiguration="Configuration=$(Configuration)" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.14" ExcludeAssets="runtime" />
+    <PackageReference Include="Microsoft.Extensions.AI" Version="10.7.0" ExcludeAssets="runtime" />
+    <PackageReference Include="Microsoft.Extensions.AI.OpenAI" Version="10.7.0" ExcludeAssets="runtime" />
+    <Compile Include="..\_shared\OpenAiCompatPluginSessionDriver.cs" Link="OpenAiCompatPluginSessionDriver.cs" />
+    <Compile Include="..\_shared\ChatTurnLoop.cs" Link="ChatTurnLoop.cs" />
+    <Compile Include="..\..\src\_shared\ImageInputLimits.cs" Link="ImageInputLimits.cs" />
+    <InternalsVisibleTo Include="Cockpit.Plugin.StrataProvider.Tests" />
+    <None Update="plugin.json;Catalog.py" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>
