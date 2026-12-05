@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 
 namespace Cockpit.Plugin.StrataProvider;
@@ -29,23 +30,51 @@ internal static class StrataProcess
     internal static async Task<string> RunAsync(ProcessStartInfo info, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        using var process = Process.Start(info) ?? throw new InvalidOperationException("Strata process did not start.");
-        var output = process.StandardOutput.ReadToEndAsync();
-        var error = process.StandardError.ReadToEndAsync();
+        using var process = new Process { StartInfo = info, EnableRaisingEvents = true };
+        var exited = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var drained = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var output = new ConcurrentQueue<string>();
+        var error = new ConcurrentQueue<string>();
+        var readers = 2;
+        process.Exited += (_, _) => exited.TrySetResult();
+        process.OutputDataReceived += (_, args) => Capture(output, args.Data);
+        process.ErrorDataReceived += (_, args) => Capture(error, args.Data);
+        if (!process.Start())
+        {
+            throw new InvalidOperationException("Strata process did not start.");
+        }
+
+        process.BeginOutputReadLine();
+        process.BeginErrorReadLine();
         try
         {
-            await process.WaitForExitAsync(cancellationToken);
+            await exited.Task.WaitAsync(cancellationToken);
+            // A server started by PowerShell can keep the launcher's pipes open.
+            await Task.WhenAny(drained.Task, Task.Delay(TimeSpan.FromSeconds(2)));
+            var stdout = string.Join(Environment.NewLine, output);
             if (process.ExitCode != 0)
             {
-                throw new InvalidOperationException(Failure(process.ExitCode, await error, await output));
+                throw new InvalidOperationException(Failure(process.ExitCode, string.Join(Environment.NewLine, error), stdout));
             }
 
-            return await output;
+            return stdout;
         }
         catch (OperationCanceledException)
         {
             await StopAsync(process);
             throw;
+        }
+
+        void Capture(ConcurrentQueue<string> lines, string? line)
+        {
+            if (line is not null)
+            {
+                lines.Enqueue(line);
+            }
+            else if (Interlocked.Decrement(ref readers) == 0)
+            {
+                drained.TrySetResult();
+            }
         }
     }
 

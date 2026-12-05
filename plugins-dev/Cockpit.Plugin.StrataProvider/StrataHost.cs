@@ -142,7 +142,8 @@ internal sealed partial class StrataHost(StrataManagedInstallation installation)
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        using var launchTimeout = new CancellationTokenSource(TimeSpan.FromMinutes(1));
+        using var launchTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        launchTimeout.CancelAfter(TimeSpan.FromMinutes(1));
         var output = await StrataProcess.RunAsync(StrataProcess.PowerShell(launcher, "-Model", config.Model), launchTimeout.Token);
         var identity = await File.ReadAllTextAsync(record, CancellationToken.None);
         using var document = JsonDocument.Parse(identity);

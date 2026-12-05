@@ -32,7 +32,7 @@ public sealed class StrataProviderPlugin : ICockpitPlugin
         host.AddSessionProvider(new SessionProviderRegistration(StrataConfig.ProviderId, "Strata",
             _ => new StrataDriverFactory(_lifecycle, () => host.ShowToast("Strata start…")),
             new PluginSessionCapabilities(false, false) { HostToolLoop = PluginHostToolLoop.ToolsAndSearch },
-            new StrataConfig().Endpoint.ToString())
+            new StrataConfig().BaseUrl)
         {
             ReadModelCatalogAsync = async (json, cancellationToken) =>
             {
@@ -101,15 +101,20 @@ public sealed class StrataProviderPlugin : ICockpitPlugin
 
     private async Task ApplyUpdateAsync(CancellationToken cancellationToken)
     {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromMinutes(5));
         try
         {
-            await _installation.UpdateAsync(cancellationToken);
+            await _installation.UpdateAsync(timeout.Token);
             _host.ShowToast("Strata updated.");
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             _logger?.LogWarning(ex, "Strata update failed.");
-            _host.ShowToast(ex.Message, PluginToastSeverity.Warning);
+            var message = timeout.IsCancellationRequested && ex is OperationCanceledException
+                ? "Strata update timed out after five minutes."
+                : ex.Message;
+            _host.ShowToast(message, PluginToastSeverity.Warning);
         }
     }
 

@@ -20,7 +20,8 @@ internal sealed record StrataConfig
     public string? Offload { get; init; }
     public int? Threads { get; init; }
 
-    internal Uri Endpoint => new($"http://127.0.0.1:{Port}/v1");
+    internal string BaseUrl => $"http://127.0.0.1:{Port}";
+    internal Uri Endpoint => new(BaseUrl + "/v1");
     internal string ExpectedModel => Model switch
     {
         "qwen36" => "qwen3.6-35b-a3b-ud-q4_k_xl",
