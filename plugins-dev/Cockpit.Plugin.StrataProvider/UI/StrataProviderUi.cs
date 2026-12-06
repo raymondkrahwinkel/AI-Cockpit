@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Avalonia.Controls;
+using Avalonia.Threading;
 using Cockpit.Plugins.Abstractions.Sessions;
 using Cockpit.Plugins.Abstractions.UI;
 
@@ -35,6 +36,8 @@ internal sealed class StrataProviderConfigView : IPluginProviderConfigView
     private readonly TextBlock _status = ProviderConfigStatus.CreateLine();
     private readonly TextBlock _hardware = ProviderConfigStatus.CreateLine();
     private readonly TextBlock _advice = ProviderConfigStatus.CreateLine();
+    private readonly TextBlock _downloadStatus = ProviderConfigStatus.CreateLine();
+    private bool _downloading;
     private readonly CancellationTokenSource _detached = new();
     private StrataCatalog? _catalog;
     private string? _selectedDevice;
@@ -83,6 +86,7 @@ internal sealed class StrataProviderConfigView : IPluginProviderConfigView
         _managed.Children.Add(Field("Model variant", _models));
         _managed.Children.Add(_advice);
         _managed.Children.Add(Button("Download selected model", DownloadAsync));
+        _managed.Children.Add(_downloadStatus);
         _managed.Children.Add(Field("Context tokens", _context));
         _managed.Children.Add(Field("KV cache format", _kv));
         _managed.Children.Add(Field("Prompt batch", _batch));
@@ -99,7 +103,15 @@ internal sealed class StrataProviderConfigView : IPluginProviderConfigView
         _models.SelectionChanged += (_, _) => SelectModel();
         _useManaged.IsCheckedChanged += (_, _) => UpdateVisibility();
         _view.AttachedToVisualTree += async (_, _) => await RunAsync(async () => ApplyMachine((await StatusAsync("status")).Machine));
-        _view.DetachedFromVisualTree += (_, _) => _detached.Cancel();
+        var progress = channel.Subscribe("download.progress", e => Dispatcher.UIThread.Post(() =>
+        {
+            if (_downloading) ProviderConfigStatus.Set(_downloadStatus, $"Downloading… {e.Payload.GetString()}", true);
+        }));
+        _view.DetachedFromVisualTree += (_, _) =>
+        {
+            _detached.Cancel();
+            progress.Dispose();
+        };
         UpdateVisibility();
     }
 
@@ -198,10 +210,24 @@ internal sealed class StrataProviderConfigView : IPluginProviderConfigView
 
     private async Task DownloadAsync()
     {
-        var model = _models.SelectedItem as StrataModel ?? throw new InvalidOperationException("Choose a model from the Strata catalog.");
-        await SaveHardwareAsync();
-        var result = (await InvokeAsync("download", modelId: model.Id)).Deserialize<StrataInstallationStatus>()!;
-        _status.Text = result.Message;
+        // After reopening nothing is selected until the catalog is loaded; the backend resolves the id itself.
+        var modelId = (_models.SelectedItem as StrataModel)?.Id ?? CurrentConfig().Model;
+        _downloading = true;
+        ProviderConfigStatus.Set(_downloadStatus, "Downloading… this can take several minutes.", true);
+        try
+        {
+            await SaveHardwareAsync();
+            var result = (await InvokeAsync("download", modelId: modelId)).Deserialize<StrataInstallationStatus>()!;
+            ProviderConfigStatus.Set(_downloadStatus, result.Message ?? "", result.Message == "Model downloaded.");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            ProviderConfigStatus.Set(_downloadStatus, ex.Message, false);
+        }
+        finally
+        {
+            _downloading = false;
+        }
     }
 
     private async Task SaveHardwareAsync() => ApplyMachine((await StatusAsync("machine", CurrentMachine())).Machine);

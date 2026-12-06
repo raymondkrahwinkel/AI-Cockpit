@@ -27,7 +27,7 @@ internal static class StrataProcess
         return info;
     }
 
-    internal static async Task<string> RunAsync(ProcessStartInfo info, CancellationToken cancellationToken)
+    internal static async Task<string> RunAsync(ProcessStartInfo info, CancellationToken cancellationToken, Action<string>? onLine = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         using var process = new Process { StartInfo = info, EnableRaisingEvents = true };
@@ -70,6 +70,10 @@ internal static class StrataProcess
             if (line is not null)
             {
                 lines.Enqueue(line);
+                if (!string.IsNullOrWhiteSpace(line))
+                {
+                    onLine?.Invoke(line.Trim());
+                }
             }
             else if (Interlocked.Decrement(ref readers) == 0)
             {

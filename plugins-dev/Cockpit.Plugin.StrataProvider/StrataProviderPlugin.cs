@@ -93,7 +93,19 @@ public sealed class StrataProviderPlugin : ICockpitPlugin
         var model = catalog.Models.FirstOrDefault(row => row.Id == request.ModelId)
             ?? throw new InvalidOperationException("Choose a model from the Strata catalog.");
         var device = catalog.Devices.SingleOrDefault(gpu => gpu.Name == machine.Device);
-        await _installation.DownloadAsync(request.Config, model.Family, model.Variant, device, token);
+        // setup.py prints a line per progress tick; the UI only needs a glance, so publish at most twice a second.
+        var last = 0L;
+        await _installation.DownloadAsync(request.Config, model.Family, model.Variant, device, token, line =>
+        {
+            var now = Environment.TickCount64;
+            if (now - Volatile.Read(ref last) < 500)
+            {
+                return;
+            }
+
+            Volatile.Write(ref last, now);
+            _host.Channel.Publish("download.progress", JsonSerializer.SerializeToElement(line));
+        });
     }
 
     private JsonElement Status(string? message = null) =>
