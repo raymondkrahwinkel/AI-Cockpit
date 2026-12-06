@@ -220,11 +220,13 @@ internal sealed class StrataProviderConfigView : IPluginProviderConfigView
     {
         // After reopening nothing is selected until the catalog is loaded; the backend resolves the id itself.
         var modelId = (_models.SelectedItem as StrataModel)?.Id ?? CurrentConfig().Model;
+        var attach = _detached; // a re-attach swaps _detached; the download must stop if the attach it was clicked in ended
         _downloading = true;
         ProviderConfigStatus.Set(_downloadStatus, "Downloading… this can take several minutes.", true);
         try
         {
             await SaveHardwareAsync();
+            attach.Token.ThrowIfCancellationRequested();
             var result = (await InvokeAsync("download", modelId: modelId)).Deserialize<StrataInstallationStatus>()!;
             ProviderConfigStatus.Set(_downloadStatus, result.Message ?? "", result.Message == "Model downloaded.");
         }
