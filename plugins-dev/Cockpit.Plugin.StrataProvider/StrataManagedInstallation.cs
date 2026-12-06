@@ -94,7 +94,7 @@ internal sealed class StrataManagedInstallation(string root)
         return JsonSerializer.Deserialize<JsonElement>(json);
     }
 
-    internal async Task DownloadAsync(StrataConfig config, string family, string variant, StrataDevice? gpu, CancellationToken cancellationToken)
+    internal async Task DownloadAsync(StrataConfig config, string family, string variant, StrataDevice? gpu, CancellationToken cancellationToken, Action<string>? onLine = null)
     {
         if (!StrataConfig.IsCatalogKey(family) || !StrataConfig.IsCatalogKey(variant))
         {
@@ -121,7 +121,7 @@ internal sealed class StrataManagedInstallation(string root)
 
         var info = Isolate(StrataProcess.Create(Python(terminal), options));
         info.Environment["STRATA_CONTROL_INSTALL"] = "1";
-        await StrataProcess.RunAsync(info, cancellationToken);
+        await StrataProcess.RunAsync(info, cancellationToken, onLine);
     }
 
     internal string ExpectedModel(StrataConfig config)

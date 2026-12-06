@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Strata profile settings show download progress and any error next to "Download selected model", and the button also works after reopening the settings (Strata plugin 0.1.2).
+
 - AC-2515: Plugins can add MCP servers to a session while keeping the operator's MCP choices on its profile.
 
 - Managed Strata installs and updates from the signed stable channel so newer models such as Qwen4 appear in the catalog (Strata plugin 0.1.1).

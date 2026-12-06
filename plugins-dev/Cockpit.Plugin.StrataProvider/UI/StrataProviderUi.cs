@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Avalonia.Controls;
+using Avalonia.Threading;
 using Cockpit.Plugins.Abstractions.Sessions;
 using Cockpit.Plugins.Abstractions.UI;
 
@@ -35,7 +36,10 @@ internal sealed class StrataProviderConfigView : IPluginProviderConfigView
     private readonly TextBlock _status = ProviderConfigStatus.CreateLine();
     private readonly TextBlock _hardware = ProviderConfigStatus.CreateLine();
     private readonly TextBlock _advice = ProviderConfigStatus.CreateLine();
-    private readonly CancellationTokenSource _detached = new();
+    private readonly TextBlock _downloadStatus = ProviderConfigStatus.CreateLine();
+    private bool _downloading;
+    private CancellationTokenSource _detached = new();
+    private IDisposable? _progress;
     private StrataCatalog? _catalog;
     private string? _selectedDevice;
     private readonly StrataConfig _existing;
@@ -83,6 +87,7 @@ internal sealed class StrataProviderConfigView : IPluginProviderConfigView
         _managed.Children.Add(Field("Model variant", _models));
         _managed.Children.Add(_advice);
         _managed.Children.Add(Button("Download selected model", DownloadAsync));
+        _managed.Children.Add(_downloadStatus);
         _managed.Children.Add(Field("Context tokens", _context));
         _managed.Children.Add(Field("KV cache format", _kv));
         _managed.Children.Add(Field("Prompt batch", _batch));
@@ -98,8 +103,23 @@ internal sealed class StrataProviderConfigView : IPluginProviderConfigView
 
         _models.SelectionChanged += (_, _) => SelectModel();
         _useManaged.IsCheckedChanged += (_, _) => UpdateVisibility();
-        _view.AttachedToVisualTree += async (_, _) => await RunAsync(async () => ApplyMachine((await StatusAsync("status")).Machine));
-        _view.DetachedFromVisualTree += (_, _) => _detached.Cancel();
+        // Manage Profiles keeps this view alive while another profile is shown, so token and progress subscription are per attach.
+        _view.AttachedToVisualTree += async (_, _) =>
+        {
+            _progress?.Dispose();
+            _detached = new CancellationTokenSource();
+            _progress = channel.Subscribe("download.progress", e => Dispatcher.UIThread.Post(() =>
+            {
+                if (_downloading) ProviderConfigStatus.Set(_downloadStatus, $"Downloading… {e.Payload.GetString()}", true);
+            }));
+            await RunAsync(async () => ApplyMachine((await StatusAsync("status")).Machine));
+        };
+        _view.DetachedFromVisualTree += (_, _) =>
+        {
+            _detached.Cancel();
+            _progress?.Dispose();
+            _progress = null;
+        };
         UpdateVisibility();
     }
 
@@ -198,10 +218,32 @@ internal sealed class StrataProviderConfigView : IPluginProviderConfigView
 
     private async Task DownloadAsync()
     {
-        var model = _models.SelectedItem as StrataModel ?? throw new InvalidOperationException("Choose a model from the Strata catalog.");
-        await SaveHardwareAsync();
-        var result = (await InvokeAsync("download", modelId: model.Id)).Deserialize<StrataInstallationStatus>()!;
-        _status.Text = result.Message;
+        // After reopening nothing is selected until the catalog is loaded; the backend resolves the id itself.
+        var modelId = (_models.SelectedItem as StrataModel)?.Id ?? CurrentConfig().Model;
+        var attach = _detached; // a re-attach swaps _detached; the download must stop if the attach it was clicked in ended
+        _downloading = true;
+        ProviderConfigStatus.Set(_downloadStatus, "Downloading… this can take several minutes.", true);
+        try
+        {
+            await SaveHardwareAsync();
+            attach.Token.ThrowIfCancellationRequested();
+            var result = (await InvokeAsync("download", modelId: modelId)).Deserialize<StrataInstallationStatus>()!;
+            ProviderConfigStatus.Set(_downloadStatus, result.Message ?? "", result.Message == "Model downloaded.");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            ProviderConfigStatus.Set(_downloadStatus, ex.Message, false);
+        }
+        catch (OperationCanceledException)
+        {
+            // Detached mid-download: reopening must not keep claiming a download is running.
+            _downloadStatus.Text = "";
+            throw;
+        }
+        finally
+        {
+            _downloading = false;
+        }
     }
 
     private async Task SaveHardwareAsync() => ApplyMachine((await StatusAsync("machine", CurrentMachine())).Machine);
@@ -249,11 +291,12 @@ internal sealed class StrataProviderConfigView : IPluginProviderConfigView
     private async Task RunAsync(Func<Task> command)
     {
         _view.IsEnabled = false;
+        var attach = _detached; // a re-attach swaps _detached; judge cancellation against the token this command started with
         try
         {
             await command();
         }
-        catch (OperationCanceledException) when (_detached.IsCancellationRequested)
+        catch (OperationCanceledException) when (attach.IsCancellationRequested)
         {
         }
         catch (Exception ex)
