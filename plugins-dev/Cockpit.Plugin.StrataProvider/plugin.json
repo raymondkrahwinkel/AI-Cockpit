@@ -1,7 +1,7 @@
 {
   "id": "strata-provider",
   "name": "Strata",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "entryAssembly": "Cockpit.Plugin.StrataProvider.dll",
   "entryType": "Cockpit.Plugin.StrataProvider.StrataProviderPlugin",
   "uiAssembly": "Cockpit.Plugin.StrataProvider.UI.dll",
