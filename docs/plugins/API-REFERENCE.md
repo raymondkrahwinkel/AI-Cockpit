@@ -1791,6 +1791,11 @@ static async Task<PluginSessionStartResult> StartOnDeskAsync(ICockpitActions act
 When tracking a desk across starts, keep the returned id and look it up before using the create-by-name recovery.
 Without a `DeskId`, the request-based start uses the active Sessions desk or the first Sessions desk.
 
+SDK 3.118.0 and host 0.196.0 add `PluginSessionStartRequest.McpServersMode`. Set it to
+`PluginSessionMcpServersMode.Augment` to keep the profile's MCP selection and add the requested servers. A profile
+without a selection keeps its default servers. The same allowance and plugin ownership checks apply to requested
+names. The default `Replace` mode preserves the existing behavior.
+
 ### Plugins per session start {#session-start-plugins}
 
 SDK 3.110.0 and host 0.191.0 add `PluginSessionStartRequest.ProviderPlugins`: the provider's own plugins this start

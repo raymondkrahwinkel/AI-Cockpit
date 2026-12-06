@@ -17,25 +17,32 @@ namespace Cockpit.Infrastructure.Assistant;
 internal sealed partial class AssistantAgentGateway
 {
     private async Task<(IReadOnlyList<string> Selection, IReadOnlySet<string>? PluginOwnedNames, string? Refusal)> _PluginMcpSelectionAsync(
-        string pluginId, Project? project, SessionProfile profile, IReadOnlyList<string> requested, CancellationToken cancellationToken)
+        string pluginId, Project? project, SessionProfile profile, IReadOnlyList<string> requested,
+        bool augment, CancellationToken cancellationToken)
     {
         var names = new ExactMcpServerSelection(requested);
         if (_BrainServer(project, profile) is { } brain)
         {
             names.Add(brain);
         }
-        var checks = await _PluginMcpChecksAsync(pluginId, project, profile, [.. names], cancellationToken).ConfigureAwait(false);
+        var (checks, profileNames) = await _PluginMcpChecksAsync(pluginId, project, profile, [.. names], cancellationToken).ConfigureAwait(false);
+        var refusal = checks.FirstOrDefault(check => !check.Result.Ok).Result?.Error;
+        if (refusal is null && augment)
+        {
+            names.UnionWith(profileNames);
+        }
         var ownedNames = checks.Where(check => check.PinOwner).Select(check => check.Result.Name).ToHashSet(names.Comparer);
-        return ([.. names], ownedNames.Count == 0 ? null : ownedNames, checks.FirstOrDefault(check => !check.Result.Ok).Result?.Error);
+        return ([.. names], ownedNames.Count == 0 ? null : ownedNames, refusal);
     }
 
-    private async Task<IReadOnlyList<(PluginSessionMcpServerCheck Result, bool PinOwner)>> _PluginMcpChecksAsync(
+    private async Task<(IReadOnlyList<(PluginSessionMcpServerCheck Result, bool PinOwner)> Checks, IReadOnlyCollection<string> ProfileNames)>
+        _PluginMcpChecksAsync(
         string pluginId, Project? project, SessionProfile profile, IReadOnlyList<string> requested, CancellationToken cancellationToken,
         IReadOnlySet<string>? delegationCeiling = null)
     {
         if (mcpServers is null)
         {
-            return [.. requested.Select(name => (new PluginSessionMcpServerCheck(name, false, "The MCP catalog is unavailable."), false))];
+            return ([.. requested.Select(name => (new PluginSessionMcpServerCheck(name, false, "The MCP catalog is unavailable."), false))], []);
         }
 
         var scoped = await mcpServers.GetServersForProjectAsync(project?.Id, cancellationToken).ConfigureAwait(false);
@@ -65,7 +72,7 @@ internal sealed partial class AssistantAgentGateway
             checks.Add((new(name, error is null, error), pinOwner));
         }
 
-        return checks;
+        return (checks, profileNames);
     }
 
     internal async Task<IReadOnlyList<PluginSessionMcpServerCheck>> CheckPluginMcpServersAsync(
@@ -86,7 +93,7 @@ internal sealed partial class AssistantAgentGateway
         {
             return [.. serverNames.Select(name => new PluginSessionMcpServerCheck(name, false, brainRefusal))];
         }
-        var checks = await _PluginMcpChecksAsync(pluginId, brainProject, brainProfile, serverNames, CancellationToken.None).ConfigureAwait(false);
+        var (checks, _) = await _PluginMcpChecksAsync(pluginId, brainProject, brainProfile, serverNames, CancellationToken.None).ConfigureAwait(false);
         return [.. checks.Select(check => check.Result)];
     }
 
@@ -316,7 +323,7 @@ internal sealed partial class AssistantAgentGateway
             if (profile is not null)
             {
                 profile = profile with { Assistant = context.Brain ?? profile.Assistant };
-                var checks = await _PluginMcpChecksAsync(pluginId, project, profile, [name], cancellationToken, set.DelegationCeiling)
+                var (checks, _) = await _PluginMcpChecksAsync(pluginId, project, profile, [name], cancellationToken, set.DelegationCeiling)
                     .ConfigureAwait(false);
                 var check = checks[0];
                 error = check.Result.Error;

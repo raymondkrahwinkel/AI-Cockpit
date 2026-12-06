@@ -495,6 +495,8 @@ public sealed record AgentSpawnRequest(
     // AC-2439: a project the session is told about without belonging to it.
     public string? InformationProjectId { get; init; }
 
+    public bool AugmentMcpServers { get; init; }
+
     public bool DeriveProject { get; init; } = true;
 }
 

@@ -4,8 +4,9 @@ namespace Cockpit.Plugins.Abstractions.Sessions;
 /// <remarks>
 /// An omitted desk uses the active Sessions desk, or the first Sessions desk. An omitted profile uses the named
 /// project's default. Set isolation to true to require a worktree, or leave it unset to use the project's default.
-/// An omitted MCP selection uses session defaults. An explicit list replaces that selection within the servers
-/// selected by the project or profile, contributed by this plugin or required by the brain. Core servers remain mounted.
+/// An omitted MCP selection uses session defaults. An explicit list replaces that selection by default, or augments
+/// the profile selection in <see cref="PluginSessionMcpServersMode.Augment"/> mode. Requested names must be selected by
+/// the project or profile, contributed by the plugin or required by the brain. Core servers remain mounted.
 /// </remarks>
 public sealed record PluginSessionStartRequest(
     string? ProfileLabel = null,
@@ -20,6 +21,10 @@ public sealed record PluginSessionStartRequest(
     bool? IsolateInWorktree = null,
     string? DeskId = null)
 {
+    /// <summary>How the explicit <see cref="McpServers"/> list combines with the profile selection. Defaults to Replace.</summary>
+    /// <remarks>Set <c>minHostVersion</c> to 0.196.0 when using Augment.</remarks>
+    public PluginSessionMcpServersMode McpServersMode { get; init; }
+
     /// <summary>The brain the session loads, as <c>scheme:address@server</c> or <c>address@server</c>.</summary>
     /// <remarks>
     /// Set <c>minHostVersion</c> to 0.188.0. The host takes it only when exactly one registered memory source serves it
@@ -53,6 +58,16 @@ public sealed record PluginSessionStartRequest(
 
     /// <summary>Whether the host can infer a project from the working directory when neither project ID is supplied. Defaults to true.</summary>
     public bool DeriveProject { get; init; } = true;
+}
+
+/// <summary>How a plugin-owned session applies an explicit MCP server list.</summary>
+public enum PluginSessionMcpServersMode
+{
+    /// <summary>Replace the profile selection with the requested names.</summary>
+    Replace,
+
+    /// <summary>Keep the profile selection and add the requested names.</summary>
+    Augment,
 }
 
 /// <summary>The session that started, or the host's refusal reason.</summary>
