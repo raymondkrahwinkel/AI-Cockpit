@@ -3,7 +3,7 @@
 public sealed class StrataServerLifecycleTests
 {
     [Fact]
-    public async Task ConcurrentSessionsShareOneServerUntilTheLastCloses()
+    public async Task ConcurrentStartsShareOneServerAndOneDownload()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -36,5 +36,22 @@ public sealed class StrataServerLifecycleTests
         Assert.Equal(0, stops);
         await second.DisposeAsync();
         Assert.Equal(1, stops);
+
+        // A start on another port and the settings button need the same model: one download, joined by both.
+        var downloads = new StrataModelDownloads();
+        var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int downloadRuns = 0;
+        Task Download(Action<string> onLine, CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref downloadRuns);
+            return finish.Task.WaitAsync(cancellationToken);
+        }
+
+        var fromSession = downloads.JoinAsync("model", 1, Download, fromSession: true, timeout.Token);
+        var fromButton = downloads.JoinAsync("model", 1, Download, fromSession: false, timeout.Token);
+        finish.SetResult();
+        await fromSession;
+        await fromButton;
+        Assert.Equal(1, downloadRuns);
     }
 }

@@ -106,7 +106,7 @@ internal sealed class StrataManagedInstallation(string root)
         var options = new List<string>
         {
             Path.Combine(terminal, "setup.py"), "--setup", "--family", family, "--model", variant, "--yes",
-            "--no-start", "--no-browser", "--parallel", "1", "--vision", "no", "--host", "127.0.0.1",
+            "--no-start", "--no-browser", "--output", "jsonl", "--parallel", "1", "--vision", "no", "--host", "127.0.0.1",
             "--port", Number(config.Port), "--context", Number(config.Context), "--data-dir", Path.Combine(_root, "models"),
             "--vram-reserve-mib", Number(settings.VramReserveMiB),
         };
@@ -194,16 +194,9 @@ internal sealed class StrataManagedInstallation(string root)
         }
     }
 
-    private string ProfilePath(StrataConfig config)
-    {
-        var tag = config.Model switch
-        {
-            "qwen36" when config.Variant is null => "qwen36-ud-q4_k_xl",
-            "flash" when config.Variant is null => "q2_0",
-            _ => config.Model,
-        };
-        return Path.Combine(InstallDirectory, $"strata-{tag}.json");
-    }
+    internal bool HasProfile(StrataConfig config) => File.Exists(ProfilePath(config));
+
+    private string ProfilePath(StrataConfig config) => Path.Combine(InstallDirectory, $"strata-{config.ProfileTag}.json");
 
     private ProcessStartInfo Cli(params string[] args)
     {

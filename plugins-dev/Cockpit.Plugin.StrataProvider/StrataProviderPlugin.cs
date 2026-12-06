@@ -11,9 +11,12 @@ namespace Cockpit.Plugin.StrataProvider;
 public sealed class StrataProviderPlugin : ICockpitPlugin
 {
     private readonly StrataManagedInstallation _installation = new();
+    private readonly StrataModelDownloads _downloads = new();
     private readonly List<IDisposable> _handlers = [];
     private readonly CancellationTokenSource _lifetime = new();
     private StrataServerLifecycle _lifecycle = null!;
+    private StrataHost _strata = null!;
+    private string? _toastedPhase;
     private ILogger? _logger;
     private ICockpitHost _host = null!;
 
@@ -28,7 +31,10 @@ public sealed class StrataProviderPlugin : ICockpitPlugin
     {
         _host = host;
         _logger = host.Services?.GetService<ILoggerFactory>()?.CreateLogger("Cockpit.Plugin.StrataProvider");
-        _lifecycle = new StrataServerLifecycle(new StrataHost(_installation).StartAsync);
+        _strata = new StrataHost(_installation, _downloads);
+        _lifecycle = new StrataServerLifecycle(_strata.StartAsync);
+        _downloads.Changed += OnDownloadChanged;
+        host.AddSupervisedActivityProvider(_downloads.Activity);
         host.AddSessionProvider(new SessionProviderRegistration(StrataConfig.ProviderId, "Strata",
             _ => new StrataDriverFactory(_lifecycle, () => host.ShowToast("Strata start…")),
             new PluginSessionCapabilities(false, false) { HostToolLoop = PluginHostToolLoop.ToolsAndSearch },
@@ -79,37 +85,33 @@ public sealed class StrataProviderPlugin : ICockpitPlugin
                 _installation.WriteSettings(request.Machine ?? throw new InvalidOperationException("Hardware settings are missing."));
                 return Status();
             case "download":
-                var downloaded = await _lifecycle.MaintainAsync(() => DownloadAsync(request, token), defer: false, token);
-                return Status(downloaded ? "Model downloaded." : "Close the Strata sessions before downloading a model.");
+                // Not under MaintainAsync: that gate would hold every session start back for the whole download.
+                var downloaded = await _strata.EnsureModelAsync(request.Config, request.ModelId, fromSession: false, token);
+                return Status(downloaded ? "Model downloaded." : "This model is already downloaded.");
+            case "cancel-download":
+                _downloads.Cancel();
+                return Status();
             default:
                 throw new InvalidOperationException("Unknown Strata settings action.");
         }
     }
 
-    private async Task DownloadAsync(StrataSettingsRequest request, CancellationToken token)
+    private void OnDownloadChanged(StrataDownloadState state)
     {
-        var machine = _installation.ReadSettings();
-        var catalog = (await _installation.CatalogAsync(machine, token)).Deserialize<StrataCatalog>()!;
-        var model = catalog.Models.FirstOrDefault(row => row.Id == request.ModelId)
-            ?? throw new InvalidOperationException("Choose a model from the Strata catalog.");
-        var device = catalog.Devices.SingleOrDefault(gpu => gpu.Name == machine.Device);
-        // setup.py prints a line per progress tick; the UI only needs a glance, so publish at most twice a second.
-        var last = 0L;
-        await _installation.DownloadAsync(request.Config, model.Family, model.Variant, device, token, line =>
+        _host.Channel.Publish("download.progress", JsonSerializer.SerializeToElement(state));
+        // One toast when a download begins and one when it ends; the progress itself lives in the panel and the status bar.
+        if (state.Phase == _toastedPhase || (!state.IsTerminal && _toastedPhase is not (null or "done" or "failed" or "cancelled" or "paused")))
         {
-            var now = Environment.TickCount64;
-            if (now - Volatile.Read(ref last) < 500)
-            {
-                return;
-            }
+            return;
+        }
 
-            Volatile.Write(ref last, now);
-            _host.Channel.Publish("download.progress", JsonSerializer.SerializeToElement(line));
-        });
+        _toastedPhase = state.Phase;
+        var message = state.IsTerminal ? state.Message ?? state.Phase : $"Downloading Strata model {state.ModelId}…";
+        _host.ShowToast(message, state.Phase == "failed" ? PluginToastSeverity.Warning : PluginToastSeverity.Information);
     }
 
     private JsonElement Status(string? message = null) =>
-        JsonSerializer.SerializeToElement(new StrataInstallationStatus(_installation.IsInstalled, _installation.ReadSettings(), message));
+        JsonSerializer.SerializeToElement(new StrataInstallationStatus(_installation.IsInstalled, _installation.ReadSettings(), message, _downloads.Current));
 
     private async Task ApplyUpdateAsync(CancellationToken cancellationToken)
     {
@@ -164,6 +166,8 @@ public sealed class StrataProviderPlugin : ICockpitPlugin
     public void Dispose()
     {
         _lifetime.Cancel();
+        _downloads.Changed -= OnDownloadChanged;
+        _downloads.Cancel();
         foreach (var handler in _handlers)
         {
             handler.Dispose();

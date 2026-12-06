@@ -55,7 +55,7 @@ response = {
             "Id": row.id, "Family": row.family, "Variant": row.model, "Title": row.title,
             "DownloadGiB": row.download_gb, "VramGiB": row.need_vram_gb,
             "RamGiB": row.need_ram_gb, "SpillGiB": row.spill_gb,
-            "Installed": row.installed, "Recommended": row.recommended and threads > 0 and row.spill_gb == 0,
+            "Installed": row.installed, "Update": bool(row.update), "Recommended": row.recommended and threads > 0 and row.spill_gb == 0,
             "Verdict": "no" if threads == 0 or usable_ram == 0 or row.verdict == "disk" else
                 "tight" if row.spill_gb > 0 else row.verdict,
             "Reason": "No CPU cores remain within the reserve." if threads == 0 else

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Starting a Strata profile whose model is missing now downloads it first and then starts the session, with downloaded GB, percentage, speed and phase in the profile settings, a toast and the status bar; the download keeps running when the settings close and can be cancelled. The model variant shows whether it is downloaded and the download button only works when it is not (Strata plugin 0.2.0).
+
 - Strata profile settings show download progress and any error next to "Download selected model", and the button also works after reopening the settings (Strata plugin 0.1.2).
 
 - AC-2515: Plugins can add MCP servers to a session while keeping the operator's MCP choices on its profile.
