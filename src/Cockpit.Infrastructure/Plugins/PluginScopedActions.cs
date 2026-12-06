@@ -57,6 +57,7 @@ public sealed class PluginScopedActions(string pluginId, string pluginName, ICoc
         {
             Brain = request.Brain,
             InformationProjectId = request.InformationProjectId,
+            AugmentMcpServers = request.McpServersMode == PluginSessionMcpServersMode.Augment,
             DeriveProject = request.DeriveProject,
         }).ConfigureAwait(false);
 

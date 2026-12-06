@@ -230,7 +230,8 @@ internal sealed partial class AssistantAgentGateway(
 
         if (pluginId is not null && mcpServerNames is not null)
         {
-            var (selection, ownedNames, refusal) = await _PluginMcpSelectionAsync(pluginId, project, profile, mcpServerNames, cancellationToken).ConfigureAwait(false);
+            var (selection, ownedNames, refusal) = await _PluginMcpSelectionAsync(pluginId, project, profile,
+                mcpServerNames, request.AugmentMcpServers, cancellationToken).ConfigureAwait(false);
             if (refusal is not null)
             {
                 return await _RefuseSpawnAsync(request, workspace.Name, refusal, cancellationToken).ConfigureAwait(false);

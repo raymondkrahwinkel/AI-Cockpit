@@ -486,7 +486,8 @@
     <VersionPrefix>0.193.0</VersionPrefix>
     <!-- 0.194.0 (AC-2445): the operator's images on an assistant channel row (SDK 3.116.0). -->
     <!-- 0.195.0 (AC-2490): plugin session desk manager actions (SDK 3.117.0). -->
-    <VersionPrefix>0.195.0</VersionPrefix>
+    <!-- 0.196.0 (AC-2515): plugin-owned starts can add to the profile's MCP servers (SDK 3.118.0). -->
+    <VersionPrefix>0.196.0</VersionPrefix>
 
     <Authors>Raymond Krahwinkel</Authors>
     <Company>Krahwinkel-IT</Company>

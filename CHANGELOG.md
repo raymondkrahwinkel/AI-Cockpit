@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- AC-2515: Plugins can add MCP servers to a session while keeping the operator's MCP choices on its profile.
+
 - AC-2485: Start and stop local Strata models with their Cockpit sessions, and install, update and download models from Strata profile settings (Strata plugin 0.1.0).
 
 - The session monitor reports processes that survive a desktop session close after teardown completes, with each process's PID, parent PID, and executable path when available.

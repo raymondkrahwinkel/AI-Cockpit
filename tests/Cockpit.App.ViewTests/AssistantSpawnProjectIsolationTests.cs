@@ -188,7 +188,16 @@ public class AssistantSpawnProjectIsolationTests
         var request = new PluginSessionStartRequest("work", ProjectId: managedProject.Id, DeskId: deskId, McpServers: ["project-server", "owner-endpoint"]);
         Assert.Contains("outside", (await plugin.StartSessionAsync(request with { McpServers = ["other-endpoint"] })).Error);
         Assert.Contains("outside", (await plugin.StartSessionAsync(request with { McpServers = ["other-project-server"] })).Error);
-        var paneId = Assert.IsType<string>((await plugin.StartSessionAsync(request)).PaneId);
+        var augment = request with { McpServers = ["owner-endpoint"], McpServersMode = PluginSessionMcpServersMode.Augment };
+        Assert.Contains("outside", (await plugin.StartSessionAsync(augment with { McpServers = ["other-project-server"] })).Error);
+        var augmented = await plugin.StartSessionAsync(augment);
+        Assert.True(augmented.Ok, augmented.Error);
+        Assert.Contains("owner-endpoint", augmented.McpServers!);
+        Assert.Contains("cockpit-orchestrator", augmented.McpServers!);
+        Assert.True(await plugin.CloseSessionAsync(Assert.IsType<string>(augmented.PaneId)));
+        var replaced = await plugin.StartSessionAsync(request);
+        Assert.DoesNotContain("cockpit-orchestrator", replaced.McpServers!);
+        var paneId = Assert.IsType<string>(replaced.PaneId);
         Assert.Equal(deskId, Dispatcher.UIThread.Invoke(() => managedCockpit.Sessions.Single(session => session.PaneId == paneId).WorkspaceId));
         var siblingDesk = await plugin.CreateSessionDeskAsync("Another release");
         Assert.False(await plugin.SetSessionDeskManagerAsync(siblingDesk.Id, paneId));
@@ -299,12 +308,18 @@ public class AssistantSpawnProjectIsolationTests
 
         // AC-2394 (Raymond, 27-11): a profile without a preselection allows every offered server, internal ones still not.
         var openServices = new ServiceCollection();
-        Dispatcher.UIThread.Invoke(() => _Gateway(managedProfile with { EnabledMcpServerNames = [] }, managedProject,
+        var (_, _, _, openDeskId) = Dispatcher.UIThread.Invoke(() => _Gateway(managedProfile with { EnabledMcpServerNames = [] }, managedProject,
             _WorktreeManagerThatIsolatesCleanly(), pluginServices: openServices));
         using var openProvider = openServices.BuildServiceProvider();
-        var open = await new PluginScopedActions("owner", "Owner", shared, openProvider)
-            .CheckSessionMcpServersAsync("work", null, ["cockpit-orchestrator", "cockpit-elevated"]);
+        var openPlugin = new PluginScopedActions("owner", "Owner", shared, openProvider);
+        var open = await openPlugin.CheckSessionMcpServersAsync("work", null, ["cockpit-orchestrator", "cockpit-elevated"]);
         Assert.Equal(new[] { true, false }, open.Select(check => check.Ok));
+        var openStart = await openPlugin.StartSessionAsync(augment with { ProjectId = null, DeskId = openDeskId });
+        Assert.True(openStart.Ok, openStart.Error);
+        Assert.Contains("cockpit-orchestrator", openStart.McpServers!);
+        Assert.Contains("owner-endpoint", openStart.McpServers!);
+        Assert.DoesNotContain("cockpit-elevated", openStart.McpServers!);
+        Assert.True(await openPlugin.CloseSessionAsync(Assert.IsType<string>(openStart.PaneId)));
     }
 
     [Fact]
