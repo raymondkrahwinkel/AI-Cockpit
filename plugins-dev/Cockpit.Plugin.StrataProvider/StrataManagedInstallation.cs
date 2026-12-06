@@ -91,7 +91,33 @@ internal sealed class StrataManagedInstallation(string root)
         var info = Isolate(StrataProcess.Create(Python(terminal),
             ["-B", "-c", script, terminal, JsonSerializer.Serialize(settings)]));
         var json = await StrataProcess.RunAsync(info, cancellationToken);
-        return JsonSerializer.Deserialize<JsonElement>(json);
+        var catalog = JsonSerializer.Deserialize<StrataCatalog>(json)!;
+        var backend = catalog.Devices.FirstOrDefault(gpu => gpu.Name == settings.Device)?.Backend;
+        return JsonSerializer.SerializeToElement(catalog with
+        {
+            Models = [.. catalog.Models.Select(model => model with { NeedsSetup = model.Installed && !model.Update && NeedsSetup(model.Id, backend) })],
+        });
+    }
+
+    // A downloaded model still needs setup (which reuses the files on disk) when its profile is missing or was built for another GPU backend.
+    internal bool NeedsSetup(string modelId, string? backend)
+    {
+        var path = Path.Combine(InstallDirectory, $"strata-{modelId}.json");
+        if (!File.Exists(path))
+        {
+            return true;
+        }
+
+        // An unreadable (corrupt, locked) profile only affects this model's row: setup rewrites it, so it needs setup.
+        try
+        {
+            using var profile = JsonDocument.Parse(File.ReadAllText(path));
+            return backend is not null && profile.RootElement.TryGetProperty("backend", out var configured) && configured.GetString() != backend;
+        }
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            return true;
+        }
     }
 
     internal async Task DownloadAsync(StrataConfig config, string family, string variant, StrataDevice? gpu, CancellationToken cancellationToken, Action<string>? onLine = null)
@@ -106,7 +132,7 @@ internal sealed class StrataManagedInstallation(string root)
         var options = new List<string>
         {
             Path.Combine(terminal, "setup.py"), "--setup", "--family", family, "--model", variant, "--yes",
-            "--no-start", "--no-browser", "--parallel", "1", "--vision", "no", "--host", "127.0.0.1",
+            "--no-start", "--no-browser", "--output", "jsonl", "--parallel", "1", "--vision", "no", "--host", "127.0.0.1",
             "--port", Number(config.Port), "--context", Number(config.Context), "--data-dir", Path.Combine(_root, "models"),
             "--vram-reserve-mib", Number(settings.VramReserveMiB),
         };
@@ -194,16 +220,9 @@ internal sealed class StrataManagedInstallation(string root)
         }
     }
 
-    private string ProfilePath(StrataConfig config)
-    {
-        var tag = config.Model switch
-        {
-            "qwen36" when config.Variant is null => "qwen36-ud-q4_k_xl",
-            "flash" when config.Variant is null => "q2_0",
-            _ => config.Model,
-        };
-        return Path.Combine(InstallDirectory, $"strata-{tag}.json");
-    }
+    internal bool HasProfile(StrataConfig config) => File.Exists(ProfilePath(config));
+
+    private string ProfilePath(StrataConfig config) => Path.Combine(InstallDirectory, $"strata-{config.ProfileTag}.json");
 
     private ProcessStartInfo Cli(params string[] args)
     {

@@ -4,7 +4,7 @@ using System.Text.RegularExpressions;
 
 namespace Cockpit.Plugin.StrataProvider;
 
-internal sealed partial class StrataHost(StrataManagedInstallation installation)
+internal sealed partial class StrataHost(StrataManagedInstallation installation, StrataModelDownloads downloads)
 {
     private static readonly HttpClient Http = new(new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false })
     {
@@ -41,8 +41,8 @@ internal sealed partial class StrataHost(StrataManagedInstallation installation)
 
     internal async Task<StrataServer> StartAsync(StrataConfig config, Action? starting, CancellationToken cancellationToken)
     {
+        // The five minutes only count once the server is being started; a model download before that can take much longer.
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        deadline.CancelAfter(TimeSpan.FromMinutes(5));
         var token = deadline.Token;
         Func<Task>? stop = null;
         try
@@ -62,6 +62,12 @@ internal sealed partial class StrataHost(StrataManagedInstallation installation)
             starting?.Invoke();
             if (config.Managed)
             {
+                if (await EnsureModelAsync(config, null, fromSession: true, token))
+                {
+                    expected = installation.ExpectedModel(config);
+                }
+
+                deadline.CancelAfter(TimeSpan.FromMinutes(5));
                 var process = await installation.StartServerAsync(config, token);
                 stop = async () =>
                 {
@@ -87,6 +93,7 @@ internal sealed partial class StrataHost(StrataManagedInstallation installation)
                 }
             }
 
+            deadline.CancelAfter(TimeSpan.FromMinutes(5));
             stop = await StartManualAsync(config, token);
             do
             {
@@ -113,6 +120,50 @@ internal sealed partial class StrataHost(StrataManagedInstallation installation)
             }
 
             throw;
+        }
+    }
+
+    // Makes sure the model of a managed profile is on disk: downloads it (or joins the download already running) when
+    // the Strata catalog lists it as not installed, or as installed with an older file than the one offered now.
+    // Returns whether a download ran. `modelId` is the settings button's choice; a start uses the profile's own.
+    internal async Task<bool> EnsureModelAsync(StrataConfig config, string? modelId, bool fromSession, CancellationToken cancellationToken)
+    {
+        // Another model's download, or one just cancelled, is waited for and the catalog read again: it may have changed what is missing.
+        while (true)
+        {
+            var machine = installation.ReadSettings();
+            StrataCatalog catalog;
+            try
+            {
+                catalog = (await installation.CatalogAsync(machine, cancellationToken)).Deserialize<StrataCatalog>()!;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException && fromSession && installation.HasProfile(config))
+            {
+                // A catalog that cannot be read must not stop a model that is already installed from starting.
+                return false;
+            }
+
+            var id = modelId ?? config.ProfileTag;
+            var model = catalog.Models.FirstOrDefault(row => row.Id == id)
+                ?? throw new InvalidOperationException($"The model {id} is not in the Strata catalog. Choose a model in the Strata profile settings.");
+            if (!model.NeedsDownload)
+            {
+                return false;
+            }
+
+            var device = catalog.Devices.SingleOrDefault(gpu => gpu.Name == machine.Device);
+            try
+            {
+                if (await downloads.JoinAsync(model.Id, model.DownloadGiB,
+                    (onLine, token) => installation.DownloadAsync(config, model.Family, model.Variant, device, token, onLine), fromSession, cancellationToken))
+                {
+                    return true;
+                }
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                throw new InvalidOperationException("The model download was cancelled.");
+            }
         }
     }
 

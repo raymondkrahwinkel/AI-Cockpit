@@ -29,6 +29,14 @@ internal sealed record StrataConfig
         _ => Model,
     };
 
+    // The catalog id of this profile's model; older profiles stored a short key instead of the id.
+    internal string ProfileTag => Model switch
+    {
+        "qwen36" when Variant is null => "qwen36-ud-q4_k_xl",
+        "flash" when Variant is null => "q2_0",
+        _ => Model,
+    };
+
     internal static StrataConfig Read(string? json) =>
         string.IsNullOrWhiteSpace(json) ? new() : JsonSerializer.Deserialize<StrataConfig>(json) ?? new();
 
