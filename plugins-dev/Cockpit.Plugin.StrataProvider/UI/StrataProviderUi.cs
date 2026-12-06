@@ -49,6 +49,7 @@ internal sealed class StrataProviderConfigView : IPluginProviderConfigView
     private IDisposable? _progress;
     private StrataCatalog? _catalog;
     private string? _selectedDevice;
+    private string? _catalogDevice; // the GPU the loaded catalog was computed for; another choice means its setup status is stale
     private readonly StrataConfig _existing;
     private bool _restoring;
 
@@ -114,6 +115,7 @@ internal sealed class StrataProviderConfigView : IPluginProviderConfigView
         _view.Children.Add(_status);
 
         _models.SelectionChanged += (_, _) => SelectModel();
+        _devices.SelectionChanged += (_, _) => UpdateModelState();
         _useManaged.IsCheckedChanged += (_, _) => UpdateVisibility();
         // Manage Profiles keeps this view alive while another profile is shown, so token and progress subscription are per attach.
         _view.AttachedToVisualTree += async (_, _) =>
@@ -179,7 +181,9 @@ internal sealed class StrataProviderConfigView : IPluginProviderConfigView
 
     private async Task LoadCatalogAsync()
     {
-        _catalog = (await InvokeAsync("catalog", CurrentMachine())).Deserialize<StrataCatalog>()!;
+        var machine = CurrentMachine();
+        _catalog = (await InvokeAsync("catalog", machine)).Deserialize<StrataCatalog>()!;
+        _catalogDevice = machine.Device;
         var chosen = CurrentConfig().ProfileTag;
         var items = _catalog.Devices.Select(gpu => gpu.ToString()).Prepend("Automatic").ToArray();
         _devices.ItemsSource = items;
@@ -223,6 +227,10 @@ internal sealed class StrataProviderConfigView : IPluginProviderConfigView
         {
             ProviderConfigStatus.Set(_modelState, "Update available", false);
         }
+        else if (model.NeedsSetup)
+        {
+            ProviderConfigStatus.Set(_modelState, "Downloaded · needs setup for this GPU", false);
+        }
         else if (model.Installed)
         {
             ProviderConfigStatus.Set(_modelState, FormattableString.Invariant($"Downloaded · {model.DownloadGiB:0.#} GB"), true);
@@ -233,7 +241,7 @@ internal sealed class StrataProviderConfigView : IPluginProviderConfigView
         }
 
         // Without a catalog nothing is known, so the button stays usable, as it was before the status existed.
-        _download.IsEnabled = _running is null && (model is null || _catalog is null || !model.Installed || model.Update);
+        _download.IsEnabled = _running is null && (model is null || _catalog is null || model.NeedsDownload || CurrentMachine().Device != _catalogDevice);
     }
 
     private void SelectModel()
@@ -284,13 +292,15 @@ internal sealed class StrataProviderConfigView : IPluginProviderConfigView
     {
         // After reopening nothing is selected until the catalog is loaded; the backend resolves the id itself.
         var modelId = (_models.SelectedItem as StrataModel)?.Id ?? CurrentConfig().ProfileTag;
+        // A profile switch and back swaps _detached; this click stays tied to the attach it started in.
+        var token = _detached.Token;
         _download.IsEnabled = false;
         ProviderConfigStatus.Set(_downloadStatus, "Starting the download…", true);
         try
         {
-            await SaveHardwareAsync();
-            _detached.Token.ThrowIfCancellationRequested();
-            var result = (await InvokeAsync("download", modelId: modelId)).Deserialize<StrataInstallationStatus>()!;
+            await SaveHardwareAsync(token);
+            token.ThrowIfCancellationRequested();
+            var result = (await InvokeAsync("download", modelId: modelId, token: token)).Deserialize<StrataInstallationStatus>()!;
             if (_running is null) ProviderConfigStatus.Set(_downloadStatus, result.Message ?? "", true);
         }
         catch (OperationCanceledException)
@@ -338,7 +348,9 @@ internal sealed class StrataProviderConfigView : IPluginProviderConfigView
         }
     }
 
-    private async Task SaveHardwareAsync() => ApplyMachine((await StatusAsync("machine", CurrentMachine())).Machine);
+    private Task SaveHardwareAsync() => SaveHardwareAsync(_detached.Token);
+
+    private async Task SaveHardwareAsync(CancellationToken token) => ApplyMachine((await StatusAsync("machine", CurrentMachine(), token)).Machine);
 
     private StrataMachineSettings CurrentMachine() =>
         new(_catalog is null ? _selectedDevice : _devices.SelectedIndex > 0 ? _catalog.Devices[_devices.SelectedIndex - 1].Name : null,
@@ -353,19 +365,19 @@ internal sealed class StrataProviderConfigView : IPluginProviderConfigView
         _coreReserve.Value = settings.CoreReserve;
     }
 
-    private async Task<StrataInstallationStatus> StatusAsync(string action, StrataMachineSettings? machine = null)
+    private async Task<StrataInstallationStatus> StatusAsync(string action, StrataMachineSettings? machine = null, CancellationToken token = default)
     {
-        var status = (await InvokeAsync(action, machine)).Deserialize<StrataInstallationStatus>()!;
+        var status = (await InvokeAsync(action, machine, token: token)).Deserialize<StrataInstallationStatus>()!;
         _status.Text = status.Message ?? (status.Installed ? "Managed Strata installed." : "");
         return status;
     }
 
-    private Task<JsonElement> InvokeAsync(string action, StrataMachineSettings? machine = null, string? modelId = null) =>
+    private Task<JsonElement> InvokeAsync(string action, StrataMachineSettings? machine = null, string? modelId = null, CancellationToken token = default) =>
         _channel.InvokeAsync("settings", JsonSerializer.SerializeToElement(new
         {
             Action = action,
             Request = new StrataSettingsRequest(CurrentConfig(), machine, modelId),
-        }), _detached.Token);
+        }), token == default ? _detached.Token : token);
 
     private void UpdateVisibility()
     {

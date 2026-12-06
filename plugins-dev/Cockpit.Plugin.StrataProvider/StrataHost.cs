@@ -128,38 +128,43 @@ internal sealed partial class StrataHost(StrataManagedInstallation installation,
     // Returns whether a download ran. `modelId` is the settings button's choice; a start uses the profile's own.
     internal async Task<bool> EnsureModelAsync(StrataConfig config, string? modelId, bool fromSession, CancellationToken cancellationToken)
     {
-        var machine = installation.ReadSettings();
-        StrataCatalog catalog;
-        try
+        // Another model's download, or one just cancelled, is waited for and the catalog read again: it may have changed what is missing.
+        while (true)
         {
-            catalog = (await installation.CatalogAsync(machine, cancellationToken)).Deserialize<StrataCatalog>()!;
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException && fromSession && installation.HasProfile(config))
-        {
-            // A catalog that cannot be read must not stop a model that is already installed from starting.
-            return false;
-        }
+            var machine = installation.ReadSettings();
+            StrataCatalog catalog;
+            try
+            {
+                catalog = (await installation.CatalogAsync(machine, cancellationToken)).Deserialize<StrataCatalog>()!;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException && fromSession && installation.HasProfile(config))
+            {
+                // A catalog that cannot be read must not stop a model that is already installed from starting.
+                return false;
+            }
 
-        var id = modelId ?? config.ProfileTag;
-        var model = catalog.Models.FirstOrDefault(row => row.Id == id)
-            ?? throw new InvalidOperationException($"The model {id} is not in the Strata catalog. Choose a model in the Strata profile settings.");
-        if (model.Installed && !model.Update)
-        {
-            return false;
-        }
+            var id = modelId ?? config.ProfileTag;
+            var model = catalog.Models.FirstOrDefault(row => row.Id == id)
+                ?? throw new InvalidOperationException($"The model {id} is not in the Strata catalog. Choose a model in the Strata profile settings.");
+            if (!model.NeedsDownload)
+            {
+                return false;
+            }
 
-        var device = catalog.Devices.SingleOrDefault(gpu => gpu.Name == machine.Device);
-        try
-        {
-            await downloads.JoinAsync(model.Id, model.DownloadGiB,
-                (onLine, token) => installation.DownloadAsync(config, model.Family, model.Variant, device, token, onLine), fromSession, cancellationToken);
+            var device = catalog.Devices.SingleOrDefault(gpu => gpu.Name == machine.Device);
+            try
+            {
+                if (await downloads.JoinAsync(model.Id, model.DownloadGiB,
+                    (onLine, token) => installation.DownloadAsync(config, model.Family, model.Variant, device, token, onLine), fromSession, cancellationToken))
+                {
+                    return true;
+                }
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                throw new InvalidOperationException("The model download was cancelled.");
+            }
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-            throw new InvalidOperationException("The model download was cancelled.");
-        }
-
-        return true;
     }
 
     private static string MatchModel(StrataConfig config, string expected, string[] models) =>

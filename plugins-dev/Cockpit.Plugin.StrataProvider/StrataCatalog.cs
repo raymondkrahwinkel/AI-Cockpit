@@ -16,8 +16,11 @@ internal sealed record StrataDevice(string Name, int Index, double? VramGiB, str
 }
 
 internal sealed record StrataModel(string Id, string Family, string Variant, string Title, double DownloadGiB, double VramGiB, double RamGiB,
-    double SpillGiB, bool Installed, bool Update, bool Recommended, string Verdict, string Reason)
+    double SpillGiB, bool Installed, bool Update, bool Recommended, string Verdict, string Reason, bool NeedsSetup = false)
 {
+    // Downloaded, but setup still has to run for the chosen GPU: no profile on disk, or one built for another backend.
+    internal bool NeedsDownload => !Installed || Update || NeedsSetup;
+
     public override string ToString() => $"{Title}{(Recommended ? " (recommended)" : "")}";
 }
 

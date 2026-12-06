@@ -28,19 +28,20 @@ internal sealed class StrataModelDownloads
 
     internal ISupervisedActivitySource Activity => new ActivitySource(this);
 
-    // Starts the download of `modelId` or joins the one already running for it.
-    // run: The work: receives every output line of setup.py and the download's own cancellation token.
-    // fromSession: A session start waits for it; the button does not.
-    internal async Task JoinAsync(string modelId, double totalGiB, Func<Action<string>, CancellationToken, Task> run, bool fromSession, CancellationToken wait)
+    // Starts the download of `modelId` or joins the one running; true once it is done. False: another model was downloading
+    // or this one was just cancelled; that is cleaned up now, so the caller looks again.
+    // run: receives every output line of setup.py and the download's own token. fromSession: a start waits for it, the button does not.
+    internal async Task<bool> JoinAsync(string modelId, double totalGiB, Func<Action<string>, CancellationToken, Task> run, bool fromSession, CancellationToken wait)
     {
         Running running;
+        Running? blocking = null;
         lock (_lock)
         {
             if (_current is { } existing)
             {
-                if (existing.ModelId != modelId)
+                if (existing.ModelId != modelId || existing.Cancellation.IsCancellationRequested)
                 {
-                    throw new InvalidOperationException($"Strata is already downloading {existing.ModelId}. Wait for it or cancel it first.");
+                    blocking = existing;
                 }
 
                 running = existing;
@@ -51,21 +52,36 @@ internal sealed class StrataModelDownloads
                 running.Task = ExecuteAsync(running, totalGiB, run);
             }
 
-            if (fromSession)
+            if (fromSession && blocking is null)
             {
                 running.Sessions++;
             }
         }
 
+        if (blocking is not null)
+        {
+            try
+            {
+                await blocking.Task.WaitAsync(wait);
+            }
+            catch (Exception) when (!wait.IsCancellationRequested)
+            {
+                // How the other download ended is its own starter's business.
+            }
+
+            return false;
+        }
+
         try
         {
             await running.Task.WaitAsync(wait);
+            return true;
         }
         catch (OperationCanceledException) when (wait.IsCancellationRequested && fromSession)
         {
             lock (_lock)
             {
-                if (--running.Sessions == 0 && running.FromSession && !running.Task.IsCompleted)
+                if (--running.Sessions == 0 && running.FromSession && _current == running)
                 {
                     running.Paused = true;
                     running.Cancellation.Cancel();
@@ -111,9 +127,8 @@ internal sealed class StrataModelDownloads
             lock (_lock)
             {
                 _current = null;
+                running.Cancellation.Dispose();
             }
-
-            running.Cancellation.Dispose();
         }
     }
 

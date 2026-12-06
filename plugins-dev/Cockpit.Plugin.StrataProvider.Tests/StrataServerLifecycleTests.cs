@@ -53,5 +53,35 @@ public sealed class StrataServerLifecycleTests
         await fromSession;
         await fromButton;
         Assert.Equal(1, downloadRuns);
+
+        // Closing the last session pauses the download; a start right after waits for that cleanup, then downloads again.
+        var cleanup = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int pausedRuns = 0;
+        async Task Slow(Action<string> onLine, CancellationToken cancellationToken)
+        {
+            if (Interlocked.Increment(ref pausedRuns) == 1)
+            {
+                try
+                {
+                    await Task.Delay(Timeout.Infinite, cancellationToken);
+                }
+                catch (OperationCanceledException)
+                {
+                    await cleanup.Task;
+                    throw;
+                }
+            }
+        }
+
+        using var closed = new CancellationTokenSource();
+        var closing = downloads.JoinAsync("model", 1, Slow, fromSession: true, closed.Token);
+        closed.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => closing);
+        var restart = downloads.JoinAsync("model", 1, Slow, fromSession: true, timeout.Token);
+        Assert.False(restart.IsCompleted);
+        cleanup.SetResult();
+        Assert.False(await restart);
+        Assert.True(await downloads.JoinAsync("model", 1, Slow, fromSession: true, timeout.Token));
+        Assert.Equal(2, pausedRuns);
     }
 }

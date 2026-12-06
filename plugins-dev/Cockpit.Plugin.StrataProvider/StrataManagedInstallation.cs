@@ -91,7 +91,25 @@ internal sealed class StrataManagedInstallation(string root)
         var info = Isolate(StrataProcess.Create(Python(terminal),
             ["-B", "-c", script, terminal, JsonSerializer.Serialize(settings)]));
         var json = await StrataProcess.RunAsync(info, cancellationToken);
-        return JsonSerializer.Deserialize<JsonElement>(json);
+        var catalog = JsonSerializer.Deserialize<StrataCatalog>(json)!;
+        var backend = catalog.Devices.FirstOrDefault(gpu => gpu.Name == settings.Device)?.Backend;
+        return JsonSerializer.SerializeToElement(catalog with
+        {
+            Models = [.. catalog.Models.Select(model => model with { NeedsSetup = model.Installed && !model.Update && NeedsSetup(model.Id, backend) })],
+        });
+    }
+
+    // A downloaded model still needs setup (which reuses the files on disk) when its profile is missing or was built for another GPU backend.
+    private bool NeedsSetup(string modelId, string? backend)
+    {
+        var path = Path.Combine(InstallDirectory, $"strata-{modelId}.json");
+        if (!File.Exists(path))
+        {
+            return true;
+        }
+
+        using var profile = JsonDocument.Parse(File.ReadAllText(path));
+        return backend is not null && profile.RootElement.TryGetProperty("backend", out var configured) && configured.GetString() != backend;
     }
 
     internal async Task DownloadAsync(StrataConfig config, string family, string variant, StrataDevice? gpu, CancellationToken cancellationToken, Action<string>? onLine = null)
