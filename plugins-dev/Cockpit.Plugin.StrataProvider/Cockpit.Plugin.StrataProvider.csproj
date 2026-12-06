@@ -8,6 +8,7 @@
     <ShouldUnsetParentConfigurationAndPlatform>false</ShouldUnsetParentConfigurationAndPlatform>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />
     <ProjectReference Include="..\..\src\Cockpit.Plugins.Abstractions\Cockpit.Plugins.Abstractions.csproj" Private="false" ExcludeAssets="runtime" />
     <ProjectReference Include="UI\Cockpit.Plugin.StrataProvider.UI.csproj" ReferenceOutputAssembly="false" Private="false" SetConfiguration="Configuration=$(Configuration)" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.14" ExcludeAssets="runtime" />

@@ -1,25 +1,29 @@
 using System.Diagnostics;
 using System.Globalization;
-using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
 namespace Cockpit.Plugin.StrataProvider;
 
-internal sealed class StrataManagedInstallation
+internal sealed class StrataManagedInstallation(string root)
 {
-    private const string BootstrapRelease = "https://github.com/Niko1221/Strata/releases/download/v0.2.24";
-    private const string BootstrapHash = "231B6323ECD99B42AC645056A9C5D162B2E1610AD6D4A8956B24DE996C86DDE9";
-    private static readonly HttpClient Downloads = new();
-    private readonly string _root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Cockpit", "Strata");
+    private readonly string _root = root;
     private readonly object _settingsLock = new();
+
+    internal StrataManagedInstallation()
+        : this(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Cockpit", "Strata"))
+    {
+    }
 
     private string InstallDirectory => Path.Combine(_root, "install");
     private string Components => Path.Combine(_root, "components");
-    private string BootstrapTerminal => Path.Combine(_root, "terminal", "current");
+    private string SignedTerminal => Path.Combine(_root, "terminal", "cockpit");
+    private string BootstrapTerminal => HasTerminal(SignedTerminal) ? SignedTerminal : Path.Combine(_root, "terminal", "current");
     private string Python(string terminal) => Path.Combine(terminal, "python", "python.exe");
     private string SettingsPath => Path.Combine(_root, "machine.json");
-    internal bool IsInstalled => OperatingSystem.IsWindows() && File.Exists(Python(BootstrapTerminal));
+    internal bool IsInstalled => OperatingSystem.IsWindows() && HasTerminal(BootstrapTerminal);
+
+    private bool HasTerminal(string terminal) => File.Exists(Python(terminal)) && File.Exists(Path.Combine(terminal, "strata.py"));
 
     internal StrataMachineSettings ReadSettings()
     {
@@ -56,26 +60,7 @@ internal sealed class StrataManagedInstallation
 
         if (!IsInstalled)
         {
-            Directory.CreateDirectory(_root);
-            var installer = Path.Combine(_root, $"install-{Guid.NewGuid():N}.ps1");
-            try
-            {
-                var bytes = await Downloads.GetByteArrayAsync(BootstrapRelease + "/install.ps1", cancellationToken);
-                if (Convert.ToHexString(SHA256.HashData(bytes)) != BootstrapHash)
-                {
-                    throw new InvalidOperationException("Strata's bootstrap installer has an unexpected SHA-256.");
-                }
-
-                await File.WriteAllBytesAsync(installer, bytes, cancellationToken);
-                var info = Isolate(StrataProcess.PowerShell(installer));
-                info.Environment["STRATA_NO_PATH"] = "1";
-                info.Environment["STRATA_FEED"] = BootstrapRelease;
-                await StrataProcess.RunAsync(info, cancellationToken);
-            }
-            finally
-            {
-                File.Delete(installer);
-            }
+            await StrataBootstrap.InstallAsync(SignedTerminal, cancellationToken);
         }
 
         await UpdateAsync(cancellationToken);
@@ -89,9 +74,12 @@ internal sealed class StrataManagedInstallation
         var raw = await StrataProcess.RunAsync(Cli("update", "--check", "--output", "json"), cancellationToken);
         using var parsed = JsonDocument.Parse(raw);
         var report = parsed.RootElement;
-        return new[] { "engine", "control" }.Any(name =>
-            report.GetProperty(name).GetProperty("status").GetString() is "available" or "install");
+        return HasOffer(report.GetProperty("engine")) || HasOffer(report.GetProperty("control")) ||
+            (report.TryGetProperty("shape_engines", out var shapes) && shapes.EnumerateArray().Any(HasOffer));
     }
+
+    private static bool HasOffer(JsonElement component) =>
+        component.GetProperty("status").GetString() is "available" or "install";
 
     internal Task<string> UpdateAsync(CancellationToken cancellationToken) =>
         StrataProcess.RunAsync(Cli("update", "--yes"), cancellationToken);
@@ -262,6 +250,8 @@ internal sealed class StrataManagedInstallation
         info.Environment["PYTHONNOUSERSITE"] = "1";
         info.Environment["PYTHONUTF8"] = "1";
         info.Environment["STRATA_UPDATE_CHECK"] = "0";
+        // The signed stable feed supersedes the versioned source remembered by older managed installs.
+        info.Environment["STRATA_UPDATE_FEED"] = StrataBootstrap.StableFeed;
         info.Environment["STRATA_EXIT_WITH_PARENT"] = "1";
         info.Environment["STRATA_COMPONENTS_DIR"] = Components;
         info.Environment["STRATA_DATA_DIR"] = _root;
