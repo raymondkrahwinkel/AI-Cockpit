@@ -83,5 +83,21 @@ public sealed class StrataServerLifecycleTests
         Assert.False(await restart);
         Assert.True(await downloads.JoinAsync("model", 1, Slow, fromSession: true, timeout.Token));
         Assert.Equal(2, pausedRuns);
+
+        // An unreadable run profile of one model marks only that model as needing setup; it never fails the catalog for the others.
+        var root = Path.Combine(Path.GetTempPath(), "strata-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(root, "install"));
+        try
+        {
+            File.WriteAllText(Path.Combine(root, "install", "strata-flash.json"), "{ not json");
+            File.WriteAllText(Path.Combine(root, "install", "strata-qwen.json"), "{\"backend\":\"hip\"}");
+            var installation = new StrataManagedInstallation(root);
+            Assert.True(installation.NeedsSetup("flash", "hip"));
+            Assert.False(installation.NeedsSetup("qwen", "hip"));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
     }
 }

@@ -100,7 +100,7 @@ internal sealed class StrataManagedInstallation(string root)
     }
 
     // A downloaded model still needs setup (which reuses the files on disk) when its profile is missing or was built for another GPU backend.
-    private bool NeedsSetup(string modelId, string? backend)
+    internal bool NeedsSetup(string modelId, string? backend)
     {
         var path = Path.Combine(InstallDirectory, $"strata-{modelId}.json");
         if (!File.Exists(path))
@@ -108,8 +108,16 @@ internal sealed class StrataManagedInstallation(string root)
             return true;
         }
 
-        using var profile = JsonDocument.Parse(File.ReadAllText(path));
-        return backend is not null && profile.RootElement.TryGetProperty("backend", out var configured) && configured.GetString() != backend;
+        // An unreadable (corrupt, locked) profile only affects this model's row: setup rewrites it, so it needs setup.
+        try
+        {
+            using var profile = JsonDocument.Parse(File.ReadAllText(path));
+            return backend is not null && profile.RootElement.TryGetProperty("backend", out var configured) && configured.GetString() != backend;
+        }
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            return true;
+        }
     }
 
     internal async Task DownloadAsync(StrataConfig config, string family, string variant, StrataDevice? gpu, CancellationToken cancellationToken, Action<string>? onLine = null)
